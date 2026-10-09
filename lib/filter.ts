@@ -1,0 +1,161 @@
+import { cellKey } from "./columns";
+import type { TokenRow } from "./types";
+
+export type ConditionType = "listed" | "not_listed" | "volume_above";
+
+export type Condition = {
+  id: string;
+  type: ConditionType;
+  exchange: string;
+  /** Empty string means every market on the exchange. */
+  market: string;
+  usd?: number;
+};
+
+export type SortKey = "newest" | "volume" | "name";
+
+export function matchingCells(row: TokenRow, exchange: string, market: string) {
+  return Object.entries(row.cells).filter(([key]) => {
+    const [rowExchange, rowMarket] = key.split("|");
+    return rowExchange === exchange && (market === "" || rowMarket === market);
+  });
+}
+
+export function volumeOf(row: TokenRow, exchange: string, market: string): number {
+  return matchingCells(row, exchange, market).reduce((sum, [, cell]) => sum + (cell.volumeUsd ?? 0), 0);
+}
+
+export function matchesConditions(row: TokenRow, conditions: Condition[]): boolean {
+  return conditions.every((condition) => {
+    const cells = matchingCells(row, condition.exchange, condition.market);
+    if (condition.type === "listed") return cells.length > 0;
+    if (condition.type === "not_listed") return cells.length === 0;
+    return volumeOf(row, condition.exchange, condition.market) > (condition.usd ?? 0);
+  });
+}
+
+export function matchesQuery(row: TokenRow, query: string): boolean {
+  const needle = query.trim().toUpperCase();
+  if (!needle) return true;
+  if (row.token.toUpperCase().includes(needle)) return true;
+  return row.bases.some((base) => base.toUpperCase().includes(needle));
+}
+
+export function compareTokens(sort: SortKey) {
+  return (left: TokenRow, right: TokenRow) => {
+    if (sort === "name") return left.token.localeCompare(right.token);
+    if (sort === "volume") {
+      return right.totalVolumeUsd - left.totalVolumeUsd || left.token.localeCompare(right.token);
+    }
+    const leftDate = left.newest ?? "";
+    const rightDate = right.newest ?? "";
+    if (leftDate !== rightDate) return leftDate < rightDate ? 1 : -1;
+    return right.totalVolumeUsd - left.totalVolumeUsd || left.token.localeCompare(right.token);
+  };
+}
+
+export function cellHighlighted(exchange: string, market: string, conditions: Condition[]): boolean {
+  return conditions.some((condition) => {
+    if (condition.type === "not_listed") return false;
+    if (condition.exchange !== exchange) return false;
+    return condition.market === "" || condition.market === market;
+  });
+}
+
+export function conditionLabel(condition: Condition): string {
+  const place = condition.market
+    ? `${condition.exchange} ${condition.market}`
+    : condition.exchange;
+  if (condition.type === "listed") return `Listed on ${place}`;
+  if (condition.type === "not_listed") return `Not listed on ${place}`;
+  const amount = new Intl.NumberFormat("en-US", {
+    style: "currency",
+    currency: "USD",
+    maximumFractionDigits: 0,
+  }).format(condition.usd ?? 0);
+  return `Volume on ${place} above ${amount}`;
+}
+
+export function serializeConditions(conditions: Condition[]): string {
+  return conditions
+    .map((condition) => {
+      if (condition.type === "volume_above") {
+        return `vol:${condition.exchange}:${condition.market}:${condition.usd ?? 0}`;
+      }
+      if (condition.type === "not_listed") return `not:${condition.exchange}:${condition.market}`;
+      return `listed:${condition.exchange}:${condition.market}`;
+    })
+    .join(",");
+}
+
+export function parseConditions(value: string | null): Condition[] {
+  if (!value) return [];
+  const conditions: Condition[] = [];
+  for (const part of value.split(",")) {
+    const bits = part.split(":");
+    const kind = bits[0];
+    const exchange = bits[1];
+    const market = bits[2] ?? "";
+    if (!exchange) continue;
+    if (kind === "listed" || kind === "not") {
+      conditions.push({
+        id: `q${conditions.length}`,
+        type: kind === "not" ? "not_listed" : "listed",
+        exchange,
+        market,
+      });
+    } else if (kind === "vol") {
+      const usd = Number(bits[3]);
+      if (!Number.isFinite(usd)) continue;
+      conditions.push({
+        id: `q${conditions.length}`,
+        type: "volume_above",
+        exchange,
+        market,
+        usd,
+      });
+    }
+  }
+  return conditions;
+}
+
+export function withIds(conditions: Array<Omit<Condition, "id">>): Condition[] {
+  return conditions.map((condition, index) => ({ ...condition, id: `p${index}-${condition.type}` }));
+}
+
+export const PRESETS: Array<{
+  id: string;
+  name: string;
+  description: string;
+  conditions: Array<Omit<Condition, "id">>;
+}> = [
+  {
+    id: "liquid-alpha",
+    name: "Binance Alpha, liquid on LBank and Ourbit, not Nobitex",
+    description:
+      "Listed on Binance Alpha, 24h volume above $100k on LBank and on Ourbit, and absent from Nobitex.",
+    conditions: [
+      { type: "listed", exchange: "Binance", market: "alpha" },
+      { type: "volume_above", exchange: "LBank", market: "", usd: 100_000 },
+      { type: "volume_above", exchange: "Ourbit", market: "", usd: 100_000 },
+      { type: "not_listed", exchange: "Nobitex", market: "" },
+    ],
+  },
+  {
+    id: "both-alphas",
+    name: "Binance Alpha and Bybit Alpha, CoinEx and LBank volume, not Nobitex",
+    description:
+      "On Binance Alpha and Bybit Alpha, volume above $100k on CoinEx and on LBank, and not listed on Nobitex.",
+    conditions: [
+      { type: "listed", exchange: "Binance", market: "alpha" },
+      { type: "listed", exchange: "Bybit", market: "alpha" },
+      { type: "volume_above", exchange: "CoinEx", market: "", usd: 100_000 },
+      { type: "volume_above", exchange: "LBank", market: "", usd: 100_000 },
+      { type: "not_listed", exchange: "Nobitex", market: "" },
+    ],
+  },
+];
+
+export function columnKeyListed(exchange: string, market: string): string {
+  return cellKey(exchange, market);
+}
