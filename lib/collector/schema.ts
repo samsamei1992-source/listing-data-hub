@@ -1,3 +1,9 @@
+/** Postgres schema applied by the cron route and the migrate script.
+
+Bundled as a string so the Vercel function does not need a file on disk.
+*/
+
+export const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS runs (
     id BIGSERIAL PRIMARY KEY,
     started_at TIMESTAMPTZ NOT NULL,
@@ -68,3 +74,4 @@ CREATE INDEX IF NOT EXISTS instruments_canon_idx ON instruments (canonical);
 CREATE INDEX IF NOT EXISTS instruments_seen_idx ON instruments (exchange, market, last_seen);
 CREATE INDEX IF NOT EXISTS presence_canon_idx ON presence (canonical);
 CREATE INDEX IF NOT EXISTS snapshots_canon_idx ON snapshots (snapshot_date, canonical);
+`;

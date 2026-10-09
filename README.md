@@ -1,6 +1,6 @@
 # token-listing-tracker
 
-Listing Desk is a cross-exchange map of where a token trades. A Python collector takes a daily snapshot of public markets. A Next.js site shows one row per token, a column per exchange and market, and a filter that combines conditions with AND.
+Listing Desk is a cross-exchange map of where a token trades. A TypeScript collector takes a daily snapshot of public markets. A Next.js site shows one row per token, a column per exchange and market, and a filter that combines conditions with AND.
 
 Markets covered: spot, USDT-margined futures (Bybit linear is stored as `futures`), Binance Alpha, Bybit Alpha, and convert/OTC where a public catalog exists.
 
@@ -17,17 +17,21 @@ Markets covered: spot, USDT-margined futures (Bybit linear is stored as `futures
 | Local | Wallex | spot, convert |
 | Local | Nobitex | spot |
 
-Binance spot is read from `data-api.binance.vision` because `api.binance.com` returns 451 from some regions. Futures fall back from the vision host to `www.binance.com/fapi`. Alpha comes from the public Binance token list (`listingTime`, `volume24h`).
+Binance is never read from `api.binance.com`. That host returns 451 from US regions, which is where Vercel functions run by default. Spot uses `data-api.binance.vision`. Futures try the vision host, then `www.binance.com/fapi`. Alpha comes from the public Binance token list (`listingTime`, `volume24h`).
 
-Bybit spot and linear use `v5/market/instruments-info` (`launchTime`) plus tickers (`turnover24h`). Bybit Alpha's documented list is signed: set `BYBIT_API_KEY` and `BYBIT_API_SECRET` and the collector calls `POST /v5/alpha/trade/biz-token-list` and the price list for `vol24h`. Public Alpha URLs are tried first.
+Bybit spot and linear use `v5/market/instruments-info` (`launchTime`) plus tickers (`turnover24h`) on `api.bybit.com`, then `api.bytick.com`. Bybit Alpha's documented list is signed: set `BYBIT_API_KEY` and `BYBIT_API_SECRET` and the collector calls `POST /v5/alpha/trade/biz-token-list` and the price list for `vol24h`. Public Alpha URLs are tried first.
+
+The deployment is pinned to Frankfurt (`fra1`) in `vercel.json` so Bybit's edge does not reject the caller. Bybit returns 403 from the default US region. A Vercel plan that can deploy functions outside the US is required for that pin to take effect; if the project stays in the US, Bybit spot and linear fail and every other source still saves. The Binance mirror hosts stay in place in either region, because `api.binance.com` is blocked in the US.
 
 Wallex convert is `GET https://api.wallex.ir/v1/otc/markets`. Nobitex, Bitpin, and Tabdeal were probed for a separate convert catalog (`/otc/markets`, `/convert/pairs`, `/swap/markets`). Those paths 404, so the run records a skip instead of inventing a book. Their spot markets are still collected. Tabdeal's public futures `exchangeInfo` is included.
+
+A source that fails is logged and the rest of the run continues. Iranian exchanges sometimes refuse a Frankfurt IP, and Bybit refuses some other regions. Either outcome leaves the previous snapshot for that market in place.
 
 ## What a row means
 
 For each `(exchange, market, base)` the database keeps `first_seen` and `last_seen`. The listing date shown in the table is the exchange date when the API provides one (`onboardDate`, `listTime`, `launchTime`, `listingTime`, `createTime`), otherwise `first_seen`.
 
-Multiplier tickers map onto the underlying token before rows are grouped. `1000PEPE`, `1K_SHIB`, `1M_PEPE`, and `100K_FLOKI` become PEPE, SHIB, PEPE, and FLOKI. Names that only look numeric, such as `1INCH` and `0G`, stay as they are. The map lives in `collector/aliases.py`.
+Multiplier tickers map onto the underlying token before rows are grouped. `1000PEPE`, `1K_SHIB`, `1M_PEPE`, and `100K_FLOKI` become PEPE, SHIB, PEPE, and FLOKI. Names that only look numeric, such as `1INCH` and `0G`, stay as they are. The map lives in `lib/collector/aliases.ts`.
 
 24h quote volume is converted to USD. USDT and other stables count as one dollar. IRT and TMN use the Wallex USDT-TMN price when it is available, otherwise the Nobitex USDT-RLS rate divided by 10. RLS and IRR use the Nobitex USDT-RLS rate. Other quotes use the Binance vision USDT price (OKX if Binance is down). A quote with no price is stored and left as a blank volume.
 
@@ -35,18 +39,16 @@ A source that fails does not move `last_seen`. The site treats a market as liste
 
 ## Local setup
 
-Postgres 14 or newer. The collector reads `DATABASE_URL` from the environment, then `.env.local`, then `.env`.
+Postgres 14 or newer. Scripts read `DATABASE_URL` from the environment, then `.env.local`, then `.env`.
 
 ```bash
-python3 -m pip install -r collector/requirements.txt
+npm install
 cp .env.example .env.local
 # edit DATABASE_URL
 
-# optional: load the attached sample (about 14.7k rows) before the first live run
-python3 collector/collect.py --seed data/tokens.csv
-
-python3 collector/collect.py
-npm install
+npm run db:migrate
+npm run db:seed          # optional sample in data/tokens.csv
+npm run collect          # live snapshot of every reachable source
 npm run dev
 ```
 
@@ -56,37 +58,41 @@ The dev server defaults to port 3000. This repo's local demo uses port 43123:
 npx next dev --hostname 0.0.0.0 --port 43123
 ```
 
+To hit the same route Vercel Cron calls:
+
+```bash
+curl -H "Authorization: Bearer $CRON_SECRET" http://127.0.0.1:43123/api/cron
+```
+
+`CRON_SECRET` must be present when the dev server starts. A missing or wrong secret returns 401. The route returns 200 when at least one source succeeds and 500 when every source fails or Postgres cannot be reached. Per-source errors are stored on the run and shown on the site.
+
 Tests:
 
 ```bash
-python3 collector/test_normalize.py
-npx tsx --test lib/filter.test.ts
+npx tsx --test lib/collector/normalize.test.ts lib/filter.test.ts
 ```
-
-## Hosted database
-
-Create a Postgres database (Neon works) and copy the connection string. Use the pooled host for the website and either the pooled or direct host for the collector. If the host requires TLS, the URL should include `sslmode=require`.
-
-Set that string as `DATABASE_URL` in Vercel and as a GitHub Actions secret of the same name.
 
 ## Vercel
 
-The Next.js app is the repository root. Import the repo in Vercel, leave the root directory as `.`, and set:
+Import the repo, leave the root directory as `.`, and set these environment variables:
 
-- `DATABASE_URL`
+| Variable | Required | Purpose |
+| --- | --- | --- |
+| `DATABASE_URL` | yes | Postgres connection string. Include `sslmode=require` when the host asks for TLS. The pooled Neon host is fine. |
+| `CRON_SECRET` | yes | Shared secret. Vercel sends `Authorization: Bearer <CRON_SECRET>` on the cron request. The route rejects the call when this is unset or the header does not match. |
+| `BYBIT_API_KEY` | no | Bybit v5 key. Spot and linear work without it. Alpha's documented list does not. |
+| `BYBIT_API_SECRET` | no | HMAC secret paired with `BYBIT_API_KEY`. |
 
-No other build setting is required. The collector does not run on Vercel.
+`vercel.json` schedules `GET /api/cron` every day at 04:20 UTC (`20 4 * * *`). The project region is `fra1`, and the cron function `maxDuration` is 60 seconds. Sources run in parallel, each with its own timeout, so one blocked host does not consume the whole budget.
 
-## GitHub Actions
+Hobby plans allow one cron invocation per day, which matches this schedule. Raise `maxDuration` in `vercel.json` and `app/api/cron/route.ts` together if the project plan allows a longer function.
 
-`.github/workflows/collect.yml` runs every day at 04:20 UTC and can be started with `workflow_dispatch`.
+Apply the schema once against the hosted database before the first cron, or let the cron apply it (the route runs the migration on every invocation):
 
-Repository secrets:
-
-- `DATABASE_URL` (required)
-- `BYBIT_API_KEY` and `BYBIT_API_SECRET` (optional, for Bybit Alpha)
-
-GitHub-hosted runners are outside Iran, so Bybit spot and linear and a full CoinEx ticker are expected to work there. Iranian exchanges sometimes refuse foreign IPs. Either way the job exits 0 when at least one source succeeds. It exits 1 only when every source fails or Postgres cannot be reached. Per-source errors are stored on the run and shown on the site.
+```bash
+DATABASE_URL="postgres://…" npm run db:migrate
+DATABASE_URL="postgres://…" npm run db:seed
+```
 
 ## Using the site
 

@@ -1,0 +1,32 @@
+import { NextResponse } from "next/server";
+
+import { cronAuthorized } from "@/lib/collector/auth";
+import { runCollect } from "@/lib/collector/run";
+import { migrate } from "@/lib/collector/store";
+
+export const maxDuration = 60;
+
+async function handle(request: Request) {
+  if (!cronAuthorized(request)) {
+    return NextResponse.json({ error: "unauthorized" }, { status: 401 });
+  }
+
+  try {
+    await migrate();
+    const summary = await runCollect();
+    const status = summary.okSources > 0 ? 200 : 500;
+    return NextResponse.json(summary, { status });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "collect failed";
+    console.error(`[cron] ${message}`);
+    return NextResponse.json({ error: message }, { status: 500 });
+  }
+}
+
+export function GET(request: Request) {
+  return handle(request);
+}
+
+export function POST(request: Request) {
+  return handle(request);
+}

@@ -16,3 +16,10 @@ export function getPool(): Pool {
   }
   return globalForPg.pool;
 }
+
+export async function closePool(): Promise<void> {
+  if (!globalForPg.pool) return;
+  const pool = globalForPg.pool;
+  globalForPg.pool = undefined;
+  await pool.end();
+}
