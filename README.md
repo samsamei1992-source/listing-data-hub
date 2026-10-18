@@ -27,9 +27,11 @@ Wallex convert is `GET https://api.wallex.ir/v1/otc/markets`. Nobitex, Bitpin, a
 
 A source that fails is logged and the rest of the run continues. Iranian exchanges sometimes refuse a Frankfurt IP, and Bybit refuses some other regions. Either outcome leaves the previous snapshot for that market in place.
 
+Contract addresses are a second job, `GET /api/cron/networks` at 04:40 UTC, also capped at 60 seconds. It reads Binance Alpha, Gate currencies, and Bitget public coins, then CoinGecko only if time remains. It does not run inside the listing collect. Rows land in `token_contracts` for canonicals already in `instruments`. OKX currencies need a key, and MEXC, Ourbit, CoinEx, and LBank do not offer a public bulk contract list this job can finish in time.
+
 ## What a row means
 
-For each `(exchange, market, base)` the database keeps `first_seen` and `last_seen`. The listing date shown in the table is the exchange date when the API provides one (`onboardDate`, `listTime`, `launchTime`, `listingTime`, `createTime`), otherwise `first_seen`.
+For each `(exchange, market, base)` the database keeps `first_seen` and `last_seen`. Each cell shows the exchange date when the API provides one (`onboardDate`, `listTime`, `launchTime`, `listingTime`, `createTime`), labeled `exchange`. Otherwise it shows `first_seen`, labeled `first seen`. Bybit `launchTime` is that exchange date when the Bybit host answers. A geo-block leaves the previous snapshot and, if no exchange date was ever stored, the label stays `first seen`.
 
 Multiplier tickers map onto the underlying token before rows are grouped. `1000PEPE`, `1K_SHIB`, `1M_PEPE`, and `100K_FLOKI` become PEPE, SHIB, PEPE, and FLOKI. Names that only look numeric, such as `1INCH` and `0G`, stay as they are. The map lives in `lib/collector/aliases.ts`.
 
@@ -49,6 +51,7 @@ cp .env.example .env.local
 npm run db:migrate
 npm run db:seed          # optional sample in data/tokens.csv
 npm run collect          # live snapshot of every reachable source
+npm run networks         # contract addresses; separate from the listing cron
 npm run dev
 ```
 
@@ -69,7 +72,7 @@ curl -H "Authorization: Bearer $CRON_SECRET" http://127.0.0.1:43123/api/cron
 Tests:
 
 ```bash
-npx tsx --test lib/collector/normalize.test.ts lib/filter.test.ts
+npx tsx --test lib/collector/normalize.test.ts lib/collector/networks.test.ts lib/filter.test.ts lib/links.test.ts lib/db.test.ts
 ```
 
 ## Vercel
@@ -85,7 +88,11 @@ Production deploys from `main`. On the Vercel project, set `DATABASE_URL` and `C
 
 `DATABASE_URL` must be available to the Vercel build, which is the default, not a runtime-only variable. `vercel-build` applies the schema and, when `instruments` is empty, loads `data/tokens.csv`. The same migration runs again at the start of `GET /api/cron`. Both steps are safe to repeat. A Neon pooled URL with `sslmode=require` is supported; `channel_binding=require` is stripped because `pg` cannot combine it with unverified TLS.
 
-`vercel.json` schedules `GET /api/cron` every day at 04:20 UTC (`20 4 * * *`). The project region is `fra1`, and the cron function `maxDuration` is 60 seconds. Sources run in parallel, each with its own timeout, so one blocked host does not consume the whole budget. A full collect from a blocked region finished in about 24 seconds, inside that limit. Bybit pagination from Frankfurt can take longer. If the function is still running at 60 seconds, Vercel stops it and an open database transaction rolls back. Hobby plans cannot raise the limit. On a plan that allows a longer function, raise `maxDuration` in `vercel.json` and in `app/api/cron/route.ts` together.
+`vercel.json` schedules `GET /api/cron` every day at 04:20 UTC (`20 4 * * *`) and `GET /api/cron/networks` at 04:40 UTC. The two jobs are twenty minutes apart so they do not share one 60 second budget. The project region is `fra1`, and both functions set `maxDuration` to 60 seconds. Listing sources run in parallel, each with its own timeout, so one blocked host does not consume the whole budget. A full collect from a blocked region finished in about 24 seconds, inside that limit. Bybit pagination from Frankfurt can take longer. If the function is still running at 60 seconds, Vercel stops it and an open database transaction rolls back. Hobby plans cannot raise the limit. On a plan that allows a longer function, raise `maxDuration` in `vercel.json` and on the route together. Hobby also caps how many cron jobs a project can declare; if the second job is rejected, trigger networks with the same bearer token:
+
+```bash
+curl -H "Authorization: Bearer $CRON_SECRET" "https://<their-domain>/api/cron/networks"
+```
 
 Trigger the first live collect after the production deploy is ready. Replace the host with the Vercel domain and use the `CRON_SECRET` set on the project:
 
@@ -97,11 +104,15 @@ Hobby plans allow one cron invocation per day, which matches this schedule. The 
 
 ## Using the site
 
-The table has one column group per exchange. A cell shows USD volume and the listing date, or a dash when the token is not on that market. Sort by newest listing, highest volume, or ticker.
+The desk has one column group per exchange. A cell shows USD volume, the listing date with its source (`exchange` or `first seen`), and a Trade link when that venue’s URL pattern is verified in `lib/links.ts`. The token name opens `/token/[token]`, which lists chains and contracts. `/overview` is the exchange-by-market counts, with 7-day and 30-day new listings and the last successful collect time. A cell there links back to the desk filter `listed:{exchange}:{market}`.
+
+Sort by newest listing, the listing date on the first listed filter, highest volume, or ticker.
 
 The filter builder adds conditions that all have to match:
 
 - Listed on an exchange, optionally one market
+- Listed on an exchange within N days (`within:Binance:alpha:7`)
+- On a chain (`chain:BSC`), including ambiguous contract matches
 - Not listed on an exchange or market
 - 24h USD volume on an exchange or market above a number
 

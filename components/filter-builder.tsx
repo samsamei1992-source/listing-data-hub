@@ -40,7 +40,11 @@ const TYPES: { value: ConditionType; label: string }[] = [
   { value: "listed", label: "Listed on" },
   { value: "not_listed", label: "Not listed on" },
   { value: "volume_above", label: "Volume above" },
+  { value: "on_chain", label: "On chain" },
+  { value: "listed_within", label: "Listed within" },
 ];
+
+const FALLBACK_CHAINS = ["Ethereum", "BSC", "Base", "Solana", "Arbitrum", "Tron"];
 
 function Choice({
   label,
@@ -73,6 +77,7 @@ function Choice({
 export function FilterBuilder({
   conditions,
   saved,
+  chains,
   onChange,
   onSave,
   onDelete,
@@ -80,6 +85,7 @@ export function FilterBuilder({
 }: {
   conditions: Condition[];
   saved: SavedFilter[];
+  chains: string[];
   onChange: (conditions: Condition[]) => void;
   onSave: (name: string) => void;
   onDelete: (id: string) => void;
@@ -89,6 +95,8 @@ export function FilterBuilder({
   const [exchange, setExchange] = useState("Binance");
   const [market, setMarket] = useState("alpha");
   const [usd, setUsd] = useState("100000");
+  const [chain, setChain] = useState("BSC");
+  const [days, setDays] = useState("7");
   const [saveOpen, setSaveOpen] = useState(false);
   const [name, setName] = useState("");
 
@@ -101,16 +109,28 @@ export function FilterBuilder({
 
   const marketValue = marketOptions.some((option) => option.value === market) ? market : "any";
 
+  const chainOptions = useMemo(() => {
+    const names = new Set([...FALLBACK_CHAINS, ...chains]);
+    return [...names].sort((a, b) => a.localeCompare(b)).map((item) => ({ value: item, label: item }));
+  }, [chains]);
+  const chainValue = chainOptions.some((option) => option.value === chain) ? chain : (chainOptions[0]?.value ?? "BSC");
+
   function addCondition() {
     const parsedUsd = Number(usd.replace(/,/g, ""));
+    const parsedDays = Number(days);
     if (type === "volume_above" && (!Number.isFinite(parsedUsd) || parsedUsd < 0)) return;
-    const next: Condition = {
-      id: crypto.randomUUID(),
-      type,
-      exchange,
-      market: marketValue === "any" ? "" : marketValue,
-      ...(type === "volume_above" ? { usd: parsedUsd } : {}),
-    };
+    if (type === "listed_within" && (!Number.isFinite(parsedDays) || parsedDays < 0)) return;
+    const next: Condition =
+      type === "on_chain"
+        ? { id: crypto.randomUUID(), type, exchange: "", market: "", chain: chainValue }
+        : {
+            id: crypto.randomUUID(),
+            type,
+            exchange,
+            market: marketValue === "any" ? "" : marketValue,
+            ...(type === "volume_above" ? { usd: parsedUsd } : {}),
+            ...(type === "listed_within" ? { days: parsedDays } : {}),
+          };
     onChange([...conditions, next]);
   }
 
@@ -119,7 +139,7 @@ export function FilterBuilder({
       <div>
         <h2 className="font-heading text-lg font-medium tracking-tight">Filter</h2>
         <p className="mt-1 text-sm text-muted-foreground">
-          Every condition has to hold. Mix listing, absence, and USD volume.
+          Every condition has to hold. Mix listing, recency, chain, absence, and USD volume.
         </p>
       </div>
 
@@ -152,21 +172,34 @@ export function FilterBuilder({
             onChange={(value) => setType(value as ConditionType)}
             options={TYPES}
           />
-          <Choice
-            label="Exchange"
-            value={exchange}
-            onChange={(value) => {
-              setExchange(value);
-              setMarket("any");
-            }}
-            options={EXCHANGES.map((item) => ({ value: item, label: item }))}
-          />
-          <Choice
-            label="Market"
-            value={marketValue}
-            onChange={setMarket}
-            options={marketOptions}
-          />
+          {type === "on_chain" ? (
+            <Choice label="Chain" value={chainValue} onChange={setChain} options={chainOptions} />
+          ) : (
+            <>
+              <Choice
+                label="Exchange"
+                value={exchange}
+                onChange={(value) => {
+                  setExchange(value);
+                  setMarket("any");
+                }}
+                options={EXCHANGES.map((item) => ({ value: item, label: item }))}
+              />
+              <Choice label="Market" value={marketValue} onChange={setMarket} options={marketOptions} />
+            </>
+          )}
+          {type === "listed_within" ? (
+            <div className="grid gap-1">
+              <Label htmlFor="listed-days">Days</Label>
+              <Input
+                id="listed-days"
+                inputMode="numeric"
+                value={days}
+                onChange={(event) => setDays(event.target.value)}
+                aria-label="Listed within days"
+              />
+            </div>
+          ) : null}
           {type === "volume_above" ? (
             <div className="grid gap-1">
               <Label htmlFor="volume-usd">USD volume</Label>

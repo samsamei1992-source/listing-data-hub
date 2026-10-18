@@ -1,8 +1,19 @@
+export type ListingSource = "exchange" | "first_seen";
+
 export type Cell = {
   volumeUsd: number | null;
   listingDate: string | null;
+  listingSource?: ListingSource | null;
   symbols: string[];
   bases: string[];
+  quote?: string | null;
+};
+
+export type TokenNetwork = {
+  chain: string;
+  contractAddress: string;
+  source: string;
+  ambiguous: boolean;
 };
 
 export type TokenRow = {
@@ -11,6 +22,27 @@ export type TokenRow = {
   newest: string | null;
   totalVolumeUsd: number;
   cells: Record<string, Cell>;
+  networks?: TokenNetwork[];
+};
+
+export type OverviewMarket = {
+  exchange: string;
+  market: string;
+  listed: number;
+  new7: number;
+  new30: number;
+};
+
+export type OverviewSource = {
+  source: string;
+  collectedAt: string | null;
+  rowCount: number | null;
+};
+
+export type OverviewResponse = {
+  asOf: string | null;
+  markets: OverviewMarket[];
+  sources: OverviewSource[];
 };
 
 export type SourceStatus = {

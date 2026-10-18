@@ -43,3 +43,21 @@ test("not listed fails when the market exists", () => {
   const conditions = parseConditions("not:Binance:alpha");
   assert.equal(matchesConditions(sample, conditions), false);
 });
+
+test("on chain and listed within round-trip", () => {
+  const now = new Date("2026-10-18T12:00:00Z");
+  const withNetworks = row({
+    token: "PEPE",
+    bases: ["PEPE"],
+    networks: [
+      { chain: "Ethereum", contractAddress: "0xabc", source: "bitget", ambiguous: false },
+      { chain: "BSC", contractAddress: "0xdef", source: "binance-alpha", ambiguous: true },
+    ],
+    cells: sample.cells,
+  });
+  const conditions = parseConditions("chain:Ethereum,within:CoinEx:spot:30");
+  assert.equal(matchesConditions(withNetworks, conditions, now), true);
+  assert.equal(matchesConditions(withNetworks, parseConditions("chain:Solana"), now), false);
+  assert.equal(matchesConditions(withNetworks, parseConditions("within:CoinEx:spot:7"), now), false);
+  assert.equal(serializeConditions(conditions), "chain:Ethereum,within:CoinEx:spot:30");
+});

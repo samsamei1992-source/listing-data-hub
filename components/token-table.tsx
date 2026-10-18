@@ -1,9 +1,39 @@
 "use client";
 
+import Link from "next/link";
+
 import { cellKey, tierLabel, type Column } from "@/lib/columns";
 import { cellHighlighted, type Condition } from "@/lib/filter";
 import { formatDate, formatFullUsd, formatUsd } from "@/lib/format";
+import { marketUrl, pickAlphaContract, tradeBase } from "@/lib/links";
 import type { TokenRow } from "@/lib/types";
+
+function chainLabel(row: TokenRow): { text: string; ambiguous: boolean } {
+  const networks = row.networks ?? [];
+  const clean = networks.filter((network) => !network.ambiguous);
+  const shownFrom = clean.length > 0 ? clean : networks;
+  const names: string[] = [];
+  for (const network of shownFrom) {
+    if (!names.includes(network.chain)) names.push(network.chain);
+  }
+  const ambiguous = networks.some((network) => network.ambiguous);
+  if (names.length === 0) return { text: "", ambiguous };
+  const shown = names.slice(0, 3).join(" · ");
+  const extra = names.length > 3 ? ` +${names.length - 3}` : "";
+  return { text: `${shown}${extra}`, ambiguous };
+}
+
+function tradeHref(row: TokenRow, exchange: string, market: string): string | null {
+  const entry = row.cells[cellKey(exchange, market)];
+  if (!entry) return null;
+  const alpha = exchange === "Binance" && market === "alpha" ? pickAlphaContract(row.networks) : null;
+  return marketUrl(exchange, market, {
+    base: tradeBase(entry, row.token),
+    quote: entry.quote,
+    chain: alpha?.chain,
+    contract: alpha?.contract,
+  });
+}
 
 export function TokenTable({
   rows,
@@ -37,6 +67,9 @@ export function TokenTable({
             <th className="px-3 py-2" rowSpan={2}>
               Newest
             </th>
+            <th className="px-3 py-2" rowSpan={2}>
+              Chains
+            </th>
             {groups.map((group) => (
               <th
                 key={group.exchange}
@@ -67,17 +100,20 @@ export function TokenTable({
         <tbody>
           {pageRows.length === 0 ? (
             <tr>
-              <td colSpan={2 + columns.length} className="px-3 py-10 text-sm text-muted-foreground">
+              <td colSpan={3 + columns.length} className="px-3 py-10 text-sm text-muted-foreground">
                 No tokens match all of these conditions.
               </td>
             </tr>
           ) : (
             pageRows.map((row) => {
               const aliases = row.bases.filter((base) => base !== row.token);
+              const chains = chainLabel(row);
               return (
                 <tr key={row.token} className="border-b last:border-b-0 hover:bg-muted/40">
                   <th className="sticky left-0 z-10 bg-card px-3 py-2 text-left font-medium whitespace-nowrap">
-                    <div>{row.token}</div>
+                    <Link href={`/token/${encodeURIComponent(row.token)}`} className="hover:underline">
+                      {row.token}
+                    </Link>
                     {aliases.length > 0 ? (
                       <div className="text-[11px] font-normal text-muted-foreground">
                         {aliases.join(" · ")}
@@ -87,10 +123,27 @@ export function TokenTable({
                   <td className="px-3 py-2 whitespace-nowrap text-muted-foreground">
                     {formatDate(row.newest)}
                   </td>
+                  <td className="px-3 py-2 whitespace-nowrap text-[12px] text-muted-foreground">
+                    {chains.text ? (
+                      <span title={chains.ambiguous ? "Two contracts share a chain" : chains.text}>
+                        {chains.text}
+                        {chains.ambiguous ? " · check" : ""}
+                      </span>
+                    ) : (
+                      <span className="text-muted-foreground/50">—</span>
+                    )}
+                  </td>
                   {columns.map((column) => {
                     const key = cellKey(column.exchange, column.market);
                     const entry = row.cells[key];
                     const hot = cellHighlighted(column.exchange, column.market, conditions);
+                    const href = tradeHref(row, column.exchange, column.market);
+                    const sourceLabel =
+                      entry?.listingSource === "exchange"
+                        ? "exchange"
+                        : entry?.listingSource === "first_seen"
+                          ? "first seen"
+                          : null;
                     return (
                       <td
                         key={key}
@@ -108,7 +161,18 @@ export function TokenTable({
                             </div>
                             <div className="text-[11px] text-muted-foreground">
                               {formatDate(entry.listingDate)}
+                              {sourceLabel ? ` · ${sourceLabel}` : ""}
                             </div>
+                            {href ? (
+                              <a
+                                href={href}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="text-[11px] text-primary underline-offset-2 hover:underline"
+                              >
+                                Trade
+                              </a>
+                            ) : null}
                           </div>
                         ) : (
                           <span className="text-muted-foreground/50">—</span>

@@ -70,8 +70,19 @@ CREATE TABLE IF NOT EXISTS meta (
     updated_at TIMESTAMPTZ NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS token_contracts (
+    canonical TEXT NOT NULL,
+    chain TEXT NOT NULL,
+    contract_address TEXT NOT NULL,
+    source TEXT NOT NULL,
+    ambiguous BOOLEAN NOT NULL DEFAULT FALSE,
+    updated_at TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY (canonical, chain, contract_address, source)
+);
+
 CREATE INDEX IF NOT EXISTS instruments_canon_idx ON instruments (canonical);
 CREATE INDEX IF NOT EXISTS instruments_seen_idx ON instruments (exchange, market, last_seen);
 CREATE INDEX IF NOT EXISTS presence_canon_idx ON presence (canonical);
 CREATE INDEX IF NOT EXISTS snapshots_canon_idx ON snapshots (snapshot_date, canonical);
+CREATE INDEX IF NOT EXISTS token_contracts_chain_idx ON token_contracts (chain);
 `;

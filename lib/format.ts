@@ -25,6 +25,13 @@ export function formatFullUsd(value: number): string {
   }).format(value);
 }
 
+export function formatTimestamp(iso: string | null | undefined): string {
+  if (!iso) return "—";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "—";
+  return `${date.toISOString().replace("T", " ").slice(0, 16)} UTC`;
+}
+
 export function formatRate(value: number | null): string {
   if (value == null) return "—";
   return new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 }).format(value);

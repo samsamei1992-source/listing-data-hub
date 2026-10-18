@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 
 import { FilterBuilder, type SavedFilter } from "@/components/filter-builder";
+import { SiteNav } from "@/components/site-nav";
 import { TokenTable } from "@/components/token-table";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -52,12 +53,13 @@ function writeSaved(filters: SavedFilter[]) {
 
 const SORTS: { value: SortKey; label: string }[] = [
   { value: "newest", label: "Newest listing" },
+  { value: "listed_on", label: "Listing date on filter" },
   { value: "volume", label: "Highest volume" },
   { value: "name", label: "Token A–Z" },
 ];
 
 function parseSort(value: string | null): SortKey {
-  if (value === "volume" || value === "name" || value === "newest") return value;
+  if (value === "volume" || value === "name" || value === "newest" || value === "listed_on") return value;
   return "newest";
 }
 
@@ -136,8 +138,16 @@ export function Board() {
     if (!board) return [];
     return board.tokens
       .filter((token) => matchesQuery(token, query) && matchesConditions(token, conditions))
-      .sort(compareTokens(sort));
+      .sort(compareTokens(sort, conditions));
   }, [board, query, conditions, sort]);
+
+  const chains = useMemo(() => {
+    const names = new Set<string>();
+    for (const token of board?.tokens ?? []) {
+      for (const network of token.networks ?? []) names.add(network.chain);
+    }
+    return [...names];
+  }, [board]);
 
   const pageCount = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const safePage = Math.min(page, pageCount - 1);
@@ -151,7 +161,8 @@ export function Board() {
     <div className="mx-auto flex w-full max-w-[1600px] flex-col gap-6 px-4 py-6 sm:px-6">
       <header className="flex flex-col gap-3 border-b pb-5 sm:flex-row sm:items-end sm:justify-between">
         <div>
-          <p className="text-xs font-medium tracking-[0.18em] text-primary uppercase">token-listing-tracker</p>
+          <SiteNav />
+          <p className="mt-3 text-xs font-medium tracking-[0.18em] text-primary uppercase">token-listing-tracker</p>
           <h1 className="font-heading text-4xl font-medium tracking-tight">Listing Desk</h1>
           <p className="mt-2 max-w-2xl text-sm text-muted-foreground">
             Where each token is listed, the day it appeared, and yesterday&apos;s volume in USD.
@@ -188,6 +199,7 @@ export function Board() {
         <FilterBuilder
           conditions={conditions}
           saved={saved}
+          chains={chains}
           onChange={(next) => {
             setConditions(next);
             setPage(0);
@@ -221,7 +233,7 @@ export function Board() {
               items={Object.fromEntries(SORTS.map((item) => [item.value, item.label]))}
               value={sort}
               onValueChange={(value) => {
-                if (value === "newest" || value === "volume" || value === "name") {
+                if (value === "newest" || value === "volume" || value === "name" || value === "listed_on") {
                   setSort(value);
                   setPage(0);
                 }
@@ -281,8 +293,8 @@ export function Board() {
             <div className="rounded-xl border bg-card px-4 py-8 text-sm" data-testid="empty">
               <p className="font-medium">No snapshot in the database yet.</p>
               <p className="mt-1 text-muted-foreground">
-                Seed <code>data/tokens.csv</code> or run <code>python collector/collect.py</code> against
-                DATABASE_URL.
+                The Vercel build seeds <code>data/tokens.csv</code> when the database is empty. A live
+                snapshot is <code>npm run collect</code>, or the daily cron.
               </p>
             </div>
           ) : (
