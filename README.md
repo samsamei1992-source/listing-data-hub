@@ -74,7 +74,7 @@ npx tsx --test lib/collector/normalize.test.ts lib/filter.test.ts
 
 ## Vercel
 
-Import the repo, leave the root directory as `.`, and set these environment variables:
+Production deploys from `main`. On the Vercel project, set `DATABASE_URL` and `CRON_SECRET`. `BYBIT_API_KEY` and `BYBIT_API_SECRET` are optional and only needed for Bybit Alpha. Import the repo, leave the root directory as `.`, and set these environment variables:
 
 | Variable | Required | Purpose |
 | --- | --- | --- |
