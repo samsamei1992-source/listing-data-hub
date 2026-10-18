@@ -22,6 +22,16 @@ export async function migrate(): Promise<void> {
   }
 }
 
+/** Idempotent schema apply used by the Vercel build and by /api/cron. */
+export async function ensureSchema(): Promise<void> {
+  await migrate();
+}
+
+export async function instrumentCount(): Promise<number> {
+  const result = await getPool().query<{ n: string }>("SELECT COUNT(*)::text AS n FROM instruments");
+  return Number(result.rows[0]?.n ?? 0);
+}
+
 function dedupe(rows: Listing[]): Listing[] {
   const merged = new Map<string, Listing>();
   for (const row of rows) {

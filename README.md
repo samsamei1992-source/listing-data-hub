@@ -83,16 +83,17 @@ Production deploys from `main`. On the Vercel project, set `DATABASE_URL` and `C
 | `BYBIT_API_KEY` | no | Bybit v5 key. Spot and linear work without it. Alpha's documented list does not. |
 | `BYBIT_API_SECRET` | no | HMAC secret paired with `BYBIT_API_KEY`. |
 
-`vercel.json` schedules `GET /api/cron` every day at 04:20 UTC (`20 4 * * *`). The project region is `fra1`, and the cron function `maxDuration` is 60 seconds. Sources run in parallel, each with its own timeout, so one blocked host does not consume the whole budget.
+`DATABASE_URL` must be available to the Vercel build, which is the default, not a runtime-only variable. `vercel-build` applies the schema and, when `instruments` is empty, loads `data/tokens.csv`. The same migration runs again at the start of `GET /api/cron`. Both steps are safe to repeat. A Neon pooled URL with `sslmode=require` is supported; `channel_binding=require` is stripped because `pg` cannot combine it with unverified TLS.
 
-Hobby plans allow one cron invocation per day, which matches this schedule. Raise `maxDuration` in `vercel.json` and `app/api/cron/route.ts` together if the project plan allows a longer function.
+`vercel.json` schedules `GET /api/cron` every day at 04:20 UTC (`20 4 * * *`). The project region is `fra1`, and the cron function `maxDuration` is 60 seconds. Sources run in parallel, each with its own timeout, so one blocked host does not consume the whole budget. A full collect from a blocked region finished in about 24 seconds, inside that limit. Bybit pagination from Frankfurt can take longer. If the function is still running at 60 seconds, Vercel stops it and an open database transaction rolls back. Hobby plans cannot raise the limit. On a plan that allows a longer function, raise `maxDuration` in `vercel.json` and in `app/api/cron/route.ts` together.
 
-Apply the schema once against the hosted database before the first cron, or let the cron apply it (the route runs the migration on every invocation):
+Trigger the first live collect after the production deploy is ready. Replace the host with the Vercel domain and use the `CRON_SECRET` set on the project:
 
 ```bash
-DATABASE_URL="postgres://…" npm run db:migrate
-DATABASE_URL="postgres://…" npm run db:seed
+curl -H "Authorization: Bearer $CRON_SECRET" "https://<their-domain>/api/cron"
 ```
+
+Hobby plans allow one cron invocation per day, which matches this schedule. The manual curl counts toward that daily invocation.
 
 ## Using the site
 

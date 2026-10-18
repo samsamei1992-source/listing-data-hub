@@ -1,4 +1,4 @@
-/** Postgres schema applied by the cron route and the migrate script.
+/** Postgres schema applied by the Vercel build and the cron route.
 
 Bundled as a string so the Vercel function does not need a file on disk.
 */
