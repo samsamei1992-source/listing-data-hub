@@ -66,6 +66,13 @@ export async function loadOverview(): Promise<OverviewResponse> {
       ORDER BY sr.source, r.finished_at DESC NULLS LAST, r.id DESC
     `);
 
+    const announcements = await client.query<{ exchange: string; count: string }>(`
+      SELECT exchange, COUNT(*)::text AS count
+      FROM announcements
+      WHERE published_at >= NOW() - INTERVAL '7 days'
+      GROUP BY exchange
+    `);
+
     return {
       asOf: asOf.rows[0]?.as_of ? String(asOf.rows[0].as_of).slice(0, 10) : null,
       markets: markets.rows.map((row) => ({
@@ -79,6 +86,10 @@ export async function loadOverview(): Promise<OverviewResponse> {
         source: row.source,
         collectedAt: row.finished_at ? row.finished_at.toISOString() : null,
         rowCount: row.row_count,
+      })),
+      announcements7d: announcements.rows.map((row) => ({
+        exchange: row.exchange,
+        count: Number(row.count),
       })),
     };
   } finally {

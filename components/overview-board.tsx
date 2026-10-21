@@ -117,7 +117,19 @@ export function OverviewBoard() {
             <tbody>
               {EXCHANGES.map((exchange) => (
                 <tr key={exchange} className="border-b last:border-b-0 align-top">
-                  <th className="px-3 py-3 text-left font-medium">{exchange}</th>
+                  <th className="px-3 py-3 text-left font-medium">
+                    <div>{exchange}</div>
+                    <Link
+                      href={`/announcements?exchange=${encodeURIComponent(exchange)}`}
+                      className="mt-1 block text-[11px] font-normal tracking-normal text-muted-foreground normal-case hover:text-foreground hover:underline"
+                      data-testid={`overview-announcements-${exchange}`}
+                    >
+                      Announcements (7d){" "}
+                      {(
+                        data?.announcements7d?.find((item) => item.exchange === exchange)?.count ?? 0
+                      ).toLocaleString("en-US")}
+                    </Link>
+                  </th>
                   {MARKETS.map((market) => {
                     const key = `${exchange}|${market}`;
                     if (!offered.has(key)) {

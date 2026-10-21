@@ -6,6 +6,7 @@ import { usePathname } from "next/navigation";
 const LINKS = [
   { href: "/", label: "Desk" },
   { href: "/overview", label: "Overview" },
+  { href: "/announcements", label: "Announcements" },
 ];
 
 export function SiteNav() {

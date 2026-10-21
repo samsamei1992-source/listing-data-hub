@@ -52,6 +52,7 @@ npm run db:migrate
 npm run db:seed          # optional sample in data/tokens.csv
 npm run collect          # live snapshot of every reachable source
 npm run networks         # contract addresses; separate from the listing cron
+npm run announcements    # public announcement backfill; separate cron
 npm run dev
 ```
 
@@ -72,7 +73,7 @@ curl -H "Authorization: Bearer $CRON_SECRET" http://127.0.0.1:43123/api/cron
 Tests:
 
 ```bash
-npx tsx --test lib/collector/normalize.test.ts lib/collector/networks.test.ts lib/collector/local-markets.test.ts lib/filter.test.ts lib/links.test.ts lib/db.test.ts
+npx tsx --test lib/collector/normalize.test.ts lib/collector/networks.test.ts lib/collector/local-markets.test.ts lib/filter.test.ts lib/links.test.ts lib/db.test.ts lib/announcements/classify.test.ts
 ```
 
 ## Vercel
@@ -88,7 +89,15 @@ Production deploys from `main`. On the Vercel project, set `DATABASE_URL` and `C
 
 `DATABASE_URL` must be available to the Vercel build, which is the default, not a runtime-only variable. `vercel-build` applies the schema and, when `instruments` is empty, loads `data/tokens.csv`. The same migration runs again at the start of `GET /api/cron`. Both steps are safe to repeat. A Neon pooled URL with `sslmode=require` is supported; `channel_binding=require` is stripped because `pg` cannot combine it with unverified TLS.
 
-`vercel.json` schedules `GET /api/cron` every day at 04:20 UTC (`20 4 * * *`) and `GET /api/cron/networks` at 04:40 UTC. The two jobs are twenty minutes apart so they do not share one 60 second budget. The project region is `fra1`, and both functions set `maxDuration` to 60 seconds. Listing sources run in parallel, each with its own timeout, so one blocked host does not consume the whole budget. A full collect from a blocked region finished in about 24 seconds, inside that limit. Bybit pagination from Frankfurt can take longer. If the function is still running at 60 seconds, Vercel stops it and an open database transaction rolls back. Hobby plans cannot raise the limit. On a plan that allows a longer function, raise `maxDuration` in `vercel.json` and on the route together. Hobby also caps how many cron jobs a project can declare; if the second job is rejected, trigger networks with the same bearer token:
+`vercel.json` schedules `GET /api/cron` every day at 04:20 UTC (`20 4 * * *`), `GET /api/cron/networks` at 04:40 UTC, and `GET /api/cron/announcements` at 05:10 UTC. The jobs are spaced so they do not share one 60 second budget. The project region is `fra1`, and the functions set `maxDuration` to 60 seconds. Listing sources run in parallel, each with its own timeout, so one blocked host does not consume the whole budget. A full collect from a blocked region finished in about 24 seconds, inside that limit. Bybit pagination from Frankfurt can take longer. If the function is still running at 60 seconds, Vercel stops it and an open database transaction rolls back. Hobby plans cannot raise the limit. On a plan that allows a longer function, raise `maxDuration` in `vercel.json` and on the route together.
+
+Announcements are a third daily job, not every six hours, because Hobby plans allow one cron invocation a day and cap how many jobs a project can declare. Each invocation gives every announcement source a slice of the 60 seconds and stores a page cursor, so a 90-day backfill continues on later days. A higher plan can move that schedule to `10 */6 * * *`. If Hobby rejects the third job, trigger it with the same bearer token:
+
+```bash
+curl -H "Authorization: Bearer $CRON_SECRET" "https://<their-domain>/api/cron/announcements"
+```
+
+The same fallback applies to networks:
 
 ```bash
 curl -H "Authorization: Bearer $CRON_SECRET" "https://<their-domain>/api/cron/networks"
@@ -104,7 +113,9 @@ Hobby plans allow one cron invocation per day, which matches this schedule. The 
 
 ## Using the site
 
-The desk has one column group per exchange. A cell shows USD volume, the listing date with its source (`exchange` or `first seen`), max leverage when the catalog publishes it (`5×`), and a Trade link when that venue’s URL pattern is verified in `lib/links.ts`. Margin columns are subtitled تعهدی. Tabdeal futures is subtitled اهرم حرفه‌ای and Tabdeal alpha is labeled Tdex. The token name opens `/token/[token]`, which lists chains and contracts. `/overview` is the exchange-by-market counts, including a Margin column, with 7-day and 30-day new listings and the last successful collect time. A cell there links back to the desk filter `listed:{exchange}:{market}`, for example `listed:Wallex:margin`.
+The desk has one column group per exchange. A cell shows USD volume, the listing date with its source (`exchange` or `first seen`), max leverage when the catalog publishes it (`5×`), and a Trade link when that venue’s URL pattern is verified in `lib/links.ts`. Margin columns are subtitled تعهدی. Tabdeal futures is subtitled اهرم حرفه‌ای and Tabdeal alpha is labeled Tdex. The token name opens `/token/[token]`, which lists chains and contracts and links to that token’s announcements. `/overview` is the exchange-by-market counts, including a Margin column, with 7-day and 30-day new listings, an Announcements (7d) count per exchange, and the last successful collect time. A cell there links back to the desk filter `listed:{exchange}:{market}`, for example `listed:Wallex:margin`. The announcements count links to `/announcements?exchange=Binance`.
+
+`/announcements` is newest first. The shareable default is `exclude=Nobitex&listed=Nobitex`: every exchange except Nobitex, about tokens currently listed on Nobitex in any market. Reset restores that URL. `all=1` clears it. `listed=Wallex:margin` keeps notices whose tokens are listed on that market. Dates in the feed are Tehran time, and each title opens the original `source_url`. Keyword rules for English and Persian live in `lib/announcements/rules.ts`. Source notes and the gaps (Bybit’s geo-block, Wallex and Tabdeal blogs) are in `docs/features/announcements.md`.
 
 Sort by newest listing, the listing date on the first listed filter, highest volume, or ticker.
 

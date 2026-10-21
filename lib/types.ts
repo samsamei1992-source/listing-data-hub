@@ -40,10 +40,16 @@ export type OverviewSource = {
   rowCount: number | null;
 };
 
+export type OverviewAnnouncements = {
+  exchange: string;
+  count: number;
+};
+
 export type OverviewResponse = {
   asOf: string | null;
   markets: OverviewMarket[];
   sources: OverviewSource[];
+  announcements7d: OverviewAnnouncements[];
 };
 
 export type SourceStatus = {

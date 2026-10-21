@@ -8,6 +8,10 @@
     {
       "path": "/api/cron/networks",
       "schedule": "40 4 * * *"
+    },
+    {
+      "path": "/api/cron/announcements",
+      "schedule": "10 5 * * *"
     }
   ],
   "functions": {
@@ -15,6 +19,9 @@
       "maxDuration": 60
     },
     "app/api/cron/networks/route.ts": {
+      "maxDuration": 60
+    },
+    "app/api/cron/announcements/route.ts": {
       "maxDuration": 60
     }
   }

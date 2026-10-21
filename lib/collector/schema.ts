@@ -88,4 +88,38 @@ CREATE INDEX IF NOT EXISTS snapshots_canon_idx ON snapshots (snapshot_date, cano
 CREATE INDEX IF NOT EXISTS token_contracts_chain_idx ON token_contracts (chain);
 
 ALTER TABLE instruments ADD COLUMN IF NOT EXISTS max_leverage DOUBLE PRECISION;
+
+CREATE TABLE IF NOT EXISTS announcements (
+  id BIGSERIAL PRIMARY KEY,
+  exchange TEXT NOT NULL,
+  source_url TEXT NOT NULL,
+  title TEXT NOT NULL,
+  published_at TIMESTAMPTZ,
+  category TEXT NOT NULL,
+  subcategory TEXT,
+  language TEXT,
+  raw_excerpt TEXT,
+  fetched_at TIMESTAMPTZ NOT NULL,
+  UNIQUE (exchange, source_url)
+);
+
+CREATE TABLE IF NOT EXISTS announcement_tokens (
+  announcement_id BIGINT NOT NULL REFERENCES announcements (id) ON DELETE CASCADE,
+  canonical TEXT NOT NULL,
+  symbol_as_written TEXT NOT NULL,
+  market TEXT,
+  match_confidence TEXT NOT NULL,
+  PRIMARY KEY (announcement_id, canonical)
+);
+
+CREATE TABLE IF NOT EXISTS announcement_cursors (
+  source TEXT PRIMARY KEY,
+  next_page INT NOT NULL DEFAULT 1,
+  backfill_done BOOLEAN NOT NULL DEFAULT FALSE,
+  updated_at TIMESTAMPTZ NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS announcements_published_idx ON announcements (published_at DESC);
+CREATE INDEX IF NOT EXISTS announcements_exchange_idx ON announcements (exchange, published_at DESC);
+CREATE INDEX IF NOT EXISTS announcement_tokens_canonical_idx ON announcement_tokens (canonical);
 `;

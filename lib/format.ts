@@ -38,6 +38,22 @@ export function formatLeverage(value: number | null | undefined): string | null 
   return `${rounded}×`;
 }
 
+export function formatTehran(iso: string | null | undefined): string {
+  if (!iso) return "—";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "—";
+  const formatted = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Tehran",
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).format(date);
+  return `${formatted} Tehran`;
+}
+
 export function formatRate(value: number | null): string {
   if (value == null) return "—";
   return new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 }).format(value);

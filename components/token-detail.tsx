@@ -116,6 +116,13 @@ export function TokenDetail() {
           <Link href="/" className="underline-offset-2 hover:underline">
             Back to the desk
           </Link>
+          {" · "}
+          <Link
+            href={`/announcements?token=${encodeURIComponent(token)}`}
+            className="underline-offset-2 hover:underline"
+          >
+            Announcements
+          </Link>
           {data?.asOf ? ` · snapshot ${formatDate(data.asOf)}` : ""}
         </p>
       </header>
