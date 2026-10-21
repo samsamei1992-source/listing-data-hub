@@ -33,6 +33,11 @@ test("international and local trading urls", () => {
     marketUrl("Tabdeal", "futures", { base: "BTC", quote: "USDT" }),
     "https://tabdeal.org/panel/futures/BTCUSDT",
   );
+  assert.equal(marketUrl("Bitpin", "margin", { base: "BTC", quote: "USDT" }), "https://bitpin.ir/trade/BTC_USDT/margin/");
+  assert.equal(marketUrl("Bitpin", "convert", { base: "BTC", quote: "IRT" }), "https://bitpin.ir/otc/buy/BTC_IRT/");
+  assert.equal(marketUrl("Nobitex", "margin", { base: "BTC", quote: "RLS" }), "https://nobitex.ir/margin");
+  assert.equal(marketUrl("Tabdeal", "alpha", { base: "SBR", quote: "ETH" }), "https://tabdeal.org/tdex");
+  assert.equal(marketUrl("Wallex", "margin", { base: "BTC", quote: "TMN" }), null);
 });
 
 test("alpha links need a chain slug and a contract", () => {

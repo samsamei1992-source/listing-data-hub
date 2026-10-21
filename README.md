@@ -2,7 +2,7 @@
 
 Listing Desk is a cross-exchange map of where a token trades. A TypeScript collector takes a daily snapshot of public markets. A Next.js site shows one row per token, a column per exchange and market, and a filter that combines conditions with AND.
 
-Markets covered: spot, USDT-margined futures (Bybit linear is stored as `futures`), Binance Alpha, Bybit Alpha, and convert/OTC where a public catalog exists.
+Markets covered: spot, USDT-margined futures (Bybit linear is stored as `futures`), margin (leveraged spot borrowing, Persian تعهدی — not futures), Binance Alpha, Bybit Alpha, Tabdeal Tdex (stored as `alpha`), and convert/OTC where a public catalog exists.
 
 ## Exchanges
 
@@ -12,10 +12,10 @@ Markets covered: spot, USDT-margined futures (Bybit linear is stored as `futures
 | 1 | OKX | spot, futures |
 | 1 | Bybit | spot, futures (linear), alpha |
 | 2 | CoinEx, LBank, Ourbit, Bitunix | spot, futures |
-| Local | Tabdeal | spot, futures |
-| Local | Bitpin | spot |
-| Local | Wallex | spot, convert |
-| Local | Nobitex | spot |
+| Local | Tabdeal | spot, futures (اهرم حرفه‌ای), alpha (Tdex) |
+| Local | Bitpin | spot, margin (تعهدی), convert |
+| Local | Wallex | spot, margin (تعهدی), convert |
+| Local | Nobitex | spot, margin (تعهدی) |
 
 Binance is never read from `api.binance.com`. That host returns 451 from US regions, which is where Vercel functions run by default. Spot uses `data-api.binance.vision`. Futures try the vision host, then `www.binance.com/fapi`. Alpha comes from the public Binance token list (`listingTime`, `volume24h`).
 
@@ -23,7 +23,7 @@ Bybit spot and linear use `v5/market/instruments-info` (`launchTime`) plus ticke
 
 The deployment is pinned to Frankfurt (`fra1`) in `vercel.json` so Bybit's edge does not reject the caller. Bybit returns 403 from the default US region. A Vercel plan that can deploy functions outside the US is required for that pin to take effect; if the project stays in the US, Bybit spot and linear fail and every other source still saves. The Binance mirror hosts stay in place in either region, because `api.binance.com` is blocked in the US.
 
-Wallex convert is `GET https://api.wallex.ir/v1/otc/markets`. Nobitex, Bitpin, and Tabdeal were probed for a separate convert catalog (`/otc/markets`, `/convert/pairs`, `/swap/markets`). Those paths 404, so the run records a skip instead of inventing a book. Their spot markets are still collected. Tabdeal's public futures `exchangeInfo` is included.
+Wallex convert is `GET https://api.wallex.ir/v1/otc/markets`. Nobitex and Tabdeal were probed for a separate convert catalog and those paths 404, so the run records a skip. Bitpin convert is `GET https://api.bitpin.ir/v5/mkt/markets/?limit=2000` (`otc_tradable`). Margin catalogs, kept separate from futures: Nobitex `GET https://apiv2.nobitex.ir/margin/markets/list`, Wallex `GET https://api.wallex.ir/margin-trade/v1/public/markets`, Bitpin `GET https://api.bitpin.ir/v1/mrg/margin/markets/`. Tabdeal Tdex is `GET https://api1.tabdeal.org/r/swap/dex_swap_prices/` and is stored as Tabdeal `alpha`. Tabdeal futures stays `GET https://api1.tabdeal.org/r/fapi/v1/exchangeInfo` (اهرم حرفه‌ای, perpetual). Isolated margin on Tabdeal needs a trade key and is not collected. These calls stay inside the listing cron.
 
 A source that fails is logged and the rest of the run continues. Iranian exchanges sometimes refuse a Frankfurt IP, and Bybit refuses some other regions. Either outcome leaves the previous snapshot for that market in place.
 
@@ -72,7 +72,7 @@ curl -H "Authorization: Bearer $CRON_SECRET" http://127.0.0.1:43123/api/cron
 Tests:
 
 ```bash
-npx tsx --test lib/collector/normalize.test.ts lib/collector/networks.test.ts lib/filter.test.ts lib/links.test.ts lib/db.test.ts
+npx tsx --test lib/collector/normalize.test.ts lib/collector/networks.test.ts lib/collector/local-markets.test.ts lib/filter.test.ts lib/links.test.ts lib/db.test.ts
 ```
 
 ## Vercel
@@ -104,7 +104,7 @@ Hobby plans allow one cron invocation per day, which matches this schedule. The 
 
 ## Using the site
 
-The desk has one column group per exchange. A cell shows USD volume, the listing date with its source (`exchange` or `first seen`), and a Trade link when that venue’s URL pattern is verified in `lib/links.ts`. The token name opens `/token/[token]`, which lists chains and contracts. `/overview` is the exchange-by-market counts, with 7-day and 30-day new listings and the last successful collect time. A cell there links back to the desk filter `listed:{exchange}:{market}`.
+The desk has one column group per exchange. A cell shows USD volume, the listing date with its source (`exchange` or `first seen`), max leverage when the catalog publishes it (`5×`), and a Trade link when that venue’s URL pattern is verified in `lib/links.ts`. Margin columns are subtitled تعهدی. Tabdeal futures is subtitled اهرم حرفه‌ای and Tabdeal alpha is labeled Tdex. The token name opens `/token/[token]`, which lists chains and contracts. `/overview` is the exchange-by-market counts, including a Margin column, with 7-day and 30-day new listings and the last successful collect time. A cell there links back to the desk filter `listed:{exchange}:{market}`, for example `listed:Wallex:margin`.
 
 Sort by newest listing, the listing date on the first listed filter, highest volume, or ticker.
 

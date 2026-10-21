@@ -32,6 +32,12 @@ export function formatTimestamp(iso: string | null | undefined): string {
   return `${date.toISOString().replace("T", " ").slice(0, 16)} UTC`;
 }
 
+export function formatLeverage(value: number | null | undefined): string | null {
+  if (value == null || !Number.isFinite(value) || value <= 0) return null;
+  const rounded = Math.round(value * 100) / 100;
+  return `${rounded}×`;
+}
+
 export function formatRate(value: number | null): string {
   if (value == null) return "—";
   return new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 }).format(value);

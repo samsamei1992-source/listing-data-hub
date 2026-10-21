@@ -34,6 +34,7 @@ CREATE TABLE IF NOT EXISTS instruments (
     last_seen DATE NOT NULL,
     volume_quote DOUBLE PRECISION,
     volume_usd DOUBLE PRECISION,
+    max_leverage DOUBLE PRECISION,
     fetched_at TIMESTAMPTZ NOT NULL,
     PRIMARY KEY (exchange, market, symbol)
 );
@@ -85,4 +86,6 @@ CREATE INDEX IF NOT EXISTS instruments_seen_idx ON instruments (exchange, market
 CREATE INDEX IF NOT EXISTS presence_canon_idx ON presence (canonical);
 CREATE INDEX IF NOT EXISTS snapshots_canon_idx ON snapshots (snapshot_date, canonical);
 CREATE INDEX IF NOT EXISTS token_contracts_chain_idx ON token_contracts (chain);
+
+ALTER TABLE instruments ADD COLUMN IF NOT EXISTS max_leverage DOUBLE PRECISION;
 `;

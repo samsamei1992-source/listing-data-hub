@@ -6,7 +6,7 @@ As the PM of Alpha, I want one page that shows how many tokens each exchange lis
 
 ## Acceptance criteria
 
-- `/overview` renders a matrix. Rows are the exchanges already on the desk, in the same order. Columns are spot, futures, alpha, and convert.
+- `/overview` renders a matrix. Rows are the exchanges already on the desk, in the same order. Columns are spot, futures, margin, alpha, and convert. Margin is leveraged spot (تعهدی), not perpetual futures.
 - Each occupied cell shows the count of distinct canonical tokens whose `last_seen` equals the newest `last_seen` for that exchange and market (the same “listed” rule as the desk).
 - Each cell also shows how many of those tokens have a display listing date in the last 7 days and the last 30 days. The display date is the exchange date when one exists, otherwise `first_seen`.
 - Each cell shows the last successful collect time for the listing source that fills it, read from `source_results` joined to `runs` where `status = ok` and `kind` is `collect` or `seed`. CoinEx, LBank, Ourbit, and Bitunix each have one source for spot and futures, so those two cells share a timestamp.
@@ -23,7 +23,7 @@ No new tables. The API `GET /api/overview` aggregates `instruments` and `presenc
 ### UI
 
 ```text
-        spot          futures        alpha         convert
+        spot     futures    margin      alpha        convert
 Binance 412 · 3/18    280 · 1/9     90 · 4/12        —
         collected …   collected …   collected …
 ```

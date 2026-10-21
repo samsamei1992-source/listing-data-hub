@@ -21,7 +21,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { EXCHANGES, marketsFor } from "@/lib/columns";
+import { EXCHANGES, marketLabel, marketsFor } from "@/lib/columns";
 import {
   PRESETS,
   conditionLabel,
@@ -103,7 +103,10 @@ export function FilterBuilder({
   const marketOptions = useMemo(() => {
     return [
       { value: "any", label: "Any market" },
-      ...marketsFor(exchange).map((item) => ({ value: item, label: item })),
+      ...marketsFor(exchange).map((item) => {
+        const label = marketLabel(exchange, item);
+        return { value: item, label: label.subtitle ? `${label.name} · ${label.subtitle}` : label.name };
+      }),
     ];
   }, [exchange]);
 

@@ -24,11 +24,24 @@ export const COLUMNS: Column[] = [
   { exchange: "Bitunix", market: "futures", tier: 2 },
   { exchange: "Tabdeal", market: "spot", tier: 3 },
   { exchange: "Tabdeal", market: "futures", tier: 3 },
+  { exchange: "Tabdeal", market: "alpha", tier: 3 },
   { exchange: "Bitpin", market: "spot", tier: 3 },
+  { exchange: "Bitpin", market: "margin", tier: 3 },
+  { exchange: "Bitpin", market: "convert", tier: 3 },
   { exchange: "Wallex", market: "spot", tier: 3 },
+  { exchange: "Wallex", market: "margin", tier: 3 },
   { exchange: "Wallex", market: "convert", tier: 3 },
   { exchange: "Nobitex", market: "spot", tier: 3 },
+  { exchange: "Nobitex", market: "margin", tier: 3 },
 ];
+
+/** Product names shown under a market. Margin is leveraged spot, not futures. */
+export function marketLabel(exchange: string, market: string): { name: string; subtitle: string | null } {
+  if (market === "margin") return { name: "margin", subtitle: "تعهدی" };
+  if (exchange === "Tabdeal" && market === "futures") return { name: "futures", subtitle: "اهرم حرفه‌ای" };
+  if (exchange === "Tabdeal" && market === "alpha") return { name: "Tdex", subtitle: "تی‌دکس" };
+  return { name: market, subtitle: null };
+}
 
 export function cellKey(exchange: string, market: string): string {
   return `${exchange}|${market}`;

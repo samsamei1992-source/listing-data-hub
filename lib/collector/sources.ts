@@ -1,6 +1,7 @@
 import { createHmac } from "node:crypto";
 
 import { CollectError, Unavailable, arr, getJson, listing, messageOf, msDate, num, obj, postJson, splitSuffix, text } from "./http";
+import { bitpinConvertRows, bitpinMarginRows, nobitexMarginRows, tdexRows, wallexMarginRows } from "./local-markets";
 import { PriceBook } from "./pricing";
 import type { Listing } from "./types";
 
@@ -15,11 +16,6 @@ const NOBITEX_CONVERT = [
   "https://apiv2.nobitex.ir/otc/markets",
   "https://apiv2.nobitex.ir/v2/convert/pairs",
   "https://apiv2.nobitex.ir/convert/pairs",
-];
-const BITPIN_CONVERT = [
-  "https://api.bitpin.ir/api/v1/otc/markets/",
-  "https://api.bitpin.ir/api/v1/otc/currencies/",
-  "https://api.bitpin.ir/api/v2/otc/markets/",
 ];
 const TABDEAL_CONVERT = [
   "https://api1.tabdeal.org/r/api/v1/convert/markets",
@@ -671,6 +667,41 @@ async function tabdeal(when: Date): Promise<Listing[]> {
   return rows;
 }
 
+async function nobitexMargin(when: Date): Promise<Listing[]> {
+  const payload = await getJson("https://apiv2.nobitex.ir/margin/markets/list");
+  const rows = nobitexMarginRows(payload, when);
+  if (!rows.length) throw new CollectError("Nobitex margin list was empty");
+  return rows;
+}
+
+async function wallexMargin(when: Date): Promise<Listing[]> {
+  const payload = await getJson("https://api.wallex.ir/margin-trade/v1/public/markets");
+  const rows = wallexMarginRows(payload, when);
+  if (!rows.length) throw new CollectError("Wallex margin list was empty");
+  return rows;
+}
+
+async function bitpinMargin(when: Date): Promise<Listing[]> {
+  const payload = await getJson("https://api.bitpin.ir/v1/mrg/margin/markets/");
+  const rows = bitpinMarginRows(payload, when);
+  if (!rows.length) throw new CollectError("Bitpin margin list was empty");
+  return rows;
+}
+
+async function bitpinConvert(when: Date): Promise<Listing[]> {
+  const payload = await getJson("https://api.bitpin.ir/v5/mkt/markets/?limit=2000");
+  const rows = bitpinConvertRows(payload, when);
+  if (!rows.length) throw new CollectError("Bitpin OTC list was empty");
+  return rows;
+}
+
+async function tabdealTdex(when: Date): Promise<Listing[]> {
+  const payload = await getJson("https://api1.tabdeal.org/r/swap/dex_swap_prices/");
+  const rows = tdexRows(payload, when);
+  if (!rows.length) throw new CollectError("Tabdeal Tdex list was empty");
+  return rows;
+}
+
 async function tabdealFutures(when: Date): Promise<Listing[]> {
   const payload = await getJson("https://api1.tabdeal.org/r/fapi/v1/exchangeInfo");
   const items = Array.isArray(payload) ? payload : arr(obj(payload).symbols);
@@ -764,13 +795,17 @@ export const SOURCES: { name: string; run: SourceFn }[] = [
   { name: "Ourbit", run: ourbit },
   { name: "Bitunix", run: bitunix },
   { name: "Nobitex spot", run: nobitex },
+  { name: "Nobitex margin", run: nobitexMargin },
   { name: "Nobitex convert", run: (when) => probeConvert("Nobitex", NOBITEX_CONVERT, when) },
   { name: "Wallex spot", run: wallex },
+  { name: "Wallex margin", run: wallexMargin },
   { name: "Wallex convert", run: wallexConvert },
   { name: "Bitpin spot", run: bitpin },
-  { name: "Bitpin convert", run: (when) => probeConvert("Bitpin", BITPIN_CONVERT, when) },
+  { name: "Bitpin margin", run: bitpinMargin },
+  { name: "Bitpin convert", run: bitpinConvert },
   { name: "Tabdeal spot", run: tabdeal },
   { name: "Tabdeal futures", run: tabdealFutures },
+  { name: "Tabdeal alpha", run: tabdealTdex },
   { name: "Tabdeal convert", run: (when) => probeConvert("Tabdeal", TABDEAL_CONVERT, when) },
 ];
 

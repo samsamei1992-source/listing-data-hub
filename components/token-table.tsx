@@ -2,9 +2,9 @@
 
 import Link from "next/link";
 
-import { cellKey, tierLabel, type Column } from "@/lib/columns";
+import { cellKey, marketLabel, tierLabel, type Column } from "@/lib/columns";
 import { cellHighlighted, type Condition } from "@/lib/filter";
-import { formatDate, formatFullUsd, formatUsd } from "@/lib/format";
+import { formatDate, formatFullUsd, formatLeverage, formatUsd } from "@/lib/format";
 import { marketUrl, pickAlphaContract, tradeBase } from "@/lib/links";
 import type { TokenRow } from "@/lib/types";
 
@@ -82,19 +82,27 @@ export function TokenTable({
             ))}
           </tr>
           <tr className="border-b text-[11px] text-muted-foreground">
-            {columns.map((column) => (
-              <th
-                key={cellKey(column.exchange, column.market)}
-                className="border-l px-3 py-1.5 font-medium whitespace-nowrap"
-                title={
-                  column.exchange === "Bybit" && column.market === "futures"
-                    ? "Bybit linear perpetuals"
-                    : `${column.exchange} ${column.market}`
-                }
-              >
-                {column.market}
-              </th>
-            ))}
+            {columns.map((column) => {
+              const label = marketLabel(column.exchange, column.market);
+              return (
+                <th
+                  key={cellKey(column.exchange, column.market)}
+                  className="border-l px-3 py-1.5 font-medium whitespace-nowrap"
+                  title={
+                    label.subtitle
+                      ? `${column.exchange} ${label.name} · ${label.subtitle}`
+                      : column.exchange === "Bybit" && column.market === "futures"
+                        ? "Bybit linear perpetuals"
+                        : `${column.exchange} ${column.market}`
+                  }
+                >
+                  <span className="block">{label.name}</span>
+                  {label.subtitle ? (
+                    <span className="block font-normal tracking-normal normal-case">{label.subtitle}</span>
+                  ) : null}
+                </th>
+              );
+            })}
           </tr>
         </thead>
         <tbody>
@@ -144,6 +152,7 @@ export function TokenTable({
                         : entry?.listingSource === "first_seen"
                           ? "first seen"
                           : null;
+                    const leverage = formatLeverage(entry?.maxLeverage);
                     return (
                       <td
                         key={key}
@@ -163,6 +172,9 @@ export function TokenTable({
                               {formatDate(entry.listingDate)}
                               {sourceLabel ? ` · ${sourceLabel}` : ""}
                             </div>
+                            {leverage ? (
+                              <div className="font-mono text-[11px] text-muted-foreground">{leverage}</div>
+                            ) : null}
                             {href ? (
                               <a
                                 href={href}

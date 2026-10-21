@@ -64,6 +64,7 @@ export function listing(input: {
   quote: unknown;
   listingDate: string | null;
   volume: unknown;
+  maxLeverage?: unknown;
   when: Date;
 }): import("./types").Listing {
   return {
@@ -74,6 +75,7 @@ export function listing(input: {
     quote: text(input.quote).toUpperCase().trim(),
     listingDate: input.listingDate,
     volumeQuote: num(input.volume),
+    maxLeverage: num(input.maxLeverage),
     fetchedAt: input.when,
     seenOn: utcDay(input.when),
   };

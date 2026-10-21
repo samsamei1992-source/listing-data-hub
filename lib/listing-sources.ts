@@ -17,11 +17,16 @@ export const LISTING_SOURCE: Record<string, string> = {
   "Bitunix|spot": "Bitunix",
   "Bitunix|futures": "Bitunix",
   "Nobitex|spot": "Nobitex spot",
+  "Nobitex|margin": "Nobitex margin",
   "Wallex|spot": "Wallex spot",
+  "Wallex|margin": "Wallex margin",
   "Wallex|convert": "Wallex convert",
   "Bitpin|spot": "Bitpin spot",
+  "Bitpin|margin": "Bitpin margin",
+  "Bitpin|convert": "Bitpin convert",
   "Tabdeal|spot": "Tabdeal spot",
   "Tabdeal|futures": "Tabdeal futures",
+  "Tabdeal|alpha": "Tabdeal alpha",
 };
 
 export function listingSourceName(exchange: string, market: string): string | null {

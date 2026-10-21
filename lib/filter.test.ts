@@ -34,6 +34,24 @@ test("AND filter: listed, volume summed across markets, and absence", () => {
   assert.equal(serializeConditions(conditions), "listed:Binance:alpha,vol:CoinEx::100000,vol:LBank::100000,not:Nobitex:");
 });
 
+test("margin stays separate from futures", () => {
+  const margin = row({
+    token: "BTC",
+    cells: {
+      "Wallex|margin": {
+        volumeUsd: null,
+        listingDate: "2026-10-21",
+        symbols: ["BTCTMN"],
+        bases: ["BTC"],
+        maxLeverage: 10,
+      },
+    },
+  });
+  assert.equal(matchesConditions(margin, parseConditions("listed:Wallex:margin")), true);
+  assert.equal(matchesConditions(margin, parseConditions("listed:Wallex:futures")), false);
+  assert.equal(serializeConditions(parseConditions("listed:Wallex:margin")), "listed:Wallex:margin");
+});
+
 test("volume on one market does not borrow the other", () => {
   const conditions = parseConditions("vol:LBank:spot:100000");
   assert.equal(matchesConditions(sample, conditions), false);

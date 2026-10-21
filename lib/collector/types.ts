@@ -6,6 +6,7 @@ export type Listing = {
   quote: string;
   listingDate: string | null;
   volumeQuote: number | null;
+  maxLeverage: number | null;
   fetchedAt: Date;
   seenOn: string;
 };

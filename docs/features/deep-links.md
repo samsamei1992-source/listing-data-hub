@@ -34,10 +34,14 @@ Checked with GET and a browser user agent on 18 Oct 2026. “Stay” means the f
 | Bitunix | spot | `https://www.bitunix.com/spot-trade/{BASE}{QUOTE}` | 200 |
 | Bitunix | futures | `https://www.bitunix.com/contract-trade/{BASE}{QUOTE}` | 200 |
 | Nobitex | spot | `https://nobitex.ir/panel/trade/{BASE}{QUOTE}` | 200 for `BTCIRT`, `BTCRLS`, `BTCUSDT` |
+| Nobitex | margin | `https://nobitex.ir/margin` | 200 product page. Per-market `/panel/margin/` redirects to login. |
 | Wallex | spot | `https://wallex.ir/app/trade/{BASE}{QUOTE}` | 200 for `USDTTMN` |
 | Bitpin | spot | `https://bitpin.ir/trade/{BASE}_{QUOTE}/?side=buy` | 200 |
+| Bitpin | margin | `https://bitpin.ir/trade/{BASE}_{QUOTE}/margin/` | 200, path kept |
+| Bitpin | convert | `https://bitpin.ir/otc/buy/{BASE}_{QUOTE}/` | 200 |
 | Tabdeal | spot | `https://tabdeal.org/panel/trade/{BASE}_{QUOTE}` | 200 |
-| Tabdeal | futures | `https://tabdeal.org/panel/futures/{BASE}{QUOTE}` | 200 |
+| Tabdeal | futures | `https://tabdeal.org/panel/futures/{BASE}{QUOTE}` | 200. This is اهرم حرفه‌ای, not margin. |
+| Tabdeal | alpha | `https://tabdeal.org/tdex` | 200. One Tdex page, not one URL per token. |
 
 Quote defaults: USDT on international books, TMN on Wallex, IRT on Bitpin and Tabdeal spot, RLS on Nobitex when the cell has no quote. The cell’s own quote wins when the collector stored one.
 
@@ -48,4 +52,5 @@ Alpha slugs: Ethereum `eth`, BSC `bsc`, Base `base`, Solana `sol`, Arbitrum `arb
 - Bybit Alpha has no verified per-token URL. `https://www.bybit.com/en/alpha` redirects to the homepage from this host.
 - Bybit linear’s official URL is still emitted. Viewers in a region Bybit blocks will land on the homepage.
 - Wallex convert has no separate page. `/app/convert`, `/app/otc`, and `/otc/{symbol}` 404. The convert cell is not linked.
-- OKX, CoinEx, LBank, Ourbit, Bitunix, Nobitex, Bitpin, and Tabdeal have no Alpha market on this desk, so they have no Alpha link.
+- Wallex margin has no verified page. `/app/trade/.../margin`, `/app/margin-trade/`, and `/margin` 404. The spot URL with `?market=margin` stays 200 and is not linked.
+- OKX, CoinEx, LBank, Ourbit, Bitunix, Nobitex, and Bitpin have no Alpha market on this desk. Tabdeal Alpha is Tdex and links to the product page above.

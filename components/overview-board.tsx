@@ -5,12 +5,20 @@ import { useEffect, useState } from "react";
 
 import { SiteNav } from "@/components/site-nav";
 import { Button } from "@/components/ui/button";
-import { COLUMNS, EXCHANGES } from "@/lib/columns";
+import { COLUMNS, EXCHANGES, marketLabel } from "@/lib/columns";
 import { formatDate, formatTimestamp } from "@/lib/format";
 import { listingSourceName } from "@/lib/listing-sources";
 import type { OverviewResponse } from "@/lib/types";
 
-const MARKETS = ["spot", "futures", "alpha", "convert"];
+const MARKETS = ["spot", "futures", "margin", "alpha", "convert"];
+
+const MARKET_HEADERS: Record<string, { name: string; subtitle: string | null }> = {
+  spot: { name: "spot", subtitle: null },
+  futures: { name: "futures", subtitle: null },
+  margin: { name: "margin", subtitle: "تعهدی" },
+  alpha: { name: "alpha", subtitle: null },
+  convert: { name: "convert", subtitle: null },
+};
 
 export function OverviewBoard() {
   const [data, setData] = useState<OverviewResponse | null>(null);
@@ -89,15 +97,21 @@ export function OverviewBoard() {
         </div>
       ) : (
         <div className="overflow-auto rounded-xl border bg-card" data-testid="overview-matrix">
-          <table className="w-full min-w-[760px] border-collapse text-left">
+          <table className="w-full min-w-[980px] border-collapse text-left">
             <thead>
               <tr className="border-b text-[11px] tracking-wide text-muted-foreground uppercase">
                 <th className="px-3 py-2 font-medium">Exchange</th>
-                {MARKETS.map((market) => (
-                  <th key={market} className="px-3 py-2 font-medium">
-                    {market}
-                  </th>
-                ))}
+                {MARKETS.map((market) => {
+                  const header = MARKET_HEADERS[market] ?? { name: market, subtitle: null };
+                  return (
+                    <th key={market} className="px-3 py-2 font-medium">
+                      <span className="block">{header.name}</span>
+                      {header.subtitle ? (
+                        <span className="block font-normal tracking-normal normal-case">{header.subtitle}</span>
+                      ) : null}
+                    </th>
+                  );
+                })}
               </tr>
             </thead>
             <tbody>
@@ -118,6 +132,13 @@ export function OverviewBoard() {
                     const collected = data?.sources.find((item) => item.source === source);
                     const seeded = data?.sources.find((item) => item.source === "seed csv");
                     const href = `/?q=${encodeURIComponent(`listed:${exchange}:${market}`)}`;
+                    const product = marketLabel(exchange, market);
+                    const productLine =
+                      product.subtitle && market !== "margin"
+                        ? product.name === market
+                          ? product.subtitle
+                          : `${product.name} · ${product.subtitle}`
+                        : null;
                     const collectedLabel = collected?.collectedAt
                       ? formatTimestamp(collected.collectedAt)
                       : seeded?.collectedAt
@@ -130,6 +151,9 @@ export function OverviewBoard() {
                           className="block rounded-lg px-2 py-2 hover:bg-primary/10"
                           data-testid={`overview-${exchange}-${market}`}
                         >
+                          {productLine ? (
+                            <div className="text-[12px] text-foreground">{productLine}</div>
+                          ) : null}
                           <div className="font-mono text-lg text-foreground">{(cell?.listed ?? 0).toLocaleString("en-US")}</div>
                           <div className="text-[12px] text-muted-foreground">
                             {(cell?.new7 ?? 0).toLocaleString("en-US")} in 7d · {(cell?.new30 ?? 0).toLocaleString("en-US")} in 30d

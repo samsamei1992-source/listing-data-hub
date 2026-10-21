@@ -103,6 +103,7 @@ export async function storeRun(
       const lastSeen: string[] = [];
       const volumeQuotes: (number | null)[] = [];
       const volumeUsds: (number | null)[] = [];
+      const leverages: (number | null)[] = [];
       const fetchedAts: string[] = [];
 
       const presence = new Map<
@@ -123,6 +124,7 @@ export async function storeRun(
         lastSeen.push(row.seenOn);
         volumeQuotes.push(row.volumeQuote);
         volumeUsds.push(book.toUsd(row.quote, row.volumeQuote));
+        leverages.push(row.maxLeverage);
         fetchedAts.push(row.fetchedAt.toISOString());
 
         const key = `${row.exchange}\0${row.market}\0${row.base}`;
@@ -148,19 +150,19 @@ export async function storeRun(
         `INSERT INTO instruments (
            exchange, market, symbol, base, canonical, quote,
            exchange_listing_date, first_seen, last_seen,
-           volume_quote, volume_usd, fetched_at
+           volume_quote, volume_usd, max_leverage, fetched_at
          )
          SELECT
            exchange, market, symbol, base, canonical, quote,
            exchange_listing_date::date, first_seen::date, last_seen::date,
-           volume_quote, volume_usd, fetched_at::timestamptz
+           volume_quote, volume_usd, max_leverage, fetched_at::timestamptz
          FROM UNNEST(
            $1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[],
-           $7::text[], $8::text[], $9::text[], $10::float8[], $11::float8[], $12::text[]
+           $7::text[], $8::text[], $9::text[], $10::float8[], $11::float8[], $12::float8[], $13::text[]
          ) AS t(
            exchange, market, symbol, base, canonical, quote,
            exchange_listing_date, first_seen, last_seen,
-           volume_quote, volume_usd, fetched_at
+           volume_quote, volume_usd, max_leverage, fetched_at
          )
          ON CONFLICT (exchange, market, symbol) DO UPDATE SET
            base = EXCLUDED.base,
@@ -175,6 +177,7 @@ export async function storeRun(
            last_seen = GREATEST(instruments.last_seen, EXCLUDED.last_seen),
            volume_quote = EXCLUDED.volume_quote,
            volume_usd = EXCLUDED.volume_usd,
+           max_leverage = EXCLUDED.max_leverage,
            fetched_at = EXCLUDED.fetched_at`,
         [
           exchanges,
@@ -188,6 +191,7 @@ export async function storeRun(
           lastSeen,
           volumeQuotes,
           volumeUsds,
+          leverages,
           fetchedAts,
         ],
       );

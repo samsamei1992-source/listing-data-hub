@@ -113,6 +113,7 @@ export function loadSeed(csvText: string, fallback: Date): Listing[] {
       quote: (item.quote ?? "").toUpperCase().trim(),
       listingDate: parseDay(item.listing_date),
       volumeQuote: num(item.volume_24h_quote || item.volume_24h),
+      maxLeverage: null,
       fetchedAt,
       seenOn: fetchedAt.toISOString().slice(0, 10),
     };

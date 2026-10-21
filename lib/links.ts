@@ -118,17 +118,29 @@ export function marketUrl(exchange: string, market: string, input: LinkInput): s
   if (exchange === "Nobitex" && market === "spot") {
     return `https://nobitex.ir/panel/trade/${base}${quoteOr(input, "RLS")}`;
   }
+  if (exchange === "Nobitex" && market === "margin") {
+    return "https://nobitex.ir/margin";
+  }
   if (exchange === "Wallex" && market === "spot") {
     return `https://wallex.ir/app/trade/${base}${quoteOr(input, "TMN")}`;
   }
   if (exchange === "Bitpin" && market === "spot") {
     return `https://bitpin.ir/trade/${base}_${quoteOr(input, "IRT")}/?side=buy`;
   }
+  if (exchange === "Bitpin" && market === "margin") {
+    return `https://bitpin.ir/trade/${base}_${quoteOr(input, "USDT")}/margin/`;
+  }
+  if (exchange === "Bitpin" && market === "convert") {
+    return `https://bitpin.ir/otc/buy/${base}_${quoteOr(input, "IRT")}/`;
+  }
   if (exchange === "Tabdeal" && market === "spot") {
     return `https://tabdeal.org/panel/trade/${base}_${quoteOr(input, "IRT")}`;
   }
   if (exchange === "Tabdeal" && market === "futures") {
     return `https://tabdeal.org/panel/futures/${base}${quoteOr(input, "USDT")}`;
+  }
+  if (exchange === "Tabdeal" && market === "alpha") {
+    return "https://tabdeal.org/tdex";
   }
   return null;
 }

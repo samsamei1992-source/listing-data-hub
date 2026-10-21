@@ -23,6 +23,7 @@ type Grouped = {
   exchange_listing_date: Date | string | null;
   first_seen: Date | string | null;
   volume_usd: number | string | null;
+  max_leverage: number | string | null;
   bases: string[] | null;
   symbols: string[] | null;
   quote: string | null;
@@ -48,6 +49,7 @@ export async function loadBoard(canonical?: string): Promise<BoardResponse> {
           MIN(p.exchange_listing_date)::text AS exchange_listing_date,
           MIN(p.first_seen)::text AS first_seen,
           SUM(i.volume_usd) AS volume_usd,
+          MAX(i.max_leverage) AS max_leverage,
           ARRAY_AGG(DISTINCT i.base) AS bases,
           ARRAY_AGG(DISTINCT i.symbol) AS symbols,
           (ARRAY_AGG(i.quote ORDER BY i.volume_usd DESC NULLS LAST))[1] AS quote
@@ -137,6 +139,7 @@ export async function loadBoard(canonical?: string): Promise<BoardResponse> {
         symbols: row.symbols ?? [],
         bases: row.bases ?? [],
         quote: row.quote,
+        maxLeverage: asNumber(row.max_leverage),
       };
       token.cells[cellKey(row.exchange, row.market)] = cell;
       for (const base of cell.bases) {

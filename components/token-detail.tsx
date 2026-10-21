@@ -7,8 +7,8 @@ import { useEffect, useState } from "react";
 import { SiteNav } from "@/components/site-nav";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { COLUMNS, cellKey } from "@/lib/columns";
-import { formatDate, formatUsd } from "@/lib/format";
+import { COLUMNS, cellKey, marketLabel } from "@/lib/columns";
+import { formatDate, formatLeverage, formatUsd } from "@/lib/format";
 import { marketUrl, pickAlphaContract, tradeBase } from "@/lib/links";
 import type { TokenRow } from "@/lib/types";
 
@@ -188,6 +188,7 @@ export function TokenDetail() {
                       <th className="px-3 py-2 font-medium">Exchange</th>
                       <th className="px-3 py-2 font-medium">Market</th>
                       <th className="px-3 py-2 font-medium">Volume</th>
+                      <th className="px-3 py-2 font-medium">Leverage</th>
                       <th className="px-3 py-2 font-medium">Listed</th>
                       <th className="px-3 py-2 font-medium">Trade</th>
                     </tr>
@@ -208,11 +209,19 @@ export function TokenDetail() {
                           : entry.listingSource === "first_seen"
                             ? "first seen"
                             : null;
+                      const label = marketLabel(column.exchange, column.market);
+                      const leverage = formatLeverage(entry.maxLeverage);
                       return (
                         <tr key={cellKey(column.exchange, column.market)} className="border-b last:border-b-0">
                           <td className="px-3 py-2">{column.exchange}</td>
-                          <td className="px-3 py-2">{column.market}</td>
+                          <td className="px-3 py-2">
+                            <span className="block">{label.name}</span>
+                            {label.subtitle ? (
+                              <span className="block text-[11px] text-muted-foreground">{label.subtitle}</span>
+                            ) : null}
+                          </td>
                           <td className="px-3 py-2 font-mono">{formatUsd(entry.volumeUsd)}</td>
+                          <td className="px-3 py-2 font-mono">{leverage ?? "—"}</td>
                           <td className="px-3 py-2 whitespace-nowrap">
                             {formatDate(entry.listingDate)}
                             {source ? <span className="text-muted-foreground"> · {source}</span> : null}

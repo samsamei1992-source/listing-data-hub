@@ -7,6 +7,7 @@ export type Cell = {
   symbols: string[];
   bases: string[];
   quote?: string | null;
+  maxLeverage?: number | null;
 };
 
 export type TokenNetwork = {
