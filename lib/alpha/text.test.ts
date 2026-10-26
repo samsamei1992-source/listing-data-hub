@@ -136,7 +136,9 @@ test("badges fail a symbol mismatch and pass a found route", () => {
 
 test("csv keeps the required columns first", () => {
   assert.equal(CSV_HEADER[0], "symbol");
-  assert.equal(CSV_HEADER[20], "flags");
+  assert.equal(CSV_HEADER[4], "fa_source");
+  assert.equal(CSV_HEADER[5], "fa_symbol_source");
+  assert.equal(CSV_HEADER[21], "flags");
   const csv = toChecklistCsv([
     {
       canonical: "TRUMP",
@@ -150,6 +152,7 @@ test("csv keeps the required columns first", () => {
       faName: "",
       faSymbol: "",
       faSource: "none",
+      faSymbolSource: "",
       logoPath: "",
       logoStatus: "unchecked",
       rangoSupported: "",

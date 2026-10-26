@@ -21,6 +21,15 @@ function TriBadge({ value }: { value: Tri }) {
   return <Badge variant={badge.variant}>{badge.label}</Badge>;
 }
 
+function sourceLabel(source: string): string {
+  if (source === "generated") return "Generated";
+  if (source === "nobitex") return "Nobitex";
+  if (source === "wallex") return "Wallex";
+  if (source === "bitpin") return "Bitpin";
+  if (source === "tabdeal") return "Tabdeal";
+  return source;
+}
+
 function shortAddress(value: string): string {
   if (value.length <= 18) return value || "—";
   return `${value.slice(0, 8)}…${value.slice(-6)}`;
@@ -100,7 +109,7 @@ export function AlphaChecklist() {
           <SiteNav />
           <h1 className="mt-3 font-heading text-3xl font-medium">Alpha checklist</h1>
           <p className="mt-1 max-w-2xl text-sm text-muted-foreground">
-            One row per network for the desk selection. Persian names come from the Iranian catalogs.
+            One row per network for the desk selection. Persian names come from Nobitex, Wallex, Bitpin, or Tabdeal when they list the ticker, and are generated in that same style otherwise.
             DEX and DexScreener are read for that contract, and a blank cell means that source did not answer.
           </p>
         </div>
@@ -210,11 +219,16 @@ function ChecklistLine({ row }: { row: ChecklistRow }) {
           {row.exchangeName ? ` · ${row.exchangeName}` : ""}
         </div>
       </td>
-      <td className="px-3 py-2">
-        <div>{row.faName || "—"}</div>
-        <div className="text-xs text-muted-foreground">
-          {row.faSymbol ? `${row.faSymbol} · ` : ""}
-          {row.faSource || "not looked up"}
+      <td className="px-3 py-2" data-testid={`alpha-fa-${row.canonical}-${row.network || "none"}-${row.contractAddress || "native"}`}>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span dir="rtl">{row.faName || "—"}</span>
+          {row.faSource ? (
+            <Badge variant={row.faSource === "generated" ? "outline" : "secondary"}>{sourceLabel(row.faSource)}</Badge>
+          ) : null}
+        </div>
+        <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+          <span dir="rtl">{row.faSymbol || "—"}</span>
+          {row.faSymbolSource ? <Badge variant="outline">{sourceLabel(row.faSymbolSource)}</Badge> : null}
         </div>
       </td>
       <td className="px-3 py-2 text-xs">{row.logoStatus || "—"}{row.logoPath ? ` · ${row.logoPath}` : ""}</td>

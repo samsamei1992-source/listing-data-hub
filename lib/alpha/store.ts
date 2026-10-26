@@ -19,11 +19,13 @@ import {
   buildFlags,
   chooseFa,
   parseBitpinCurrencies,
-  parseNobitexOptions,
+  parseNobitexCurrencies,
+  parseTabdealCurrencies,
   parseWallexCurrencies,
   verdicts,
   type FaHit,
 } from "./text";
+import { resolveFa, withReference } from "./fa-generate";
 import type { Checklist, ChecklistRow } from "./types";
 
 const CHAIN_ORDER = [
@@ -215,7 +217,15 @@ function assemble(
   return rows.map((row) => {
     const saved = checks.get(pairKey(row.canonical, row.chain, row.contractAddress));
     const decimal = decimals.get(`${row.chain}|${row.contractAddress}`);
-    const fa = chooseFa(row.canonical, faHits);
+    const live = chooseFa(row.canonical, withReference(row.canonical, faHits));
+    const fa = resolveFa({
+      canonical: row.canonical,
+      onchainName: saved?.onchain_name ?? "",
+      liveName: live.faName,
+      liveSymbol: live.faSymbol,
+      liveSource: live.faSource === "none" ? "" : live.faSource,
+      liveEn: live.enName,
+    });
     const logo = logoOf(row.canonical, logos.get(row.canonical));
     const checkedAt = saved?.checked_at ? saved.checked_at.toISOString() : "";
     const decimalsText = decimal?.decimals == null ? "" : String(decimal.decimals);
@@ -229,7 +239,7 @@ function assemble(
       nameNote: saved?.name_note ?? "",
       onchainSymbol: saved?.onchain_symbol ?? "",
       canonical: row.canonical,
-      faSource: side.catalogLoaded ? fa.faSource : "",
+      faSource: fa.faName ? fa.faSource : "none",
       catalogLoaded: side.catalogLoaded,
       logoStatus: logo.status,
       rangoError: saved?.rango_error ?? "",
@@ -248,7 +258,8 @@ function assemble(
       exchangeName: fa.enName,
       faName: fa.faName,
       faSymbol: fa.faSymbol,
-      faSource: side.catalogLoaded ? fa.faSource : "",
+      faSource: fa.faSource,
+      faSymbolSource: fa.faSymbolSource,
       logoPath: logo.path,
       logoStatus: logo.status,
       rangoSupported: saved?.rango_supported ?? "",
@@ -346,9 +357,10 @@ async function refreshCatalogs(deadline: number): Promise<void> {
   const recent = await metaValue("fa_catalog_error");
   if (!at && recent && Date.now() - recent.at < 10 * 60 * 1000) return;
   const sources: { exchange: string; url: string; parse: (payload: unknown) => FaHit[] }[] = [
-    { exchange: "nobitex", url: "https://apiv2.nobitex.ir/v2/options", parse: parseNobitexOptions },
+    { exchange: "nobitex", url: "https://content.nobitex.ir/api/currencies?pagination[pageSize]=500", parse: parseNobitexCurrencies },
     { exchange: "wallex", url: "https://api.wallex.ir/v1/currencies", parse: parseWallexCurrencies },
     { exchange: "bitpin", url: "https://api.bitpin.ir/v4/mkt/currencies/", parse: parseBitpinCurrencies },
+    { exchange: "tabdeal", url: "https://api-web.tabdeal.org/treasury/currencies/static/", parse: parseTabdealCurrencies },
   ];
   const errors: string[] = [];
   for (const source of sources) {

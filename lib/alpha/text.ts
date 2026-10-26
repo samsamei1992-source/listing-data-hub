@@ -157,6 +157,47 @@ export function parseBitpinCurrencies(payload: unknown): FaHit[] {
   return hits;
 }
 
+/** Nobitex content catalog. `faName` is the Persian display name. `altSymbol` is a Latin alias, not a Persian ticker. */
+export function parseNobitexCurrencies(payload: unknown): FaHit[] {
+  const data = Array.isArray(obj(payload).data) ? (obj(payload).data as unknown[]) : [];
+  const hits: FaHit[] = [];
+  for (const value of data) {
+    const row = obj(value);
+    const symbol = String(row.symbol ?? "").trim();
+    if (!symbol) continue;
+    const alt = String(row.altSymbol ?? "");
+    hits.push({
+      exchange: "nobitex",
+      symbol,
+      faName: String(row.faName ?? ""),
+      faSymbol: hasPersian(alt) ? alt : "",
+      enName: String(row.name ?? ""),
+    });
+  }
+  return hits;
+}
+
+/** Tabdeal treasury static map. `representation_name` is the Persian display name. `symbol` stays Latin. */
+export function parseTabdealCurrencies(payload: unknown): FaHit[] {
+  const root = obj(payload);
+  const hits: FaHit[] = [];
+  for (const [key, value] of Object.entries(root)) {
+    const row = obj(value);
+    const faName = String(row.representation_name ?? row.name_fa ?? "");
+    if (!faName && !row.name) continue;
+    const symbol = String(row.symbol ?? key).trim();
+    if (!symbol || symbol === "message") continue;
+    hits.push({
+      exchange: "tabdeal",
+      symbol,
+      faName,
+      faSymbol: "",
+      enName: String(row.name ?? ""),
+    });
+  }
+  return hits;
+}
+
 export function parseNobitexOptions(payload: unknown): FaHit[] {
   const coins = Array.isArray(obj(payload).coins) ? (obj(payload).coins as unknown[]) : [];
   const hits: FaHit[] = [];
@@ -329,6 +370,7 @@ export const CSV_HEADER = [
   "fa_name",
   "fa_symbol",
   "fa_source",
+  "fa_symbol_source",
   "network",
   "contract_address",
   "decimals",
@@ -359,6 +401,7 @@ export function toChecklistCsv(rows: ChecklistRow[]): string {
       row.faName,
       row.faSymbol,
       row.faSource,
+      row.faSymbolSource,
       row.network,
       row.contractAddress,
       row.decimals,

@@ -12,7 +12,7 @@ The selection is the one the desk already stores (`sel=<id>`). This feature does
 - Ambiguous contracts stay in the table and are flagged `ambiguous_contract`. They are not hidden and they are not treated as confirmed.
 - Each row runs three checks: token info, a DEX route on that chain and contract, and DexScreener on that chain and contract. The table shows pass, warn, fail, or unchecked for each check, plus the time the row was checked.
 - Token info covers the contract, network, cached on-chain decimals, on-chain `name()` / `symbol()` where a reader exists, the Persian name and Persian symbol, and the logo from the logo export (CDN path, fetched PNG, missing, or not checked yet).
-- Persian name and symbol come only from Iranian exchange catalogs. The source exchange is recorded. When none of them has a Persian name, `fa_name` and `fa_symbol` are blank and `fa_source` is `none`. A transliteration is not written into either column, and there is no suggested-name column: a letter mapping would be an invented value.
+- Every row has a Persian name and a Persian symbol. A real catalog value wins, and `fa_source` is `nobitex`, `wallex`, `bitpin`, or `tabdeal`. When no catalog lists that ticker, the name is generated in the same style and `fa_source` is `generated`. `fa_symbol` is the Persian reading of the Latin ticker, with `fa_symbol_source=generated`, unless a catalog actually publishes a Persian ticker (none does today). The table badges the source of each.
 - DEX checks Rango and KyberSwap for that contract. DexScreener is filtered to that chain. A source that does not answer stays blank and the reason is stored. Nothing is filled in from another chain or from a guess.
 - CSV download has the columns below. Extra columns may follow them. Unchecked rows are included, with blanks.
 - The desk runs the checks in batches that finish inside 60 seconds. Results are cached with `checked_at`. A row older than 12 hours is checked again. There is no new cron.
@@ -27,18 +27,42 @@ The desk symbol is the canonical (`TRUMP`). `name` in the CSV is the on-chain na
 
 ### Persian names
 
-Catalogs, in the order that wins when more than one has a Persian name:
+Catalogs, in the order that wins when more than one has a Persian name. The same pairs are committed in `data/fa_names_reference.csv` (`source`, `symbol`, `en_name`, `fa_name`, `fa_symbol`). `fa_symbol` is empty on every reference row: that column records the search, not a value we found.
 
-| Exchange | Endpoint | What is Persian | What is the ticker |
-| --- | --- | --- | --- |
-| Nobitex | `GET https://apiv2.nobitex.ir/v2/options` | Nothing in the public payload. `coins[].name` and `stdName` are English (`Bitcoin`, `Tether`). | `coin` is the Latin ticker. |
-| Wallex | `GET https://api.wallex.ir/v1/currencies` | `name` (`بیت کوین`). `name_en` is English. | `key` is Latin (`BTC`). |
-| Bitpin | `GET https://api.bitpin.ir/v4/mkt/currencies/` | `title_fa`. `title` is English. | `code` is Latin (`BTC`). |
-| Tabdeal | `GET https://api1.tabdeal.org/r/api/v1/exchangeInfo` | No Persian field. Currency paths tried for `name_fa` 404. | `baseAsset` is Latin. |
+| Exchange | Endpoint | Rows | What is Persian | Ticker field |
+| --- | --- | --- | --- | --- |
+| Nobitex | `GET https://content.nobitex.ir/api/currencies?pagination[pageSize]=500` | 441 | `faName` (`بیت‌کوین`, with ZWNJ). `name` is English. | `symbol` is Latin. `altSymbol` is a Latin alias (`1k_shib` → `shib`, `rls` → `irt`). It is never Persian. `altName` is a second name on one row (`طلای دیجیتال`), not a ticker. |
+| Wallex | `GET https://api.wallex.ir/v1/currencies` | 265 | `name`. `name_en` is English. | `key` is Latin (`BTC`). |
+| Bitpin | `GET https://api.bitpin.ir/v4/mkt/currencies/` | 763 | `title_fa`. `title` is English. | `code` is Latin. |
+| Tabdeal | `GET https://api-web.tabdeal.org/treasury/currencies/static/` | 612 | `representation_name` (same string as `name_fa` on `GET /swap/currencies/v2/`). | The object key / `symbol` is Latin. `additional_names` is a search alias on 6 rows, not a ticker. |
 
-A value counts as Persian only when it contains an Arabic-script letter. Nobitex’s English `name` is stored as the exchange’s English name for display and is never copied into `fa_name`. No catalog publishes a Persian ticker, so `fa_symbol` stays blank even when `fa_name` is filled, and `fa_source` names the exchange that supplied the name. Match is the canonical against the catalog ticker, case-insensitive, with no fuzzy rename.
+Nobitex `GET https://apiv2.nobitex.ir/v2/options` is English only (`coins[].name`). Tabdeal `exchangeInfo` is Latin only. The Persian names are on the content and treasury endpoints above. Fiat rows (`IRT`, `TMN`, `RLS`) are not in the reference file. A value counts as Persian only when it contains an Arabic-script letter.
 
-The catalog is cached in `fa_catalog` for 24 hours. A failed fetch leaves the previous catalog in place and records `fa_catalog:` on the rows checked in that batch. `fa_source=none` means the catalog was read and no Persian name matched.
+The live catalog is cached in `fa_catalog` for 24 hours. A failed fetch leaves the previous catalog in place. A reference row fills an exchange the cache does not have yet, and the same order applies across the cache and the file. A ticker in neither is generated.
+
+Match is the canonical against the catalog ticker, case-insensitive, with no fuzzy rename.
+
+#### Rules read off the reference set
+
+Names are a phonetic reading of the English project name, not a translation. Bitcoin is `بیت‌کوین`, not a Persian word for the asset. A few index and commodity products are real translations (`طلا`, `شاخص فناوری`, `نفت تگزاس`). The generator does not copy those; it transliterates.
+
+- Latin digits become Persian digits (`۰۱۲۳۴۵۶۷۸۹`). `48 Club Token` is `۴۸ کلاب توکن`. Inside a ticker, consecutive digits stay one number: `AI16Z` is `ای آی ۱۶ زد`, not `۱ ۶`.
+- A leading `0` before letters is the word zero. `0G` is `زیروجی` (Bitpin) and `0x` is `زیرو ایکس`. It is not the digit `۰`.
+- `1` as its own word, as in `1inch`, is `وان`. Longer numbers stay digits.
+- Multiplier bundles keep the Latin prefix and transliterate the stem: Nobitex `1k_shib` is `1k_شیبا`, `100k_floki` is `100K_فلوکی`, `1b_babydoge` is `1B_بیبی دوج`. The prefix is copied as the symbol writes it.
+- These words are transliterated and kept, not dropped and not translated: Token `توکن`, Coin `کوین`, Network `نتورک`, Protocol `پروتکل`, DAO `دائو`, Finance `فایننس`, Swap `سواپ`, Chain `چین`, Cash `کش`, Gold `گلد`, Wallet `ولت`. AI as a word is spelled `ای آی`. Nobitex keeps Token on 12 of 13 names; the miss is `Measurable Data Token` → `مژربل دیتا`. Bitpin and Tabdeal drop Token more often when the rest of the name already identifies the coin. The generator keeps the word.
+- One English word that ends in coin, swap, link, cash, or house is joined with ZWNJ, which is Nobitex’s compound style: `بیت‌کوین`, `دوج‌کوین`, `یونی‌سواپ`, `چین‌لینک`, `تری‌هاوس`. Separate English words are separated with a space: `لیستا دائو`, `وان اینچ نتورک`. Bitpin often uses a space where Nobitex uses ZWNJ (`بیت کوین`). Folding ZWNJ to a space makes those the same name.
+- A short all-caps token, or any short token with a digit, is spelled letter by letter with spaces. `API3` is `ای پی آی ۳` on Nobitex and Bitpin. `GMX` is `جی ام ایکس` on Bitpin, Wallex, and Tabdeal. Nobitex sometimes writes a final X as `اکس` (`جی‌ام‌اکس`). The generator always uses `ایکس`, which is the majority and the same letter name as the ticker spelling.
+- Tokenized-stock boilerplate is dropped (`Tokenized`, `Stock`, `Inc`, `Ltd`, `Corp`, `PLC`, and the `bStock` / `xStock` markers). The parenthetical issuer `(Ondo)` is dropped. `Fan Token` and nicknames (`Peanut the Squirrel` → `پینات`, `RNDR` → `رندر توکن`) are not predictable; those stay in the reference and are used when the ticker is listed.
+- The English project name is the input, not the ticker, when they differ. `ERA` / Caldera is `کالدرا`. `NIL` / Nillion is `نیلیون`. `LISTA` / Lista DAO is `لیستا دائو`.
+
+The generator is `lib/alpha/fa-generate.ts`: those rules, a word lexicon learned by aligning reference names, and the reference row itself as an exception for that ticker. Hold out every symbol whose SHA-256 starts with a byte divisible by 5 (190 of 1,014 priority tickers). Train the lexicon on the other 824 and do not give the generator that ticker’s reference row. On that holdout the rules match the winning catalog string exactly 60/190 (31.6%), match after folding ZWNJ and yeh/kaf 70/190 (36.8%), and land within a 0.8 string similarity or that fold 133/190 (70.0%). The misses are translations (`شاخص فناوری`, `نفت تگزاس`), nicknames (`RNDR` → `رندر توکن`, `FEG` → `فگ`), and fan-token shortenings (`پورتو`), not a second orthography of the same reading.
+
+#### fa_symbol
+
+No exchange publishes a Persian ticker. Evidence: Nobitex `symbol` and `altSymbol` are Latin on all 442 currencies; Bitpin `code` is Latin on all 765; Wallex `key` is Latin on all 266; Tabdeal `symbol` is Latin on all 612, and `name_fa` equals `representation_name` on all 576 swap rows. The UIs show the Persian name beside the Latin ticker.
+
+The derived symbol is the same letter-by-letter reading those UIs already use when the name *is* the ticker (`ای آی ۱۶ زد`, `ای پی آی ۳`, `جی ام ایکس`). Letters are spaced, digits in a row become one Persian number, a leading `0` is `زیرو`, and a `1k_` / `1m_` / `100k_` / `1b_` prefix stays Latin. `fa_symbol_source` is `generated` for every row until a catalog field actually contains Persian. A listed name does not copy into `fa_symbol`: `TRUMP` stays `تی آر یو ام پی` next to `ترامپ`.
 
 ### On-chain name and symbol
 
@@ -80,7 +104,7 @@ Chain ids used when DexScreener documents them: `ethereum`, `bsc`, `base`, `arbi
 
 Unchecked until `checked_at` is set.
 
-- Token info fails on `symbol_mismatch` or `logo_missing`. It warns on an ambiguous contract, a missing Persian name, unread decimals, an unread name, a missing contract, a logo that is still unchecked, or a logo status of `ambiguous`. Otherwise it passes.
+- Token info fails on `symbol_mismatch` or `logo_missing`. It warns on an ambiguous contract, a Persian name that is still empty, unread decimals, an unread name, a missing contract, a logo that is still unchecked, or a logo status of `ambiguous`. A generated Persian name does not warn. Otherwise it passes.
 - DEX passes when Rango or Kyber found a route. It fails when both answered `no`. It warns when a route was not found and at least one source was blank.
 - DexScreener passes when the pair count is greater than zero. It fails on zero. It warns when the count is blank.
 
@@ -94,7 +118,7 @@ Unchecked until `checked_at` is set.
 
 Required columns, in order:
 
-`symbol,name,fa_name,fa_symbol,fa_source,network,contract_address,decimals,logo_path,logo_status,rango_supported,rango_route,kyber_route,kyber_impact_1k,kyber_dexes,dexscreener_pairs,dexscreener_top_pair_url,dexscreener_liquidity_usd,dexscreener_volume_24h_usd,dexscreener_pair_created,flags`
+`symbol,name,fa_name,fa_symbol,fa_source,fa_symbol_source,network,contract_address,decimals,logo_path,logo_status,rango_supported,rango_route,kyber_route,kyber_impact_1k,kyber_dexes,dexscreener_pairs,dexscreener_top_pair_url,dexscreener_liquidity_usd,dexscreener_volume_24h_usd,dexscreener_pair_created,flags`
 
 Then `onchain_symbol`, `exchange_name`, `checked_at`.
 

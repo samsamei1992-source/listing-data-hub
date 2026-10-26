@@ -12,6 +12,7 @@ export type ChecklistRow = {
   faName: string;
   faSymbol: string;
   faSource: string;
+  faSymbolSource: string;
   logoPath: string;
   logoStatus: string;
   rangoSupported: string;
