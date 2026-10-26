@@ -122,4 +122,30 @@ CREATE TABLE IF NOT EXISTS announcement_cursors (
 CREATE INDEX IF NOT EXISTS announcements_published_idx ON announcements (published_at DESC);
 CREATE INDEX IF NOT EXISTS announcements_exchange_idx ON announcements (exchange, published_at DESC);
 CREATE INDEX IF NOT EXISTS announcement_tokens_canonical_idx ON announcement_tokens (canonical);
+
+CREATE TABLE IF NOT EXISTS selections (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL,
+  updated_at TIMESTAMPTZ NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS selection_tokens (
+  selection_id TEXT NOT NULL REFERENCES selections (id) ON DELETE CASCADE,
+  canonical TEXT NOT NULL,
+  PRIMARY KEY (selection_id, canonical)
+);
+
+CREATE TABLE IF NOT EXISTS logo_assets (
+  canonical TEXT PRIMARY KEY,
+  symbol TEXT NOT NULL,
+  status TEXT NOT NULL,
+  name TEXT NOT NULL DEFAULT '',
+  png BYTEA,
+  svg TEXT,
+  source_url TEXT NOT NULL DEFAULT '',
+  contract_address TEXT NOT NULL DEFAULT '',
+  chain TEXT NOT NULL DEFAULT '',
+  fetched_at TIMESTAMPTZ NOT NULL
+);
 `;

@@ -1,9 +1,10 @@
 "use client";
 
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 
 import { FilterBuilder, type SavedFilter } from "@/components/filter-builder";
+import { LogoBar } from "@/components/logo-bar";
 import { SiteNav } from "@/components/site-nav";
 import { TokenTable } from "@/components/token-table";
 import { Button } from "@/components/ui/button";
@@ -27,6 +28,7 @@ import {
   type SortKey,
 } from "@/lib/filter";
 import { formatDate, formatRate, formatUsd } from "@/lib/format";
+import { SELECTION_LIMIT } from "@/lib/logos/limits";
 import type { BoardResponse } from "@/lib/types";
 
 const PAGE_SIZE = 20;
@@ -84,6 +86,19 @@ export function Board() {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [attempt, setAttempt] = useState(0);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [selectionId, setSelectionId] = useState<string | null>(() => search.get("sel"));
+  const [selectionName, setSelectionName] = useState("");
+  const [selectionReady, setSelectionReady] = useState(() => !search.get("sel"));
+  const [selectionError, setSelectionError] = useState<string | null>(null);
+  const [logoStatus, setLogoStatus] = useState<Record<string, string>>({});
+  const loadedSelection = useRef<string | null>(search.get("sel") ? null : "");
+  const dirty = useRef(false);
+  const pendingSelection = useRef<string | null>(null);
+  const selectedRef = useRef(selected);
+  const nameRef = useRef(selectionName);
+  selectedRef.current = selected;
+  nameRef.current = selectionName;
 
   useEffect(() => {
     const controller = new AbortController();
@@ -113,11 +128,85 @@ export function Board() {
     if (sort !== "newest") params.set("sort", sort);
     if (query.trim()) params.set("s", query.trim());
     if (page > 0) params.set("page", String(page + 1));
+    if (selectionId) params.set("sel", selectionId);
     const next = params.toString();
     if (next !== search.toString()) {
       router.replace(next ? `${pathname}?${next}` : pathname, { scroll: false });
     }
-  }, [conditions, sort, query, page, pathname, router, search]);
+  }, [conditions, sort, query, page, pathname, router, search, selectionId]);
+
+  useEffect(() => {
+    const id = search.get("sel");
+    if (!id || loadedSelection.current === id) {
+      if (!id) setSelectionReady(true);
+      return;
+    }
+    const controller = new AbortController();
+    fetch(`/api/selections/${id}`, { signal: controller.signal })
+      .then(async (response) => {
+        const body = await response.json();
+        if (!response.ok) throw new Error(body.error || "Selection not found");
+        return body as { id: string; name: string; canonicals: string[] };
+      })
+      .then((body) => {
+        loadedSelection.current = body.id;
+        setSelectionId(body.id);
+        setSelectionName(body.name);
+        if (!dirty.current) setSelected(new Set(body.canonicals));
+        setSelectionReady(true);
+      })
+      .catch((reason: unknown) => {
+        if (controller.signal.aborted) return;
+        setSelectionError(reason instanceof Error ? reason.message : "Selection not found");
+        setSelectionReady(true);
+      });
+    return () => controller.abort();
+  }, [search]);
+
+  useEffect(() => {
+    if (!selectionReady || !dirty.current) return;
+    const snapshot = [...selectedRef.current];
+    const name = selectionName;
+    const handle = setTimeout(() => {
+      const same = (left: string[], right: string[]) =>
+        left.length === right.length && left.every((token) => right.includes(token));
+      const run = async () => {
+        let id = selectionId ?? (pendingSelection.current && pendingSelection.current !== "creating" ? pendingSelection.current : null);
+        if (!id) {
+          if (pendingSelection.current === "creating") return;
+          pendingSelection.current = "creating";
+          const response = await fetch("/api/selections", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ name, canonicals: snapshot }),
+          });
+          const body = await response.json();
+          if (!response.ok) {
+            pendingSelection.current = null;
+            throw new Error(body.error || "Could not save the selection");
+          }
+          id = body.id as string;
+          pendingSelection.current = id;
+          loadedSelection.current = id;
+          setSelectionId(id);
+        } else {
+          const response = await fetch(`/api/selections/${id}`, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ name, canonicals: snapshot }),
+          });
+          const body = await response.json();
+          if (!response.ok) throw new Error(body.error || "Could not save the selection");
+        }
+        const current = [...selectedRef.current];
+        if (same(snapshot, current) && name === nameRef.current) dirty.current = false;
+      };
+      run().catch((reason: unknown) => {
+        setSelectionError(reason instanceof Error ? reason.message : "Could not save the selection");
+      });
+    }, 400);
+    return () => clearTimeout(handle);
+  }, [selected, selectionName, selectionReady, selectionId]);
 
   const columns = useMemo<Column[]>(() => {
     if (!board) return COLUMNS;
@@ -151,7 +240,48 @@ export function Board() {
 
   const pageCount = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const safePage = Math.min(page, pageCount - 1);
+  const pageTokens = filtered.slice(safePage * PAGE_SIZE, safePage * PAGE_SIZE + PAGE_SIZE).map((row) => row.token);
+  const filteredTokens = filtered.map((row) => row.token);
+  const allFilteredSelected = filteredTokens.length > 0 && filteredTokens.every((token) => selected.has(token));
+  const someFilteredSelected = filteredTokens.some((token) => selected.has(token));
   const failures = board?.run?.results.filter((item) => item.status === "fail") ?? [];
+
+  function toggleToken(token: string) {
+    setSelectionError(null);
+    setSelected((current) => {
+      const next = new Set(current);
+      if (next.has(token)) next.delete(token);
+      else if (next.size >= SELECTION_LIMIT) {
+        setSelectionError(`A logo package holds ${SELECTION_LIMIT} tokens.`);
+        return current;
+      } else next.add(token);
+      dirty.current = true;
+      return next;
+    });
+  }
+
+  function toggleFilter() {
+    setSelectionError(null);
+    if (allFilteredSelected) {
+      dirty.current = true;
+      setSelected((current) => {
+        const next = new Set(current);
+        for (const token of filteredTokens) next.delete(token);
+        return next;
+      });
+      return;
+    }
+    const union = new Set(selected);
+    for (const token of filteredTokens) union.add(token);
+    if (union.size > SELECTION_LIMIT) {
+      setSelectionError(
+        `This filter would make ${union.size} tokens. A logo package holds ${SELECTION_LIMIT}. Narrow the filter first.`,
+      );
+      return;
+    }
+    dirty.current = true;
+    setSelected(union);
+  }
 
   function persist(next: SavedFilter[]) {
     writeSaved(next);
@@ -250,6 +380,11 @@ export function Board() {
                 ))}
               </SelectContent>
             </Select>
+            {selectionError ? (
+              <p className="text-sm text-destructive sm:mr-auto" data-testid="selection-error">
+                {selectionError}
+              </p>
+            ) : null}
             <div className="flex flex-1 items-center justify-between gap-2 sm:justify-end">
               <p className="text-sm text-muted-foreground" data-testid="match-count">
                 {loading
@@ -289,7 +424,28 @@ export function Board() {
                 Try again
               </Button>
             </div>
-          ) : board && board.tokenCount === 0 ? (
+          ) : null}
+
+          <LogoBar
+            selected={[...selected]}
+            visible={pageTokens}
+            selectionId={selectionId}
+            selectionName={selectionName}
+            onName={(name) => {
+              dirty.current = true;
+              setSelectionName(name);
+            }}
+            filteredCount={loading || !board ? null : filtered.length}
+            onSelectAll={toggleFilter}
+            onClear={() => {
+              dirty.current = true;
+              setSelectionError(null);
+              setSelected(new Set());
+            }}
+            onStatus={setLogoStatus}
+          />
+
+          {loading ? null : error ? null : board && board.tokenCount === 0 ? (
             <div className="rounded-xl border bg-card px-4 py-8 text-sm" data-testid="empty">
               <p className="font-medium">No snapshot in the database yet.</p>
               <p className="mt-1 text-muted-foreground">
@@ -305,6 +461,12 @@ export function Board() {
                 conditions={conditions}
                 page={safePage}
                 pageSize={PAGE_SIZE}
+                selected={selected}
+                onToggle={toggleToken}
+                allSelected={allFilteredSelected}
+                someSelected={someFilteredSelected}
+                onToggleAll={toggleFilter}
+                logoStatus={logoStatus}
               />
               <div className="flex items-center justify-between text-sm">
                 <p className="text-muted-foreground">

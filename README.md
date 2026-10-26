@@ -73,7 +73,7 @@ curl -H "Authorization: Bearer $CRON_SECRET" http://127.0.0.1:43123/api/cron
 Tests:
 
 ```bash
-npx tsx --test lib/collector/normalize.test.ts lib/collector/networks.test.ts lib/collector/local-markets.test.ts lib/filter.test.ts lib/links.test.ts lib/db.test.ts lib/announcements/classify.test.ts
+npx tsx --test lib/collector/normalize.test.ts lib/collector/networks.test.ts lib/collector/local-markets.test.ts lib/filter.test.ts lib/links.test.ts lib/db.test.ts lib/announcements/classify.test.ts lib/logos/logos.test.ts
 ```
 
 ## Vercel
@@ -131,6 +131,8 @@ Two saved examples:
 
 1. Listed on Binance Alpha, volume above $100k on LBank and on Ourbit, not listed on Nobitex. This matches the sample snapshot.
 2. Listed on Binance Alpha and Bybit Alpha, volume above $100k on CoinEx and on LBank, not listed on Nobitex. Bybit Alpha stays empty until an API key is set, and CoinEx turnover is often zero from an Iran-region host.
+
+The token cell has a checkbox. Select-all applies to the current filter, across pages, up to 80 tokens. The selection is stored in `selections` and the desk URL keeps `sel=<id>`, which a later database-script export can read with `GET /api/selections/<id>`. Find logos checks Trust Wallet, the Binance asset catalog, OKX’s icon URL, and CoinGecko, a few tokens at a time. Download ZIP writes `crypto/<symbol>.png` and a real SVG when one exists, plus `logos.csv`. Symbols already in `data/cdn_logos.csv` are listed and skipped. Rasters are not traced into SVGs. Decimals stay blank because `token_contracts` does not store them. Details are in `docs/features/logo-export.md`.
 
 Named filters are stored in the browser. Export CSV downloads the rows that match the current filter and sort, not only the visible page. A link with `?q=` restores the same conditions, for example:
 

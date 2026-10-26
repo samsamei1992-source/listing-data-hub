@@ -23,6 +23,12 @@
     },
     "app/api/cron/announcements/route.ts": {
       "maxDuration": 60
+    },
+    "app/api/logos/fetch/route.ts": {
+      "maxDuration": 60
+    },
+    "app/api/logos/export/route.ts": {
+      "maxDuration": 60
     }
   }
 }
