@@ -1,0 +1,21 @@
+import { NextResponse } from "next/server";
+
+import { runChecklistBatch } from "@/lib/alpha/store";
+import { ensureSchema } from "@/lib/collector/store";
+
+export const maxDuration = 60;
+
+export async function POST(request: Request) {
+  try {
+    const body = (await request.json()) as { selectionId?: string; reset?: boolean };
+    const id = (body.selectionId ?? "").trim();
+    if (!id) return NextResponse.json({ error: "Missing selection" }, { status: 400 });
+    await ensureSchema();
+    const checklist = await runChecklistBatch(id, body.reset === true);
+    if (!checklist) return NextResponse.json({ error: "Selection not found" }, { status: 404 });
+    return NextResponse.json(checklist);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Could not run the checklist";
+    return NextResponse.json({ error: message }, { status: 500 });
+  }
+}

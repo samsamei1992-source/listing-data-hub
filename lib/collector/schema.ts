@@ -164,4 +164,48 @@ CREATE TABLE IF NOT EXISTS logo_assets (
   chain TEXT NOT NULL DEFAULT '',
   fetched_at TIMESTAMPTZ NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS fa_catalog (
+  exchange TEXT NOT NULL,
+  symbol TEXT NOT NULL,
+  fa_name TEXT NOT NULL DEFAULT '',
+  fa_symbol TEXT NOT NULL DEFAULT '',
+  en_name TEXT NOT NULL DEFAULT '',
+  checked_at TIMESTAMPTZ NOT NULL,
+  PRIMARY KEY (exchange, symbol)
+);
+
+CREATE TABLE IF NOT EXISTS rango_tokens (
+  blockchain TEXT NOT NULL,
+  address TEXT NOT NULL,
+  symbol TEXT NOT NULL DEFAULT '',
+  fetched_at TIMESTAMPTZ NOT NULL,
+  PRIMARY KEY (blockchain, address)
+);
+
+CREATE TABLE IF NOT EXISTS alpha_checks (
+  canonical TEXT NOT NULL,
+  chain TEXT NOT NULL,
+  contract_address TEXT NOT NULL,
+  onchain_name TEXT NOT NULL DEFAULT '',
+  onchain_symbol TEXT NOT NULL DEFAULT '',
+  name_note TEXT NOT NULL DEFAULT '',
+  rango_supported TEXT NOT NULL DEFAULT '',
+  rango_route TEXT NOT NULL DEFAULT '',
+  rango_error TEXT NOT NULL DEFAULT '',
+  kyber_route TEXT NOT NULL DEFAULT '',
+  kyber_impact TEXT NOT NULL DEFAULT '',
+  kyber_dexes TEXT NOT NULL DEFAULT '',
+  kyber_error TEXT NOT NULL DEFAULT '',
+  dex_pairs TEXT NOT NULL DEFAULT '',
+  dex_top_url TEXT NOT NULL DEFAULT '',
+  dex_top_dex TEXT NOT NULL DEFAULT '',
+  dex_liquidity TEXT NOT NULL DEFAULT '',
+  dex_volume TEXT NOT NULL DEFAULT '',
+  dex_created TEXT NOT NULL DEFAULT '',
+  dex_error TEXT NOT NULL DEFAULT '',
+  dex_capped BOOLEAN NOT NULL DEFAULT FALSE,
+  checked_at TIMESTAMPTZ,
+  PRIMARY KEY (canonical, chain, contract_address)
+);
 `;

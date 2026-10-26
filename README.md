@@ -73,7 +73,7 @@ curl -H "Authorization: Bearer $CRON_SECRET" http://127.0.0.1:43123/api/cron
 Tests:
 
 ```bash
-npx tsx --test lib/collector/normalize.test.ts lib/collector/networks.test.ts lib/collector/decimals.test.ts lib/collector/local-markets.test.ts lib/filter.test.ts lib/links.test.ts lib/db.test.ts lib/announcements/classify.test.ts lib/logos/logos.test.ts
+npx tsx --test lib/collector/normalize.test.ts lib/collector/networks.test.ts lib/collector/decimals.test.ts lib/collector/local-markets.test.ts lib/filter.test.ts lib/links.test.ts lib/db.test.ts lib/announcements/classify.test.ts lib/logos/logos.test.ts lib/alpha/text.test.ts
 ```
 
 ## Vercel
@@ -133,6 +133,8 @@ Two saved examples:
 2. Listed on Binance Alpha and Bybit Alpha, volume above $100k on CoinEx and on LBank, not listed on Nobitex. Bybit Alpha stays empty until an API key is set, and CoinEx turnover is often zero from an Iran-region host.
 
 The token cell has a checkbox. Select-all applies to the current filter, across pages, with no package cap. The selection is stored in `selections` and the desk URL keeps `sel=<id>`, which a later database-script export can read with `GET /api/selections/<id>`. Find logos checks Trust Wallet, the Binance asset catalog, OKX’s icon URL, and CoinGecko, eight tokens at a time, and keeps going until the selection is done. It also reads `decimals()` (or the chain’s equivalent) for those contracts when the value is not cached. Download ZIP is built in the browser from `logos.csv` plus one request per new file. Symbols already in `data/cdn_logos.csv` are listed and skipped. Rasters are not traced into SVGs. Decimals come from the chain and stay blank, with a reason on the token page, when the chain cannot be read. Details are in `docs/features/logo-export.md`.
+
+The same selection opens an Alpha checklist at `/alpha?sel=<id>`. Each network and contract is one row: on-chain name, symbol, and decimals, the Persian name from Wallex or Bitpin when those catalogs have it, the logo status, a Rango and Kyber route check, and DexScreener liquidity for that chain. Nobitex’s public options payload is English, and Tabdeal’s public market list has no Persian name. Run checks walks the rows a few at a time. Download CSV exports the same table. Details are in `docs/features/alpha-checklist.md`.
 
 Named filters are stored in the browser. Export CSV downloads the rows that match the current filter and sort, not only the visible page. A link with `?q=` restores the same conditions, for example:
 

@@ -1,0 +1,265 @@
+"use client";
+
+import Link from "next/link";
+import { useSearchParams } from "next/navigation";
+import { useEffect, useState } from "react";
+
+import { SiteNav } from "@/components/site-nav";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import type { Checklist, ChecklistRow, Tri } from "@/lib/alpha/types";
+
+const BADGE: Record<Tri, { label: string; variant: "default" | "secondary" | "outline" | "destructive" }> = {
+  pass: { label: "Pass", variant: "default" },
+  warn: { label: "Warn", variant: "outline" },
+  fail: { label: "Fail", variant: "destructive" },
+  unchecked: { label: "Unchecked", variant: "secondary" },
+};
+
+function TriBadge({ value }: { value: Tri }) {
+  const badge = BADGE[value];
+  return <Badge variant={badge.variant}>{badge.label}</Badge>;
+}
+
+function shortAddress(value: string): string {
+  if (value.length <= 18) return value || "—";
+  return `${value.slice(0, 8)}…${value.slice(-6)}`;
+}
+
+function checkedLabel(value: string): string {
+  if (!value) return "Not checked";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return date.toLocaleString("en-GB", { hour12: false });
+}
+
+export function AlphaChecklist() {
+  const search = useSearchParams();
+  const selectionId = search.get("sel")?.trim() ?? "";
+  const [data, setData] = useState<Checklist | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(Boolean(selectionId));
+  const [busy, setBusy] = useState<"run" | "reset" | null>(null);
+  const [progress, setProgress] = useState("");
+
+  useEffect(() => {
+    if (!selectionId) return;
+    const controller = new AbortController();
+    fetch(`/api/alpha/checklist?sel=${encodeURIComponent(selectionId)}`, { signal: controller.signal })
+      .then(async (response) => {
+        const body = (await response.json()) as Checklist & { error?: string };
+        if (!response.ok) throw new Error(body.error || "Could not read the checklist");
+        return body;
+      })
+      .then((body) => {
+        setData(body);
+        setError(null);
+      })
+      .catch((reason: unknown) => {
+        if (controller.signal.aborted) return;
+        setError(reason instanceof Error ? reason.message : "Could not read the checklist");
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
+    return () => controller.abort();
+  }, [selectionId]);
+
+  async function run(reset: boolean) {
+    if (!selectionId) return;
+    setBusy(reset ? "reset" : "run");
+    setError(null);
+    try {
+      let first = true;
+      for (let guard = 0; guard < 2000; guard += 1) {
+        const response = await fetch("/api/alpha/check", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ selectionId, reset: first && reset }),
+        });
+        const body = (await response.json()) as Checklist & { error?: string; checkedNow?: number };
+        if (!response.ok) throw new Error(body.error || "Could not run the checklist");
+        first = false;
+        setData(body);
+        const done = body.total - body.pending;
+        setProgress(`${done.toLocaleString("en-US")} of ${body.total.toLocaleString("en-US")} checked`);
+        if (body.pending === 0) break;
+        if (!body.checkedNow) throw new Error("This batch did not finish a row. Run checks again.");
+      }
+    } catch (reason: unknown) {
+      setError(reason instanceof Error ? reason.message : "Could not run the checklist");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  return (
+    <main className="mx-auto grid max-w-[1600px] gap-6 px-4 py-6 sm:px-6">
+      <header className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+        <div>
+          <SiteNav />
+          <h1 className="mt-3 font-heading text-3xl font-medium">Alpha checklist</h1>
+          <p className="mt-1 max-w-2xl text-sm text-muted-foreground">
+            One row per network for the desk selection. Persian names come from the Iranian catalogs.
+            DEX and DexScreener are read for that contract, and a blank cell means that source did not answer.
+          </p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <Button type="button" variant="outline" render={<Link href={selectionId ? `/?sel=${encodeURIComponent(selectionId)}` : "/"} />}>
+            Back to desk
+          </Button>
+          <Button type="button" data-testid="alpha-run" disabled={!selectionId || busy != null || loading} onClick={() => run(false)}>
+            {busy === "run" ? "Checking…" : "Run checks"}
+          </Button>
+          <Button type="button" variant="outline" disabled={!selectionId || busy != null || loading} onClick={() => run(true)}>
+            {busy === "reset" ? "Rechecking…" : "Recheck"}
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            data-testid="alpha-csv"
+            disabled={!selectionId || !data}
+            render={<a href={selectionId ? `/api/alpha/export?sel=${encodeURIComponent(selectionId)}` : undefined} />}
+          >
+            Download CSV
+          </Button>
+        </div>
+      </header>
+
+      {!selectionId ? (
+        <div className="rounded-xl border bg-card px-4 py-8 text-sm text-muted-foreground">
+          Open a selection from the desk. Tick the tokens there, then use Alpha checklist.
+        </div>
+      ) : null}
+      {loading ? <p className="text-sm text-muted-foreground">Loading the selection…</p> : null}
+      {error ? (
+        <p className="text-sm text-destructive" data-testid="alpha-error">
+          {error}
+        </p>
+      ) : null}
+      {data ? (
+        <div className="grid gap-3">
+          <p className="text-sm" data-testid="alpha-summary">
+            <span className="font-medium">{data.name || "Untitled selection"}</span>
+            <span className="text-muted-foreground">
+              {" "}
+              · {data.total.toLocaleString("en-US")} rows · {data.pending.toLocaleString("en-US")} still to check
+              {progress ? ` · ${progress}` : ""}
+            </span>
+          </p>
+          {data.catalogError ? <p className="text-sm text-muted-foreground">{data.catalogError}</p> : null}
+          {data.rows.length === 0 ? (
+            <div className="rounded-xl border bg-card px-4 py-8 text-sm text-muted-foreground">This selection has no tokens.</div>
+          ) : (
+            <div className="overflow-auto rounded-xl border bg-card" data-testid="alpha-table">
+              <table className="w-full min-w-[1100px] border-collapse text-left text-sm">
+                <thead>
+                  <tr className="border-b text-[11px] tracking-wide text-muted-foreground uppercase">
+                    <th className="px-3 py-2 font-medium">Token</th>
+                    <th className="px-3 py-2 font-medium">Network</th>
+                    <th className="px-3 py-2 font-medium">Contract</th>
+                    <th className="px-3 py-2 font-medium">Dec</th>
+                    <th className="px-3 py-2 font-medium">Name</th>
+                    <th className="px-3 py-2 font-medium">Persian</th>
+                    <th className="px-3 py-2 font-medium">Logo</th>
+                    <th className="px-3 py-2 font-medium">Info</th>
+                    <th className="px-3 py-2 font-medium">DEX</th>
+                    <th className="px-3 py-2 font-medium">Screener</th>
+                    <th className="px-3 py-2 font-medium">Checked</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {data.rows.map((row) => (
+                    <ChecklistLine key={`${row.canonical}|${row.network}|${row.contractAddress}`} row={row} />
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      ) : null}
+    </main>
+  );
+}
+
+function ChecklistLine({ row }: { row: ChecklistRow }) {
+  const testId = `alpha-row-${row.canonical}-${row.network || "none"}-${row.contractAddress || "native"}`;
+  return (
+    <tr className="border-b align-top last:border-0" data-testid={testId}>
+      <td className="px-3 py-2 font-medium">
+        <Link href={`/token/${encodeURIComponent(row.canonical)}`} className="hover:underline">
+          {row.canonical}
+        </Link>
+        {row.ambiguous ? <div className="text-xs text-muted-foreground">Ambiguous contract</div> : null}
+      </td>
+      <td className="px-3 py-2">{row.network || "—"}</td>
+      <td className="px-3 py-2 font-mono text-xs">
+        {row.explorerUrl ? (
+          <a href={row.explorerUrl} className="hover:underline" target="_blank" rel="noreferrer">
+            {shortAddress(row.contractAddress)}
+          </a>
+        ) : (
+          shortAddress(row.contractAddress)
+        )}
+      </td>
+      <td className="px-3 py-2 font-mono text-xs">{row.decimals || "—"}</td>
+      <td className="px-3 py-2">
+        <div>{row.name || "—"}</div>
+        <div className="text-xs text-muted-foreground">
+          {row.onchainSymbol || "no on-chain symbol"}
+          {row.exchangeName ? ` · ${row.exchangeName}` : ""}
+        </div>
+      </td>
+      <td className="px-3 py-2">
+        <div>{row.faName || "—"}</div>
+        <div className="text-xs text-muted-foreground">
+          {row.faSymbol ? `${row.faSymbol} · ` : ""}
+          {row.faSource || "not looked up"}
+        </div>
+      </td>
+      <td className="px-3 py-2 text-xs">{row.logoStatus || "—"}{row.logoPath ? ` · ${row.logoPath}` : ""}</td>
+      <td className="px-3 py-2"><TriBadge value={row.info} /></td>
+      <td className="px-3 py-2">
+        <TriBadge value={row.dex} />
+        <div className="mt-1 flex flex-wrap gap-2 text-xs">
+          {row.rangoUrl ? (
+            <a href={row.rangoUrl} className="hover:underline" target="_blank" rel="noreferrer">
+              Rango {row.rangoRoute || row.rangoSupported || "—"}
+            </a>
+          ) : (
+            <span>Rango {row.rangoRoute || row.rangoSupported || "—"}</span>
+          )}
+          {row.kyberUrl ? (
+            <a href={row.kyberUrl} className="hover:underline" target="_blank" rel="noreferrer">
+              Kyber {row.kyberRoute || "—"}
+              {row.kyberImpact1k ? ` ${row.kyberImpact1k}%` : ""}
+            </a>
+          ) : (
+            <span>Kyber {row.kyberRoute || "—"}</span>
+          )}
+        </div>
+      </td>
+      <td className="px-3 py-2">
+        <TriBadge value={row.screen} />
+        <div className="mt-1 text-xs">
+          {row.dexscreenerTopPairUrl ? (
+            <a href={row.dexscreenerTopPairUrl} className="hover:underline" target="_blank" rel="noreferrer">
+              {row.dexscreenerPairs || "0"} pairs
+              {row.dexscreenerTopDex ? ` · ${row.dexscreenerTopDex}` : ""}
+            </a>
+          ) : row.dexscreenerUrl ? (
+            <a href={row.dexscreenerUrl} className="hover:underline" target="_blank" rel="noreferrer">
+              {row.dexscreenerPairs || "—"} pairs
+            </a>
+          ) : (
+            <span>{row.dexscreenerPairs || "—"}</span>
+          )}
+        </div>
+      </td>
+      <td className="px-3 py-2 text-xs text-muted-foreground">
+        {checkedLabel(row.checkedAt)}
+        {row.flags ? <div className="mt-1 max-w-56 break-words">{row.flags}</div> : null}
+      </td>
+    </tr>
+  );
+}

@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useState } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -218,6 +219,15 @@ export function LogoBar({
             onClick={download}
           >
             {busy === "zip" ? "Packing…" : "Download ZIP"}
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            disabled={!selectionId}
+            data-testid="alpha-checklist-link"
+            render={<Link href={selectionId ? `/alpha?sel=${encodeURIComponent(selectionId)}` : "/alpha"} />}
+          >
+            Alpha checklist
           </Button>
         </div>
       </div>
