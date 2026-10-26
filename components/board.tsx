@@ -28,7 +28,6 @@ import {
   type SortKey,
 } from "@/lib/filter";
 import { formatDate, formatRate, formatUsd } from "@/lib/format";
-import { SELECTION_LIMIT } from "@/lib/logos/limits";
 import type { BoardResponse } from "@/lib/types";
 
 const PAGE_SIZE = 20;
@@ -251,10 +250,7 @@ export function Board() {
     setSelected((current) => {
       const next = new Set(current);
       if (next.has(token)) next.delete(token);
-      else if (next.size >= SELECTION_LIMIT) {
-        setSelectionError(`A logo package holds ${SELECTION_LIMIT} tokens.`);
-        return current;
-      } else next.add(token);
+      else next.add(token);
       dirty.current = true;
       return next;
     });
@@ -273,12 +269,6 @@ export function Board() {
     }
     const union = new Set(selected);
     for (const token of filteredTokens) union.add(token);
-    if (union.size > SELECTION_LIMIT) {
-      setSelectionError(
-        `This filter would make ${union.size} tokens. A logo package holds ${SELECTION_LIMIT}. Narrow the filter first.`,
-      );
-      return;
-    }
     dirty.current = true;
     setSelected(union);
   }

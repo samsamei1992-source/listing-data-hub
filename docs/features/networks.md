@@ -6,7 +6,7 @@ As the PM deciding which tokens to list on Alpha, I want each canonical token to
 
 ## Acceptance criteria
 
-- A `token_contracts` table stores `canonical`, `chain`, `contract_address`, `source`, `ambiguous`, and `updated_at`. The primary key is `(canonical, chain, contract_address, source)` so two sources can confirm the same contract.
+- A `token_contracts` table stores `canonical`, `chain`, `contract_address`, `source`, `ambiguous`, `updated_at`, plus `decimals` and `decimals_note` once a reader has tried that contract. The primary key is `(canonical, chain, contract_address, source)` so two sources can confirm the same contract. Decimals are specified in `docs/features/logo-export.md`.
 - The daily listing cron does not call CoinGecko or bulk currency endpoints. A separate `GET /api/cron/networks` job (04:40 UTC, 60s cap, same `CRON_SECRET`) writes contracts.
 - Sources, in order of confidence: Binance Alpha (`chainId`, `chainName`, `contractAddress`), Gate public spot currencies, Bitget public coins. CoinGecko `coins/list?include_platform=true` runs only if time remains in the networks budget.
 - Rows are kept only for canonicals that already exist in `instruments`. Symbol to canonical uses the same alias map as listings (`1000PEPE` → `PEPE`).
@@ -27,6 +27,8 @@ CREATE TABLE token_contracts (
   contract_address TEXT NOT NULL,
   source TEXT NOT NULL,
   ambiguous BOOLEAN NOT NULL DEFAULT FALSE,
+  decimals INT,
+  decimals_note TEXT NOT NULL DEFAULT '',
   updated_at TIMESTAMPTZ NOT NULL,
   PRIMARY KEY (canonical, chain, contract_address, source)
 );
@@ -37,7 +39,7 @@ CREATE TABLE token_contracts (
 ### UI
 
 - Desk: a Chains column after Newest. Ambiguous chains are marked.
-- Token page `/token/[token]`: a networks table, then the per-market listing block from the launch-date feature.
+- Token page `/token/[token]`: a networks table with the decimals value or the blank reason, then the per-market listing block from the launch-date feature.
 - Filter builder: condition type “On chain”, with a chain select and no exchange.
 
 ### Data sources

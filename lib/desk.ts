@@ -91,12 +91,14 @@ export async function loadBoard(canonical?: string): Promise<BoardResponse> {
       contract_address: string;
       source: string;
       ambiguous: boolean;
+      decimals: number | null;
+      decimals_note: string;
     }>(
       canonical
-        ? `SELECT canonical, chain, contract_address, source, ambiguous
+        ? `SELECT canonical, chain, contract_address, source, ambiguous, decimals, decimals_note
            FROM token_contracts WHERE canonical = $1
            ORDER BY chain, source`
-        : `SELECT canonical, chain, contract_address, source, ambiguous
+        : `SELECT canonical, chain, contract_address, source, ambiguous, decimals, decimals_note
            FROM token_contracts
            ORDER BY canonical, chain, source`,
       params,
@@ -110,6 +112,8 @@ export async function loadBoard(canonical?: string): Promise<BoardResponse> {
         contractAddress: row.contract_address,
         source: row.source,
         ambiguous: row.ambiguous,
+        decimals: row.decimals,
+        decimalsNote: row.decimals_note ?? "",
       });
       networks.set(row.canonical, list);
     }

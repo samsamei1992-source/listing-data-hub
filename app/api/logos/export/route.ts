@@ -17,12 +17,7 @@ export async function POST(request: Request) {
         { status: 409 },
       );
     }
-    return new NextResponse(new Uint8Array(result.zip), {
-      headers: {
-        "Content-Type": "application/zip",
-        "Content-Disposition": `attachment; filename="${result.filename}"`,
-      },
-    });
+    return NextResponse.json(result);
   } catch (error) {
     const message = error instanceof Error ? error.message : "Could not build the logo package";
     return NextResponse.json({ error: message }, { status: 500 });

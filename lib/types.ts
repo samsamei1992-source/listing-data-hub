@@ -15,6 +15,8 @@ export type TokenNetwork = {
   contractAddress: string;
   source: string;
   ambiguous: boolean;
+  decimals?: number | null;
+  decimalsNote?: string;
 };
 
 export type TokenRow = {

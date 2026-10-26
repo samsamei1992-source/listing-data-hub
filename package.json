@@ -13,6 +13,7 @@
     "db:seed": "tsx scripts/seed.ts",
     "collect": "tsx scripts/collect.ts",
     "networks": "tsx scripts/networks.ts",
+    "decimals": "tsx scripts/decimals.ts",
     "announcements": "tsx scripts/announcements.ts"
   },
   "dependencies": {

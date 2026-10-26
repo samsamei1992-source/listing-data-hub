@@ -1,14 +1,14 @@
 import { randomBytes } from "node:crypto";
 
 import { getPool } from "../db";
+import { ensureDecimals } from "../collector/decimals";
 import { chooseContracts, type LogoContract } from "./contracts";
 import { lookupCdn } from "./inventory";
 import type { ManifestRow } from "./manifest";
 import { toManifestCsv } from "./manifest";
 import { resolveLogo, type ResolvedLogo } from "./sources";
-import { zipSync, strToU8 } from "fflate";
 
-import { FETCH_BATCH, SELECTION_LIMIT } from "./limits";
+import { FETCH_BATCH, PAYLOAD_LIMIT } from "./limits";
 
 export type Selection = {
   id: string;
@@ -16,14 +16,16 @@ export type Selection = {
   canonicals: string[];
 };
 
-function cleanCanonicals(values: unknown, limit = SELECTION_LIMIT): string[] {
+function cleanCanonicals(values: unknown): string[] {
   if (!Array.isArray(values)) return [];
+  if (values.length > PAYLOAD_LIMIT) {
+    throw new Error(`A selection request can list at most ${PAYLOAD_LIMIT} tokens.`);
+  }
   const seen = new Set<string>();
   for (const value of values) {
     const token = String(value ?? "").trim().toUpperCase();
     if (!token || token.length > 32) continue;
     seen.add(token);
-    if (seen.size >= limit) break;
   }
   return [...seen];
 }
@@ -49,10 +51,11 @@ export async function createSelection(input: { name?: string; canonicals?: unkno
       `INSERT INTO selections (id, name, created_at, updated_at) VALUES ($1, $2, NOW(), NOW())`,
       [id, name],
     );
-    for (const canonical of canonicals) {
+    if (canonicals.length) {
       await client.query(
-        `INSERT INTO selection_tokens (selection_id, canonical) VALUES ($1, $2)`,
-        [id, canonical],
+        `INSERT INTO selection_tokens (selection_id, canonical)
+         SELECT $1, canonical FROM UNNEST($2::text[]) AS t(canonical)`,
+        [id, canonicals],
       );
     }
     await client.query("COMMIT");
@@ -78,10 +81,11 @@ export async function updateSelection(
     await client.query("BEGIN");
     await client.query(`UPDATE selections SET name = $2, updated_at = NOW() WHERE id = $1`, [id, name]);
     await client.query(`DELETE FROM selection_tokens WHERE selection_id = $1`, [id]);
-    for (const canonical of canonicals) {
+    if (canonicals.length) {
       await client.query(
-        `INSERT INTO selection_tokens (selection_id, canonical) VALUES ($1, $2)`,
-        [id, canonical],
+        `INSERT INTO selection_tokens (selection_id, canonical)
+         SELECT $1, canonical FROM UNNEST($2::text[]) AS t(canonical)`,
+        [id, canonicals],
       );
     }
     await client.query("COMMIT");
@@ -155,8 +159,36 @@ function statusFromResolved(row: ResolvedLogo): LogoStatus {
   };
 }
 
+async function decimalsFor(pairs: { chain: string; address: string }[]): Promise<Map<string, string>> {
+  const usable = pairs.filter((pair) => pair.chain && pair.address);
+  const map = new Map<string, string>();
+  if (!usable.length) return map;
+  const result = await getPool().query<{ chain: string; contract_address: string; decimals: number | null }>(
+    `SELECT chain, contract_address, decimals
+     FROM contract_decimals
+     WHERE checked_at IS NOT NULL
+       AND decimals IS NOT NULL
+       AND (chain, contract_address) IN (
+         SELECT chain, contract_address FROM UNNEST($1::text[], $2::text[]) AS u(chain, contract_address)
+       )`,
+    [usable.map((pair) => pair.chain), usable.map((pair) => pair.address)],
+  );
+  for (const row of result.rows) {
+    if (row.decimals == null) continue;
+    map.set(`${row.chain}|${row.contract_address}`, String(row.decimals));
+  }
+  return map;
+}
+
+async function attachDecimals(rows: LogoStatus[]): Promise<void> {
+  const map = await decimalsFor(rows.map((row) => ({ chain: row.chain, address: row.contractAddress })));
+  for (const row of rows) {
+    row.decimals = map.get(`${row.chain}|${row.contractAddress}`) ?? "";
+  }
+}
+
 export async function logoStatus(canonicals: string[]): Promise<LogoStatus[]> {
-  const tokens = cleanCanonicals(canonicals, 200);
+  const tokens = cleanCanonicals(canonicals);
   const contracts = await contractsFor(tokens);
   const cached = await getPool().query<{
     canonical: string;
@@ -175,7 +207,7 @@ export async function logoStatus(canonicals: string[]): Promise<LogoStatus[]> {
     [tokens],
   );
   const byCanonical = new Map(cached.rows.map((row) => [row.canonical, row]));
-  return tokens.map((canonical) => {
+  const rows: LogoStatus[] = tokens.map((canonical): LogoStatus => {
     const choice = chooseContracts(contracts.get(canonical) ?? []);
     const cdn = lookupCdn(canonical);
     if (choice.ambiguous) {
@@ -222,7 +254,8 @@ export async function logoStatus(canonicals: string[]): Promise<LogoStatus[]> {
         decimals: "",
       };
     }
-    const status = hit.status === "found" || hit.status === "missing" || hit.status === "ambiguous" ? hit.status : "missing";
+    const status: LogoStatus["status"] =
+      hit.status === "found" || hit.status === "missing" || hit.status === "ambiguous" ? hit.status : "missing";
     return {
       canonical,
       symbol: hit.symbol,
@@ -236,12 +269,27 @@ export async function logoStatus(canonicals: string[]): Promise<LogoStatus[]> {
       decimals: "",
     };
   });
+  await attachDecimals(rows);
+  return rows;
 }
 
 export async function fetchLogos(canonicals: string[]): Promise<{ results: LogoStatus[]; pending: string[] }> {
   const tokens = cleanCanonicals(canonicals).slice(0, FETCH_BATCH);
   const deadline = Date.now() + 45_000;
   const contracts = await contractsFor(tokens);
+  const pairs: { chain: string; contractAddress: string }[] = [];
+  for (const rows of contracts.values()) {
+    const choice = chooseContracts(rows);
+    if (choice.ambiguous) continue;
+    for (const contract of choice.contracts) {
+      pairs.push({ chain: contract.chain, contractAddress: contract.address });
+    }
+  }
+  try {
+    await ensureDecimals(pairs, Math.min(deadline, Date.now() + 12_000));
+  } catch {
+    // A decimals miss does not block the logo itself.
+  }
   const results: LogoStatus[] = [];
   const pending: string[] = [];
   const queue = [...tokens];
@@ -292,10 +340,17 @@ export async function fetchLogos(canonicals: string[]): Promise<{ results: LogoS
     }
   });
   await Promise.all(workers);
+  await attachDecimals(results);
   return { results, pending };
 }
 
-export async function exportSelection(id: string): Promise<{ zip: Buffer; filename: string } | { pending: string[] } | null> {
+export type LogoPackage = {
+  filename: string;
+  csv: string;
+  files: { canonical: string; pngPath: string; svgPath: string }[];
+};
+
+export async function exportSelection(id: string): Promise<LogoPackage | { pending: string[] } | null> {
   const selection = await getSelection(id);
   if (!selection) return null;
   const statuses = await logoStatus(selection.canonicals);
@@ -304,12 +359,6 @@ export async function exportSelection(id: string): Promise<{ zip: Buffer; filena
   const ready = statuses.filter(
     (row): row is (typeof statuses)[number] & { status: ManifestRow["status"] } => row.status !== "unchecked",
   );
-
-  const files = await getPool().query<{ canonical: string; png: Buffer | null; svg: string | null }>(
-    `SELECT canonical, png, svg FROM logo_assets WHERE canonical = ANY($1::text[])`,
-    [selection.canonicals],
-  );
-  const byCanonical = new Map(files.rows.map((row) => [row.canonical, row]));
   const manifest: ManifestRow[] = ready.map((row) => ({
     symbol: row.symbol,
     name: row.name,
@@ -319,17 +368,24 @@ export async function exportSelection(id: string): Promise<{ zip: Buffer; filena
     status: row.status,
     contractAddress: row.contractAddress,
     chain: row.chain,
-    decimals: "",
+    decimals: row.decimals,
   }));
-  const entries: Record<string, Uint8Array> = {
-    "logos.csv": strToU8(toManifestCsv(manifest)),
-  };
-  for (const row of ready) {
-    if (row.status !== "found") continue;
-    const file = byCanonical.get(row.canonical);
-    if (row.pngPath && file?.png) entries[row.pngPath] = new Uint8Array(file.png);
-    if (row.svgPath && file?.svg) entries[row.svgPath] = strToU8(file.svg);
-  }
-  const zipped = zipSync(entries, { level: 6 });
-  return { zip: Buffer.from(zipped), filename: `crypto-logos-${selection.id}.zip` };
+  const files = ready
+    .filter((row) => row.status === "found" && (row.pngPath || row.svgPath))
+    .map((row) => ({ canonical: row.canonical, pngPath: row.pngPath, svgPath: row.svgPath }));
+  return { filename: `crypto-logos-${selection.id}.zip`, csv: toManifestCsv(manifest), files };
+}
+
+export async function logoAsset(canonical: string, part: "png" | "svg"): Promise<{ body: Buffer; type: string } | null> {
+  const token = cleanCanonicals([canonical])[0];
+  if (!token) return null;
+  const result = await getPool().query<{ png: Buffer | null; svg: string | null }>(
+    `SELECT png, svg FROM logo_assets WHERE canonical = $1`,
+    [token],
+  );
+  const row = result.rows[0];
+  if (!row) return null;
+  if (part === "png" && row.png) return { body: row.png, type: "image/png" };
+  if (part === "svg" && row.svg) return { body: Buffer.from(row.svg), type: "image/svg+xml" };
+  return null;
 }

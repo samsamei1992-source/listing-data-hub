@@ -4,7 +4,8 @@ import { useEffect, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { FETCH_BATCH, SELECTION_LIMIT } from "@/lib/logos/limits";
+import { FETCH_BATCH } from "@/lib/logos/limits";
+import { buildLogoZip } from "@/lib/logos/package";
 
 type LogoRow = {
   canonical: string;
@@ -151,13 +152,31 @@ export function LogoBar({
         const body = await response.json();
         throw new Error(body.error || "Export failed");
       }
-      const blob = await response.blob();
+      const body = (await response.json()) as {
+        filename: string;
+        csv: string;
+        files: { canonical: string; pngPath: string; svgPath: string }[];
+      };
+      const zipped = await buildLogoZip({
+        csv: body.csv,
+        files: body.files,
+        onProgress: (done, total) => setProgress(total ? `Packing ${done} of ${total}` : ""),
+        fetchAsset: async (canonical, part) => {
+          const file = await fetch(`/api/logos/asset/${encodeURIComponent(canonical)}?part=${part}`);
+          if (!file.ok) return null;
+          return new Uint8Array(await file.arrayBuffer());
+        },
+      });
+      const bytes = new ArrayBuffer(zipped.byteLength);
+      new Uint8Array(bytes).set(zipped);
+      const blob = new Blob([bytes], { type: "application/zip" });
       const url = URL.createObjectURL(blob);
       const anchor = document.createElement("a");
       anchor.href = url;
-      anchor.download = `crypto-logos-${selectionId}.zip`;
+      anchor.download = body.filename || `crypto-logos-${selectionId}.zip`;
       anchor.click();
       URL.revokeObjectURL(url);
+      setProgress("");
     } catch (reason: unknown) {
       setError(reason instanceof Error ? reason.message : "Export failed");
     } finally {
@@ -204,7 +223,7 @@ export function LogoBar({
       </div>
       <p className="text-xs text-muted-foreground" data-testid="logo-summary">
         {selected.length === 0
-          ? `Tick tokens, or select this filter (up to ${SELECTION_LIMIT}).`
+          ? "Tick tokens, or select this filter."
           : `${counts.onCdn} on CDN · ${counts.found} new · ${counts.missing} missing · ${counts.ambiguous} ambiguous · ${counts.unchecked} not checked`}
         {progress ? ` · ${progress}` : ""}
       </p>

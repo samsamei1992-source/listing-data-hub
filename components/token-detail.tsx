@@ -39,6 +39,7 @@ function NetworkTable({
             <th className="px-3 py-2 font-medium">Chain</th>
             <th className="px-3 py-2 font-medium">Contract</th>
             <th className="px-3 py-2 font-medium">Source</th>
+            <th className="px-3 py-2 font-medium">Decimals</th>
             <th className="px-3 py-2 font-medium">Match</th>
           </tr>
         </thead>
@@ -51,6 +52,21 @@ function NetworkTable({
               <td className="px-3 py-2 whitespace-nowrap">{network.chain}</td>
               <td className="px-3 py-2 font-mono text-[12px] break-all">{network.contractAddress || "native"}</td>
               <td className="px-3 py-2 whitespace-nowrap text-muted-foreground">{network.source}</td>
+              <td
+                className="px-3 py-2 whitespace-nowrap"
+                data-testid={`decimals-${network.chain}-${network.contractAddress || "native"}`}
+              >
+                {network.decimals != null ? (
+                  <span>
+                    {network.decimals}
+                    {network.decimalsNote ? (
+                      <span className="mt-0.5 block text-[11px] font-normal text-muted-foreground">{network.decimalsNote}</span>
+                    ) : null}
+                  </span>
+                ) : (
+                  <span className="text-muted-foreground">{network.decimalsNote || "Not read yet"}</span>
+                )}
+              </td>
               <td className="px-3 py-2">
                 {network.ambiguous ? <Badge variant="outline">ambiguous</Badge> : "contract"}
               </td>

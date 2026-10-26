@@ -77,6 +77,8 @@ CREATE TABLE IF NOT EXISTS token_contracts (
     contract_address TEXT NOT NULL,
     source TEXT NOT NULL,
     ambiguous BOOLEAN NOT NULL DEFAULT FALSE,
+    decimals INT,
+    decimals_note TEXT NOT NULL DEFAULT '',
     updated_at TIMESTAMPTZ NOT NULL,
     PRIMARY KEY (canonical, chain, contract_address, source)
 );
@@ -86,6 +88,20 @@ CREATE INDEX IF NOT EXISTS instruments_seen_idx ON instruments (exchange, market
 CREATE INDEX IF NOT EXISTS presence_canon_idx ON presence (canonical);
 CREATE INDEX IF NOT EXISTS snapshots_canon_idx ON snapshots (snapshot_date, canonical);
 CREATE INDEX IF NOT EXISTS token_contracts_chain_idx ON token_contracts (chain);
+
+ALTER TABLE token_contracts ADD COLUMN IF NOT EXISTS decimals INT;
+ALTER TABLE token_contracts ADD COLUMN IF NOT EXISTS decimals_note TEXT NOT NULL DEFAULT '';
+
+CREATE TABLE IF NOT EXISTS contract_decimals (
+  chain TEXT NOT NULL,
+  contract_address TEXT NOT NULL,
+  decimals INT,
+  note TEXT NOT NULL DEFAULT '',
+  origin TEXT NOT NULL DEFAULT '',
+  checked_at TIMESTAMPTZ,
+  tried_at TIMESTAMPTZ,
+  PRIMARY KEY (chain, contract_address)
+);
 
 ALTER TABLE instruments ADD COLUMN IF NOT EXISTS max_leverage DOUBLE PRECISION;
 

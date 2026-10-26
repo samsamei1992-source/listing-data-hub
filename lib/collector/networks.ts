@@ -1,5 +1,6 @@
 import { canonicalBase } from "./aliases";
 import { isNativeAsset, normalizeChain, normalizeContract } from "./chains";
+import { backfillDecimals, parseDecimalNumber, type DecimalHint } from "./decimals";
 import { CollectError, arr, getJson, messageOf, obj, text } from "./http";
 import { getPool } from "../db";
 import type { SourceResult } from "./types";
@@ -13,6 +14,8 @@ export type Observation = {
   contractAddress: string;
   source: string;
   coinId?: string;
+  exchangeDecimals?: number;
+  exchangeDecimalOrigin?: string;
 };
 
 export type ContractRow = {
@@ -145,6 +148,8 @@ async function fetchBinanceAlpha(): Promise<Observation[]> {
       chain,
       contractAddress: text(row.contractAddress),
       source: "binance-alpha",
+      exchangeDecimals: parseDecimalNumber(row.decimals) ?? undefined,
+      exchangeDecimalOrigin: "exchange:binance-alpha",
     });
   }
   return rows;
@@ -183,6 +188,8 @@ async function fetchBitget(): Promise<Observation[]> {
         chain: text(chain.chain),
         contractAddress: text(chain.contractAddress),
         source: "bitget",
+        exchangeDecimals: parseDecimalNumber(chain.withdrawMinScale) ?? undefined,
+        exchangeDecimalOrigin: "exchange:bitget",
       });
     }
   }
@@ -241,6 +248,16 @@ async function replaceSource(source: string, rows: ContractRow[]): Promise<numbe
         ],
       );
     }
+    await client.query(
+      `UPDATE token_contracts AS t
+       SET decimals = d.decimals, decimals_note = d.note
+       FROM contract_decimals AS d
+       WHERE t.source = $1
+         AND t.chain = d.chain
+         AND t.contract_address = d.contract_address
+         AND d.checked_at IS NOT NULL`,
+      [source],
+    );
     await client.query("COMMIT");
     return rows.length;
   } catch (error) {
@@ -396,6 +413,34 @@ export async function runNetworks(now = Date.now()): Promise<NetworkSummary> {
         detail: messageOf(error).slice(0, 500),
       });
     }
+  }
+
+  const hints = new Map<string, DecimalHint>();
+  for (const obs of okObservations) {
+    if (obs.exchangeDecimals == null) continue;
+    const chain = normalizeChain(obs.chain);
+    const contractAddress = normalizeContract(obs.contractAddress);
+    if (!chain || !contractAddress) continue;
+    const key = `${chain}|${contractAddress}`;
+    if (!hints.has(key)) {
+      hints.set(key, { decimals: obs.exchangeDecimals, origin: obs.exchangeDecimalOrigin ?? "exchange" });
+    }
+  }
+  try {
+    const decimals = await backfillDecimals(now + BUDGET_MS, hints);
+    console.log(
+      `[ok]   ${"Contract decimals".padEnd(28)} filled ${decimals.filled}, blank ${decimals.blank}, pending ${decimals.pending}`,
+    );
+    results.push({
+      source: "Contract decimals",
+      status: "ok",
+      rowCount: decimals.filled,
+      detail: `filled ${decimals.filled}, blank ${decimals.blank}, pending ${decimals.pending}`,
+    });
+  } catch (error) {
+    const detail = messageOf(error).slice(0, 500);
+    console.log(`[fail] ${"Contract decimals".padEnd(28)} ${detail}`);
+    results.push({ source: "Contract decimals", status: "fail", rowCount: null, detail });
   }
 
   await recordRun(results);

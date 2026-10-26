@@ -67,6 +67,10 @@ export function normalizeChain(raw: string): string {
 export function normalizeContract(address: string): string {
   const trimmed = address.trim();
   if (!trimmed || trimmed === "0" || trimmed.toLowerCase() === "null") return "";
+  const typeSplit = trimmed.indexOf("::");
+  if ((trimmed.startsWith("0x") || trimmed.startsWith("0X")) && typeSplit > 2) {
+    return `0x${trimmed.slice(2, typeSplit).toLowerCase()}${trimmed.slice(typeSplit)}`;
+  }
   if (trimmed.startsWith("0x") || trimmed.startsWith("0X")) return `0x${trimmed.slice(2).toLowerCase()}`;
   return trimmed;
 }

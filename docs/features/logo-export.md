@@ -10,13 +10,13 @@ A later feature will emit a database insert script from the same selection. This
 
 - The desk can select tokens with a checkbox, select every token in the current filter (not only the visible page), and show the count.
 - A selection is a row in `selections` plus `selection_tokens`. The desk URL carries `sel=<id>`, so the same set can be reopened and, later, handed to the insert-script feature.
-- A package holds at most 80 tokens. Select-all on a wider filter does not silently truncate.
+- A selection can be the whole current filter, including sets larger than 80. Select-all does not drop tokens. A request guard of 20,000 canonicals rejects a broken payload instead of truncating; the book is a few thousand tokens, so every real filter fits.
 - `data/cdn_logos.csv` is the committed inventory (symbol, png_path, svg_path, black_variant). A symbol matches case-insensitively.
 - Each selected token is one of: `on_cdn`, `found`, `missing`, `ambiguous`.
 - Export is a ZIP. New artwork is `crypto/<symbol>.png` and, when a real SVG exists, `crypto/<symbol>.svg`. `logos.csv` lists the whole selection. Files already on the CDN are not put in the ZIP.
 - PNG output is 256×256 with a transparent background. An official SVG is kept as SVG. A raster is never traced into an SVG.
-- `decimals` is blank. `token_contracts` does not store decimals, and this feature does not invent one.
-- Fetch and export run on demand, a few tokens at a time, inside a 60 second function.
+- `decimals` on a manifest row is the on-chain value for that row’s contract, or blank when it could not be read. The token page shows the blank reason. The number is never guessed.
+- Fetch and export stay inside a 60 second function. Find logos keeps going across batches of 8. The browser builds the ZIP from a small manifest plus one image request per file, because a single function response cannot carry a large package (Vercel’s hobby response limit is about 4.5 MB).
 
 ## Design
 
@@ -67,7 +67,7 @@ The name is the Binance catalog name for that ticker when Binance lists it, incl
 
 `symbol,name,png_path,svg_path,source_url,status,contract_address,chain,decimals`
 
-`decimals` is always empty. Contract and chain are the unambiguous `token_contracts` row that was used, or blank.
+`decimals` is the cached on-chain integer for the contract on that row, or empty. Contract and chain are the unambiguous `token_contracts` row that was used, or blank. An ambiguous ticker does not get a decimals guess. A native coin with no contract stays blank.
 
 `status` is `on_cdn`, `found`, `missing`, or `ambiguous`.
 
@@ -77,10 +77,22 @@ Rows with `on_cdn` or `ambiguous` or `missing` do not add image files. `found` a
 
 `logo_assets` stores the fetched PNG bytes, SVG text, status, name, source URL, contract, and chain, keyed by canonical. A second export of the same selection does not download again.
 
-`POST /api/logos/fetch` accepts up to 8 canonicals and stops around 45 seconds. The desk calls it in a loop until every selected token has a status. `POST /api/logos/status` only reads the inventory and the cache. `POST /api/logos/export` reads the selection and the cache and returns the ZIP. All three routes set `maxDuration` to 60. There is no new cron.
+`POST /api/logos/fetch` accepts up to 8 canonicals and stops around 45 seconds. The desk calls it in a loop until every selected token has a status, and the bar shows how far that loop has got. The same batch reads decimals for the contracts it touches when they are not cached yet. `POST /api/logos/status` only reads the inventory, the logo cache, and the decimals cache. `POST /api/logos/export` returns the manifest JSON, not the ZIP. `GET /api/logos/asset/:canonical?part=png|svg` returns one cached file. The browser zips those responses with `logos.csv`. Fetch and export routes set `maxDuration` to 60. There is no new cron.
+
+### Decimals
+
+`token_contracts.decimals` (integer, null when unknown) and `token_contracts.decimals_note` (why it is blank, or which exchange field was the fallback). The nightly source replace deletes and reinserts contract rows, so the reading itself lives in `contract_decimals` keyed by `(chain, contract_address)` and is copied back onto `token_contracts` after each insert. A row with `checked_at` set is final. Decimals do not change, so it is not read again. A timeout or HTTP 429 sets `tried_at` only and is retried later.
+
+Readers, in order:
+
+1. On-chain, which wins. EVM chains call `decimals()` (`0x313ce567`) through a public JSON-RPC batch: Ethereum, BSC, Base, Arbitrum, Polygon, Optimism, Avalanche, Scroll, zkSync, Sonic, Mantle, Linea, Fantom, Blast, Gnosis, and HyperEVM. Solana reads the mint account with `getMultipleAccounts` (`jsonParsed`). Tron calls TRC20 `decimals()` via `triggerconstantcontract`. Sui uses the public GraphQL `coinMetadata` (the JSON-RPC fullnode no longer serves this). A Sui coin type keeps the case after `::`, because that lookup is case-sensitive. Rows stored before this fix were lowercased and stay blank until the networks job replaces them. Aptos reads `CoinInfo` or fungible-asset metadata. TON reads `tonapi.io` jetton metadata.
+2. Exchange fields, only after the chain call cannot be read, and only for the same contract: Binance Alpha `decimals`, Bitget `withdrawMinScale`. Gate’s public currency payload has no decimals field. The note names the exchange field.
+3. Anything else, including a native asset and a chain with no reader above, stays null. The note says why (`native asset, no contract to read`, `no public decimals reader for this chain`, `decimals() reverted`, and the same kind of sentence for the other readers).
+
+The networks cron runs this backfill in the time left inside its existing 60 second job. Find logos also fills the contracts on the tokens in that batch. The token page shows the integer, or the note when it is blank.
 
 ### Desk UI
 
-The token cell has a checkbox. The header checkbox selects or clears every token in the current filter, across pages. A bar shows the count, a name field, Find logos, and Download ZIP. A badge under the ticker shows On CDN as soon as the inventory matches, and New logo, No logo, or Ambiguous after a fetch.
+The token cell has a checkbox. The header checkbox selects or clears every token in the current filter, across pages, with no package cap. A bar shows the count, a name field, Find logos, and Download ZIP. A badge under the ticker shows On CDN as soon as the inventory matches, and New logo, No logo, or Ambiguous after a fetch. Download ZIP shows packing progress while the browser fetches each new file.
 
 Empty, loading, and error states stay on the desk. The bar reports a failed save or a failed batch and leaves the ticks in place.

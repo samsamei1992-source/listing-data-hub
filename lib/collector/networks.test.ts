@@ -17,6 +17,7 @@ test("chain aliases collapse exchange labels", () => {
   assert.equal(normalizeChain("TRC20"), "Tron");
   assert.equal(normalizeChain("4663"), "chain:4663");
   assert.equal(normalizeContract("0xAbC"), "0xabc");
+  assert.equal(normalizeContract("0xAbC::Coin::USDC"), "0xabc::Coin::USDC");
 });
 
 test("exchange contracts attach by canonical and flag two addresses on one chain", () => {
