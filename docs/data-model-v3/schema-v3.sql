@@ -1,0 +1,282 @@
+-- Listing Desk data model v3 (PostgreSQL / Neon)
+-- Conventions: singular snake_case tables; surrogate `id` PKs on entities, composite PKs on pure link tables;
+-- FKs named <table>_id, indexed; *_at = timestamptz, *_on = date; money/volume = numeric; every row has created_at/updated_at
+-- where it is mutable; closed value lists are Postgres enums, open lists are lookup tables.
+
+-- ===== Enums (closed lists) =====
+CREATE TYPE exchange_tier      AS ENUM ('tier1','tier2','local');
+CREATE TYPE market_type        AS ENUM ('spot','futures','margin','alpha','convert');
+CREATE TYPE listing_status     AS ENUM ('active','suspended','delisted');
+CREATE TYPE date_origin        AS ENUM ('exchange','first_seen');
+CREATE TYPE contract_status    AS ENUM ('unverified','verified','ambiguous','symbol_mismatch','invalid');
+CREATE TYPE value_origin       AS ENUM ('exchange','generated','manual');
+CREATE TYPE logo_variant       AS ENUM ('png','svg','png_black');
+CREATE TYPE ann_category       AS ENUM ('delisting','rebrand','market_condition','listing','other');
+CREATE TYPE match_confidence   AS ENUM ('high','medium','low');
+CREATE TYPE run_status         AS ENUM ('running','ok','partial','failed');
+CREATE TYPE source_kind        AS ENUM ('exchange','aggregator','dex_data','logo','chain_rpc','reference');
+
+-- ===== Reference =====
+CREATE TABLE exchange (
+  id          smallint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  code        text NOT NULL UNIQUE CHECK (code ~ '^[a-z0-9_]+$'),   -- 'binance','nobitex'
+  name        text NOT NULL,
+  tier        exchange_tier NOT NULL,
+  country     text,
+  website_url text,
+  created_at  timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE market (
+  id           integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  exchange_id  smallint NOT NULL REFERENCES exchange(id),
+  type         market_type NOT NULL,
+  local_name   text,                     -- 'Tdex', 'تعهدی', 'اهرم حرفه‌ای'
+  url_pattern  text,                     -- deep-link template, e.g. https://…/{symbol}
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (exchange_id, type),
+  UNIQUE (id, exchange_id)                -- target for listing's same-exchange check
+);
+
+CREATE TABLE chain (
+  id           text PRIMARY KEY CHECK (id ~ '^[a-z0-9_]+$'),          -- 'ethereum','bsc','solana'
+  name         text NOT NULL,
+  is_evm       boolean NOT NULL,
+  explorer_url text                                                   -- template with {address}
+);
+
+CREATE TABLE data_source (                                           -- every external system we read
+  id    smallint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  code  text NOT NULL UNIQUE,                                         -- 'binance','kyberswap','dexscreener','trustwallet'
+  kind  source_kind NOT NULL,
+  exchange_id smallint REFERENCES exchange(id)                        -- set when the source is an exchange
+);
+
+CREATE TABLE chain_source_ref (                                       -- the id each provider uses for a chain
+  chain_id       text     NOT NULL REFERENCES chain(id),
+  data_source_id smallint NOT NULL REFERENCES data_source(id),
+  external_id    text     NOT NULL,                                   -- 'bsc' / '56' / 'BSC'
+  PRIMARY KEY (chain_id, data_source_id)
+);
+
+-- ===== Token identity =====
+CREATE TABLE asset (
+  id            bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  symbol        text NOT NULL,                                        -- canonical ticker, not unique on purpose
+  name          text NOT NULL,
+  coingecko_id  text UNIQUE,
+  created_at    timestamptz NOT NULL DEFAULT now(),
+  updated_at    timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX asset_symbol_idx ON asset (symbol);
+
+CREATE TABLE asset_contract (
+  id              bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  asset_id        bigint NOT NULL REFERENCES asset(id),
+  chain_id        text   NOT NULL REFERENCES chain(id),
+  address         text   NOT NULL,                                    -- EVM stored lowercase; others as-is
+  decimals        smallint CHECK (decimals BETWEEN 0 AND 36),
+  onchain_name    text,
+  onchain_symbol  text,
+  status          contract_status NOT NULL DEFAULT 'unverified',
+  status_note     text,
+  verified_at     timestamptz,
+  created_at      timestamptz NOT NULL DEFAULT now(),
+  updated_at      timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (chain_id, address)
+);
+CREATE INDEX asset_contract_asset_idx ON asset_contract (asset_id);
+
+CREATE TABLE asset_contract_source (                                  -- who reported this contract (provenance)
+  asset_contract_id bigint   NOT NULL REFERENCES asset_contract(id) ON DELETE CASCADE,
+  data_source_id    smallint NOT NULL REFERENCES data_source(id),
+  first_seen_at     timestamptz NOT NULL DEFAULT now(),
+  last_seen_at      timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (asset_contract_id, data_source_id)
+);
+
+-- ===== Per-exchange view of a token =====
+CREATE TABLE exchange_ticker (                                        -- how an exchange writes a token (alias)
+  id           bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  exchange_id  smallint NOT NULL REFERENCES exchange(id),
+  ticker       text     NOT NULL,                                     -- '1000PEPE', '1K_SHIB'
+  asset_id     bigint   NOT NULL REFERENCES asset(id),
+  multiplier   numeric  NOT NULL DEFAULT 1 CHECK (multiplier > 0),
+  UNIQUE (exchange_id, ticker),
+  UNIQUE (id, exchange_id)                -- target for listing's same-exchange check
+);
+CREATE INDEX exchange_ticker_asset_idx ON exchange_ticker (asset_id);
+
+CREATE TABLE exchange_asset_name (                                    -- names differ per exchange
+  exchange_id  smallint NOT NULL REFERENCES exchange(id),
+  asset_id     bigint   NOT NULL REFERENCES asset(id),
+  en_name      text,
+  fa_name      text,
+  fa_symbol    text,
+  origin       value_origin NOT NULL,                                 -- exchange | generated | manual
+  updated_at   timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (exchange_id, asset_id)
+);
+
+-- ===== Listings =====
+CREATE TABLE listing (
+  id                  bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  exchange_id         smallint NOT NULL REFERENCES exchange(id),
+  market_id           integer NOT NULL,
+  exchange_ticker_id  bigint  NOT NULL,                                  -- base token
+  quote_ticker        text    NOT NULL,
+  symbol              text    NOT NULL,                                  -- exchange pair id, 'PEPEUSDT'
+  listed_on           date,
+  listed_on_origin    date_origin,
+  first_seen_on       date    NOT NULL,
+  last_seen_on        date    NOT NULL,
+  status              listing_status NOT NULL DEFAULT 'active',
+  delisted_on         date,
+  max_leverage        numeric CHECK (max_leverage > 0),
+  created_at          timestamptz NOT NULL DEFAULT now(),
+  updated_at          timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (market_id, symbol),
+  FOREIGN KEY (market_id, exchange_id) REFERENCES market (id, exchange_id),
+  FOREIGN KEY (exchange_ticker_id, exchange_id) REFERENCES exchange_ticker (id, exchange_id),  -- ticker must belong to the same exchange
+  CHECK (last_seen_on >= first_seen_on),
+  CHECK ((listed_on IS NULL) = (listed_on_origin IS NULL)),
+  CHECK ((status = 'delisted') = (delisted_on IS NOT NULL))
+);
+CREATE INDEX listing_ticker_idx ON listing (exchange_ticker_id);
+
+CREATE TABLE listing_daily (                                          -- one row per listing per day
+  listing_id    bigint  NOT NULL REFERENCES listing(id) ON DELETE CASCADE,
+  day           date    NOT NULL,
+  price_usd     numeric,
+  volume_quote  numeric CHECK (volume_quote >= 0),
+  volume_usd    numeric CHECK (volume_usd >= 0),
+  run_id        bigint,                                                -- FK added below (lineage)
+  PRIMARY KEY (listing_id, day)
+);
+
+-- ===== Announcements =====
+CREATE TABLE announcement (
+  id            bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  exchange_id   smallint NOT NULL REFERENCES exchange(id),
+  url           text NOT NULL UNIQUE,
+  title         text NOT NULL,
+  language      text NOT NULL CHECK (language IN ('en','fa')),
+  category      ann_category NOT NULL,
+  subcategory   text,
+  excerpt       text,
+  published_at  timestamptz,
+  fetched_at    timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX announcement_exchange_pub_idx ON announcement (exchange_id, published_at DESC);
+
+CREATE TABLE announcement_asset (
+  announcement_id  bigint NOT NULL REFERENCES announcement(id) ON DELETE CASCADE,
+  asset_id         bigint NOT NULL REFERENCES asset(id),
+  market_type      market_type,
+  matched_text     text NOT NULL,
+  confidence       match_confidence NOT NULL,
+  PRIMARY KEY (announcement_id, asset_id)
+);
+CREATE INDEX announcement_asset_asset_idx ON announcement_asset (asset_id);
+
+-- ===== Nobitex Alpha workflow =====
+CREATE TABLE selection (
+  id          text PRIMARY KEY,
+  name        text NOT NULL DEFAULT '',
+  created_at  timestamptz NOT NULL DEFAULT now(),
+  updated_at  timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE selection_item (                                          -- a token on a specific network
+  selection_id       text   NOT NULL REFERENCES selection(id) ON DELETE CASCADE,
+  asset_contract_id  bigint NOT NULL REFERENCES asset_contract(id),
+  added_at           timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (selection_id, asset_contract_id)
+);
+
+CREATE TABLE logo (
+  asset_id        bigint       NOT NULL REFERENCES asset(id),
+  variant         logo_variant NOT NULL,
+  cdn_path        text NOT NULL,                                       -- 'crypto/pepe.png'
+  storage_url     text,                                                -- object storage (Vercel Blob), not DB bytes
+  sha256          text CHECK (sha256 ~ '^[0-9a-f]{64}$'),
+  width_px        smallint,
+  height_px       smallint,
+  data_source_id  smallint REFERENCES data_source(id),
+  source_url      text,
+  on_cdn          boolean NOT NULL DEFAULT false,
+  fetched_at      timestamptz,
+  PRIMARY KEY (asset_id, variant)
+);
+
+CREATE TABLE dex_check (                                               -- append-only history
+  id                 bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  asset_contract_id  bigint   NOT NULL REFERENCES asset_contract(id),
+  data_source_id     smallint NOT NULL REFERENCES data_source(id),     -- kyberswap | rango | dexscreener
+  checked_at         timestamptz NOT NULL DEFAULT now(),
+  has_market         boolean,
+  route_found        boolean,
+  price_impact_1k_pct numeric,
+  pair_count         integer CHECK (pair_count >= 0),
+  liquidity_usd      numeric CHECK (liquidity_usd >= 0),
+  volume_24h_usd     numeric CHECK (volume_24h_usd >= 0),
+  top_pair_url       text,
+  top_dex            text,
+  pair_created_at    timestamptz,
+  results_capped     boolean NOT NULL DEFAULT false,
+  error              text
+);
+CREATE INDEX dex_check_latest_idx ON dex_check (asset_contract_id, data_source_id, checked_at DESC);
+
+-- ===== Jobs & ops =====
+CREATE TABLE run (
+  id           bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  job          text NOT NULL CHECK (job IN ('listings','networks','announcements','logos','alpha_checks')),
+  status       run_status NOT NULL DEFAULT 'running',
+  started_at   timestamptz NOT NULL DEFAULT now(),
+  finished_at  timestamptz,
+  CHECK (finished_at IS NULL OR finished_at >= started_at)
+);
+
+CREATE TABLE run_source (
+  run_id          bigint   NOT NULL REFERENCES run(id) ON DELETE CASCADE,
+  data_source_id  smallint NOT NULL REFERENCES data_source(id),
+  status          run_status NOT NULL,
+  row_count       integer CHECK (row_count >= 0),
+  detail          text,
+  PRIMARY KEY (run_id, data_source_id)
+);
+
+ALTER TABLE listing_daily ADD CONSTRAINT listing_daily_run_fk FOREIGN KEY (run_id) REFERENCES run(id);
+
+CREATE TABLE source_cursor (                                           -- resumable paging (announcements backfill etc.)
+  data_source_id  smallint NOT NULL REFERENCES data_source(id),
+  job             text NOT NULL,
+  cursor          text NOT NULL,
+  backfill_done   boolean NOT NULL DEFAULT false,
+  updated_at      timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (data_source_id, job)
+);
+
+CREATE TABLE app_setting (
+  key         text PRIMARY KEY,
+  value       jsonb NOT NULL,
+  updated_at  timestamptz NOT NULL DEFAULT now()
+);
+
+-- ===== Convenience views =====
+CREATE VIEW listing_current AS
+SELECT l.id AS listing_id, e.code AS exchange, m.type AS market_type, m.local_name,
+       a.id AS asset_id, a.symbol AS asset_symbol, t.ticker, t.multiplier, l.symbol, l.quote_ticker,
+       l.listed_on, l.listed_on_origin, l.status, l.max_leverage,
+       d.volume_usd AS volume_usd_latest, d.day AS volume_day
+FROM listing l
+JOIN market m ON m.id = l.market_id
+JOIN exchange e ON e.id = m.exchange_id
+JOIN exchange_ticker t ON t.id = l.exchange_ticker_id
+JOIN asset a ON a.id = t.asset_id
+LEFT JOIN LATERAL (SELECT day, volume_usd FROM listing_daily x WHERE x.listing_id = l.id ORDER BY day DESC LIMIT 1) d ON true;
+
+CREATE VIEW dex_check_latest AS
+SELECT DISTINCT ON (asset_contract_id, data_source_id) *
+FROM dex_check ORDER BY asset_contract_id, data_source_id, checked_at DESC;
