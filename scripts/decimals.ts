@@ -13,7 +13,7 @@ async function main() {
   await migrate();
   const summary = await backfillDecimals(Date.now() + minutes * 60_000);
   console.log(`[done] decimals filled ${summary.filled}, blank ${summary.blank}, pending ${summary.pending}`);
-  const refresh = await refreshV3AfterWrite();
+  const refresh = await refreshV3AfterWrite(["decimals"]);
   if (!refresh.ok) process.exitCode = 1;
 }
 

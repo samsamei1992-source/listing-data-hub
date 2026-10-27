@@ -37,7 +37,7 @@ async function main() {
   );
   console.log(`[counts] ${JSON.stringify(counts.rows)}`);
   if (process.exitCode) return;
-  const refresh = await refreshV3AfterWrite();
+  const refresh = await refreshV3AfterWrite(["announcements"]);
   if (!refresh.ok) process.exitCode = 1;
 }
 

@@ -7,6 +7,7 @@ import { canonicalBase } from "../../lib/collector/aliases";
 import { classifyNobitexSymbol, nobitexCanonical, nobitexDisplayFaName } from "../../lib/collector/nobitex-content";
 import { isNativeAsset } from "../../lib/collector/chains";
 import { cdnInventory } from "../../lib/logos/inventory";
+import { restoreFrozenExports, snapshotFrozenExports } from "./frozen";
 import { insertReviews, type Review } from "./reviews";
 import {
   assertRules,
@@ -43,7 +44,7 @@ const PUBLIC_TABLES = [
   "alpha_checks",
 ] as const;
 
-type CountMap = Record<string, string>;
+export type CountMap = Record<string, string>;
 
 type AssetRef = { id: string; name: string; symbol: string };
 
@@ -58,6 +59,14 @@ async function publicCounts(client: PoolClient): Promise<CountMap> {
 
 function sameCounts(before: CountMap, after: CountMap): boolean {
   return PUBLIC_TABLES.every((table) => before[table] === after[table]);
+}
+
+export async function capturePublicCounts(client: PoolClient): Promise<CountMap> {
+  return publicCounts(client);
+}
+
+export function publicCountsUnchanged(before: CountMap, after: CountMap): boolean {
+  return sameCounts(before, after);
 }
 
 function textOrNull(value: string | null | undefined): string | null {
@@ -657,6 +666,50 @@ async function loadTickers(
   `);
 }
 
+/** Copy one agreed `contract_decimals` reading onto the contract. A null or split reading leaves the stored decimals. */
+export async function syncContractDecimals(client: PoolClient): Promise<number> {
+  const updated = await client.query(
+    `WITH display AS (
+       SELECT * FROM unnest($1::text[], $2::text[]) AS row(name, chain_id)
+     ),
+     agreed AS (
+       SELECT display.chain_id,
+              NULLIF(cd.contract_address, '') AS address,
+              MIN(cd.decimals) FILTER (WHERE cd.decimals IS NOT NULL) AS decimals,
+              MIN(cd.checked_at) FILTER (WHERE cd.decimals IS NOT NULL) AS checked_at,
+              MIN(cd.tried_at) AS tried_at
+       FROM public.contract_decimals cd
+       JOIN display ON display.name = cd.chain
+       GROUP BY display.chain_id, NULLIF(cd.contract_address, '')
+       HAVING COUNT(DISTINCT cd.decimals) FILTER (WHERE cd.decimals IS NOT NULL) <= 1
+     )
+     UPDATE v3.asset_contract c
+     SET tried_at = agreed.tried_at,
+         decimals = CASE
+           WHEN agreed.checked_at IS NOT NULL AND agreed.decimals BETWEEN 0 AND 36 THEN agreed.decimals
+           ELSE c.decimals
+         END,
+         verified_at = CASE
+           WHEN agreed.checked_at IS NOT NULL AND agreed.decimals BETWEEN 0 AND 36 THEN agreed.checked_at
+           ELSE c.verified_at
+         END,
+         updated_at = now()
+     FROM agreed
+     WHERE c.chain_id = agreed.chain_id
+       AND c.address IS NOT DISTINCT FROM agreed.address
+       AND (
+         c.tried_at IS DISTINCT FROM agreed.tried_at
+         OR (
+           agreed.checked_at IS NOT NULL
+           AND agreed.decimals BETWEEN 0 AND 36
+           AND (c.decimals IS DISTINCT FROM agreed.decimals OR c.verified_at IS DISTINCT FROM agreed.checked_at)
+         )
+       )`,
+    [CHAINS.flatMap((chain) => chain.displays), CHAINS.flatMap((chain) => chain.displays.map(() => chain.id))],
+  );
+  return updated.rowCount ?? 0;
+}
+
 async function loadContracts(
   client: PoolClient,
   assets: Map<string, AssetRef>,
@@ -961,36 +1014,7 @@ async function loadContracts(
      RETURNING id::text, chain_id, address, asset_id::text, status::text`,
     [assetIds, chainIds, kinds, addresses, decimalValues, statuses, notes, verifiedAt, triedAt],
   );
-  await client.query(
-    `WITH display AS (
-       SELECT * FROM unnest($1::text[], $2::text[]) AS row(name, chain_id)
-     ),
-     agreed AS (
-       SELECT display.chain_id,
-              NULLIF(cd.contract_address, '') AS address,
-              MIN(cd.decimals) FILTER (WHERE cd.decimals IS NOT NULL) AS decimals,
-              MIN(cd.checked_at) FILTER (WHERE cd.decimals IS NOT NULL) AS checked_at,
-              MIN(cd.tried_at) AS tried_at
-       FROM public.contract_decimals cd
-       JOIN display ON display.name = cd.chain
-       GROUP BY display.chain_id, NULLIF(cd.contract_address, '')
-       HAVING COUNT(DISTINCT cd.decimals) FILTER (WHERE cd.decimals IS NOT NULL) <= 1
-     )
-     UPDATE v3.asset_contract c
-     SET tried_at = agreed.tried_at,
-         decimals = CASE
-           WHEN agreed.checked_at IS NOT NULL AND agreed.decimals BETWEEN 0 AND 36 THEN agreed.decimals
-           ELSE c.decimals
-         END,
-         verified_at = CASE
-           WHEN agreed.checked_at IS NOT NULL AND agreed.decimals BETWEEN 0 AND 36 THEN agreed.checked_at
-           ELSE c.verified_at
-         END
-     FROM agreed
-     WHERE c.chain_id = agreed.chain_id
-       AND c.address IS NOT DISTINCT FROM agreed.address`,
-    [CHAINS.flatMap((chain) => chain.displays), CHAINS.flatMap((chain) => chain.displays.map(() => chain.id))],
-  );
+  await syncContractDecimals(client);
 
   const symbolByAsset = new Map<string, string>();
   for (const [symbol, row] of assets) {
@@ -1672,7 +1696,7 @@ async function loadListings(client: PoolClient): Promise<void> {
   await applyNobitexListingDates(client);
 }
 
-async function applyNobitexListingDates(client: PoolClient): Promise<void> {
+export async function applyNobitexListingDates(client: PoolClient): Promise<void> {
   const reg = await client.query<{ name: string | null }>("SELECT to_regclass('public.nobitex_content')::text AS name");
   if (!reg.rows[0]?.name) return;
   const count = await client.query<{ n: string }>("SELECT COUNT(*)::text AS n FROM public.nobitex_content");
@@ -1808,7 +1832,7 @@ async function loadAnnouncements(client: PoolClient): Promise<void> {
   `);
 }
 
-async function preferDelistings(client: PoolClient): Promise<void> {
+export async function preferDelistings(client: PoolClient, options?: { summary?: boolean }): Promise<void> {
   await client.query(`
     WITH asset_markets AS (
       SELECT t.asset_id, l.exchange_id, COUNT(DISTINCT m.type) AS market_types
@@ -1850,6 +1874,10 @@ async function preferDelistings(client: PoolClient): Promise<void> {
         updated_at = now()
     FROM scoped s
     WHERE l.id = s.listing_id AND s.rn = 1
+      AND (
+        l.delist_announcement_id IS DISTINCT FROM s.announcement_id
+        OR (l.status = 'delisted' AND l.delisted_origin IS DISTINCT FROM 'announcement')
+      )
   `);
   await client.query(`
     INSERT INTO v3.review_item (kind, subject_table, subject_id, payload, detail)
@@ -1870,7 +1898,12 @@ async function preferDelistings(client: PoolClient): Promise<void> {
     JOIN v3.market m ON m.id = l.market_id
     WHERE l.status = 'active'
       AND l.last_seen_on > (a.published_at AT TIME ZONE 'UTC')::date + 14
+      AND NOT EXISTS (
+        SELECT 1 FROM v3.review_item r
+        WHERE r.kind = 'delist_still_trading' AND r.subject_id = l.id AND r.status = 'open'
+      )
   `);
+  if (options?.summary === false) return;
   const summary = await client.query<{
     still: string;
     skipped: string;
@@ -2613,6 +2646,7 @@ export async function backfillV3(pool: Pool): Promise<number> {
     await client.query("BEGIN");
     await client.query("SET LOCAL statement_timeout = 0");
     const before = await publicCounts(client);
+    const frozen = await snapshotFrozenExports(client);
     await client.query(`
       TRUNCATE TABLE
         v3.review_item, v3.app_setting, v3.listing_daily, v3.listing, v3.dex_check,
@@ -2647,6 +2681,7 @@ export async function backfillV3(pool: Pool): Promise<number> {
     await loadNames(client, assets, reviews, identity.aliases);
     console.log("[v3] batches");
     await loadBatches(client);
+    await restoreFrozenExports(client, frozen);
     await insertTickerCollisions(client, collisions);
     await insertReviews(client, reviews);
     const after = await publicCounts(client);

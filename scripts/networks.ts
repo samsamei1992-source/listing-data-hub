@@ -16,7 +16,7 @@ async function main() {
     process.exitCode = 1;
     return;
   }
-  const refresh = await refreshV3AfterWrite();
+  const refresh = await refreshV3AfterWrite(["networks", "decimals"]);
   if (!refresh.ok) process.exitCode = 1;
 }
 

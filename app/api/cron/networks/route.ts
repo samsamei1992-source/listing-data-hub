@@ -14,7 +14,7 @@ async function handle(request: Request) {
 
   try {
     await ensureSchema();
-    const summary = await withV3Refresh(await runNetworks());
+    const summary = await withV3Refresh(await runNetworks(), ["networks", "decimals"]);
     const status = summary.okSources > 0 ? 200 : 500;
     return NextResponse.json(summary, { status });
   } catch (error) {

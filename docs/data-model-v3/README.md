@@ -8,7 +8,7 @@ v3.2 freezes an Alpha batch in place. There is one export per batch. `alpha_batc
 
 `dex_check` is the DEX markets group. DEX is its own market. The desk does not track every DEX token. A check runs on demand for any `asset_contract` already stored, and records whether that contract exists on a DEX plus liquidity, volume, and slippage (`price_impact_1k_pct`). One row is one contract, one provider, one check. `run_id` references `run`, and that job is `dex_checks` (`listings`, `networks`, `announcements`, and `logos` are the other legal jobs). The diagram draws `dex_check` in its own cluster, with a foreign key from `run`. The checklist can read `dex_check_latest` while it is open. The export does not store those rows.
 
-Phase 1 is loaded in schema `v3` by `scripts/migrate-v3` (`npm run db:migrate-v3`). The app reads v3 by default (`READ_SCHEMA=public` falls back to the 17-table `public` schema). Collectors still write public through `lib/collector/schema.ts`, then rebuild v3. Public tables are not dropped. The cutover steps are in [`MIGRATION.md`](MIGRATION.md).
+Phase 1 is loaded in schema `v3` by `scripts/migrate-v3` (`npm run db:migrate-v3`). The app reads v3 by default (`READ_SCHEMA=public` falls back to the 17-table `public` schema). Collectors still write public through `lib/collector/schema.ts`, then the cron refreshes that day's rows into v3. `npm run db:migrate-v3` is the full rebuild. Public tables are not dropped. The cutover steps are in [`MIGRATION.md`](MIGRATION.md).
 
 Every open question on this model is resolved. Questions 2 and 17 were decided by Meisam. The rest use the defaults at the end of this file.
 

@@ -17,7 +17,7 @@ async function main() {
     process.exitCode = 1;
     return;
   }
-  const refresh = await refreshV3AfterWrite();
+  const refresh = await refreshV3AfterWrite(["listings"]);
   if (!refresh.ok) process.exitCode = 1;
 }
 

@@ -1,14 +1,18 @@
 import { Pool } from "pg";
 
 import { connectionConfig } from "../db";
-import { backfillV3 } from "../../scripts/migrate-v3/backfill";
-import { createV3 } from "../../scripts/migrate-v3/create";
+import { orderedScopes, refreshV3Incremental, type IncrementalCounts, type RefreshScope } from "../../scripts/migrate-v3/incremental";
+
+export type { RefreshScope };
 
 export type V3Refresh = {
   ok: boolean;
   host?: string;
   skipped?: boolean;
   error?: string;
+  scopes?: RefreshScope[];
+  ms?: number;
+  counts?: IncrementalCounts;
 };
 
 /** Host only. A `-pooler` hostname cannot hold the migration's temporary tables. */
@@ -28,20 +32,24 @@ function safeError(error: unknown): string {
 }
 
 /**
- * Rebuild schema v3 from the public tables. Public is still the write source.
+ * Apply the day's public writes to schema v3. Public stays the write source.
  * Uses `V3_MIGRATION_DATABASE_URL` when set, otherwise `DATABASE_URL`.
- * A pooler host is refused and does not change v3.
+ * A pooler host is refused and does not change v3. This does not run the full rebuild.
  */
-export async function withV3Refresh<T extends { okSources: number }>(summary: T): Promise<T & { v3Refresh: V3Refresh }> {
+export async function withV3Refresh<T extends { okSources: number }>(
+  summary: T,
+  scopes: RefreshScope[],
+): Promise<T & { v3Refresh: V3Refresh }> {
   if (summary.okSources <= 0) {
-    return { ...summary, v3Refresh: { ok: false, skipped: true, error: "collect wrote nothing" } };
+    return { ...summary, v3Refresh: { ok: false, skipped: true, error: "collect wrote nothing", scopes: orderedScopes(scopes) } };
   }
-  return { ...summary, v3Refresh: await refreshV3AfterWrite() };
+  return { ...summary, v3Refresh: await refreshV3AfterWrite(scopes) };
 }
 
-export async function refreshV3AfterWrite(): Promise<V3Refresh> {
+export async function refreshV3AfterWrite(scopes: RefreshScope[]): Promise<V3Refresh> {
+  const ordered = orderedScopes(scopes);
   const connectionString = process.env.V3_MIGRATION_DATABASE_URL?.trim() || process.env.DATABASE_URL?.trim();
-  if (!connectionString) return { ok: false, error: "DATABASE_URL is not set" };
+  if (!connectionString) return { ok: false, error: "DATABASE_URL is not set", scopes: ordered };
 
   let host: string;
   try {
@@ -49,20 +57,19 @@ export async function refreshV3AfterWrite(): Promise<V3Refresh> {
   } catch (error) {
     const message = safeError(error);
     console.error(`[v3] refresh skipped: ${message}`);
-    return { ok: false, skipped: true, error: message };
+    return { ok: false, skipped: true, error: message, scopes: ordered };
   }
 
-  console.log(`[v3] refreshing from ${host}`);
+  console.log(`[v3] incremental refresh (${ordered.join(", ")}) from ${host}`);
   const pool = new Pool({ ...connectionConfig(connectionString), max: 2 });
   try {
-    await createV3(pool, false);
-    await backfillV3(pool);
-    console.log(`[v3] refresh finished on ${host}`);
-    return { ok: true, host };
+    const result = await refreshV3Incremental(pool, ordered);
+    console.log(`[v3] incremental refresh finished on ${host} in ${result.ms}ms ${JSON.stringify(result.counts)}`);
+    return { ok: true, host, scopes: ordered, ms: result.ms, counts: result.counts };
   } catch (error) {
     const message = safeError(error);
     console.error(`[v3] refresh failed on ${host}: ${message}`);
-    return { ok: false, host, error: message };
+    return { ok: false, host, error: message, scopes: ordered };
   } finally {
     await pool.end();
   }

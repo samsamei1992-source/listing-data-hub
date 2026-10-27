@@ -14,7 +14,7 @@ async function handle(request: Request) {
 
   try {
     await ensureSchema();
-    const summary = await withV3Refresh(await runCollect());
+    const summary = await withV3Refresh(await runCollect(), ["listings"]);
     const status = summary.okSources > 0 ? 200 : 500;
     return NextResponse.json(summary, { status });
   } catch (error) {
