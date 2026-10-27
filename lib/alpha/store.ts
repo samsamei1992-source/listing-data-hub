@@ -1,6 +1,8 @@
 import { ensureDecimals } from "../collector/decimals";
 import { getJson } from "../collector/http";
 import { getPool } from "../db";
+import { readSchema } from "../read-schema";
+import { contractRowsFromV3, loadSideFromV3 } from "./v3-read";
 import { lookupCdn } from "../logos/inventory";
 import { getSelection } from "../logos/store";
 import { chainProfile, CHECK_BATCH, CHECK_BUDGET_MS, CATALOG_MS, STALE_MS } from "./chains";
@@ -107,6 +109,18 @@ function links(chain: string, address: string, dexPage: string): Pick<ChecklistR
 
 async function contractRows(canonicals: string[]): Promise<ContractRow[]> {
   if (!canonicals.length) return [];
+  if ((await readSchema()) === "v3") {
+    const rows = await contractRowsFromV3(canonicals);
+    const rank = (chain: string) => {
+      const index = CHAIN_ORDER.indexOf(chain);
+      return index === -1 ? 100 : index;
+    };
+    rows.sort(
+      (a, b) =>
+        a.canonical.localeCompare(b.canonical) || rank(a.chain) - rank(b.chain) || a.contractAddress.localeCompare(b.contractAddress),
+    );
+    return rows;
+  }
   const result = await getPool().query<{
     canonical: string;
     chain: string;
@@ -138,6 +152,7 @@ async function contractRows(canonicals: string[]): Promise<ContractRow[]> {
 }
 
 async function loadSide(rows: ContractRow[]) {
+  if ((await readSchema()) === "v3") return loadSideFromV3(rows);
   const pool = getPool();
   const canonicals = [...new Set(rows.map((row) => row.canonical))];
   const [decimals, checks, logos, fa, catalogCount] = await Promise.all([

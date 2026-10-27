@@ -58,7 +58,8 @@ export function OverviewBoard() {
           <h1 className="font-heading text-4xl font-medium tracking-tight">Coverage</h1>
           <p className="mt-2 max-w-2xl text-sm text-muted-foreground">
             Listed tokens by exchange and market, new listings over 7 and 30 days, and the last
-            successful collect for each source.
+            successful collect for each source. The large number is distinct tokens. The smaller
+            gray number beside it is markets.
           </p>
         </div>
         <div className="text-sm text-muted-foreground sm:text-right">
@@ -92,7 +93,7 @@ export function OverviewBoard() {
         <div className="rounded-xl border bg-card px-4 py-8 text-sm" data-testid="overview-empty">
           <p className="font-medium">No snapshot in the database yet.</p>
           <p className="mt-1 text-muted-foreground">
-            Seed the book or run the collector. This matrix fills from the same instruments as the desk.
+            Seed the book or run the collector. This matrix fills from the same active listings as the desk.
           </p>
         </div>
       ) : (
@@ -166,9 +167,27 @@ export function OverviewBoard() {
                           {productLine ? (
                             <div className="text-[12px] text-foreground">{productLine}</div>
                           ) : null}
-                          <div className="font-mono text-lg text-foreground">{(cell?.listed ?? 0).toLocaleString("en-US")}</div>
+                          <div className="flex items-baseline gap-1.5">
+                            <span className="font-mono text-lg text-foreground">
+                              {(cell?.listed ?? 0).toLocaleString("en-US")}
+                            </span>
+                            <span className="font-mono text-xs text-muted-foreground" data-testid={`overview-pairs-${exchange}-${market}`}>
+                              {(cell?.pairs ?? 0).toLocaleString("en-US")}
+                            </span>
+                          </div>
                           <div className="text-[12px] text-muted-foreground">
-                            {(cell?.new7 ?? 0).toLocaleString("en-US")} in 7d · {(cell?.new30 ?? 0).toLocaleString("en-US")} in 30d
+                            <span>{(cell?.new7 ?? 0).toLocaleString("en-US")}</span>
+                            <span className="text-[11px] text-muted-foreground/80">
+                              {" "}
+                              {(cell?.new7Pairs ?? 0).toLocaleString("en-US")}
+                            </span>
+                            {" in 7d · "}
+                            <span>{(cell?.new30 ?? 0).toLocaleString("en-US")}</span>
+                            <span className="text-[11px] text-muted-foreground/80">
+                              {" "}
+                              {(cell?.new30Pairs ?? 0).toLocaleString("en-US")}
+                            </span>
+                            {" in 30d"}
                           </div>
                           <div className="mt-1 text-[11px] text-muted-foreground">{collectedLabel}</div>
                         </Link>

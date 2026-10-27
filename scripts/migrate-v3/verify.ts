@@ -86,18 +86,23 @@ async function check(client: PoolClient, name: string, sql: string, params: unkn
 }
 
 function appReaders(): VerifyCheck {
+  const name = "app v3 reads are schema-qualified";
   try {
     const out = execFileSync(
       "rg",
-      ["-n", "--glob", "!**/*.md", "\\bFROM (listing|asset|announcement|dex_check|review_item)\\b|\\bv3\\.(listing|asset|announcement|dex_check|review_item)\\b", "lib", "app"],
+      ["-n", "--glob", "!**/*.md", "\\bFROM (listing|asset|announcement|dex_check|review_item)\\b", "lib", "app"],
       { encoding: "utf8" },
     );
-    const detail = out.trim();
-    return { name: "app code does not read v3", ok: detail === "", detail: detail || "no matches" };
+    const detail = out
+      .split("\n")
+      .map((line) => line.trim())
+      .filter((line) => line && !line.includes("v3."))
+      .join("\n");
+    return { name, ok: detail === "", detail: detail || "schema-qualified" };
   } catch (error) {
     const failed = error as { status?: number; stdout?: string; message?: string };
-    if (failed.status === 1) return { name: "app code does not read v3", ok: true, detail: "no matches" };
-    return { name: "app code does not read v3", ok: false, detail: failed.stdout?.trim() || failed.message || "rg failed" };
+    if (failed.status === 1) return { name, ok: true, detail: "schema-qualified" };
+    return { name, ok: false, detail: failed.stdout?.trim() || failed.message || "rg failed" };
   }
 }
 

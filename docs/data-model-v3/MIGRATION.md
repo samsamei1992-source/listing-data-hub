@@ -311,9 +311,19 @@ That histogram is the queue. Then:
 - Generated `exchange_asset_name` rows are Nobitex only, and none sit on an asset that has a Nobitex `fa_name_clash`.
 - Copied announcement ids that exist on both sides have the same `source_url` / `url` and the same `title`.
 - A sample of 20 `listing_daily.volume_usd` values equals `snapshots.volume_usd::numeric` for the same pair and day, with no rounding beyond PostgreSQL's cast.
-- No new table is referenced by application code yet. `rg` for `FROM listing`, `FROM asset`, `FROM announcement`, `FROM dex_check`, `FROM review_item` in `lib/` and `app/` is empty apart from docs.
+- Application reads of `listing`, `asset`, `announcement`, `dex_check`, and `review_item` are schema-qualified (`v3.`). An unqualified `FROM listing` in `lib/` or `app/` is still a miss, because `search_path` would hit `public`.
+
+## Read switch
+
+The pages read schema `v3` by default. Public stays the write source and is not dropped. After a collect that stored at least one source, the cron and the collector scripts rebuild v3 from public (`createV3` without `--reset`, then `backfillV3`) so the copy does not go stale. That rebuild uses `V3_MIGRATION_DATABASE_URL` when it is set, otherwise `DATABASE_URL`, and it refuses a host whose name contains `-pooler`.
+
+`READ_SCHEMA=public` or `READ_SCHEMA=v3` wins over the database. When the env var is unset, `public.meta` key `read_schema` (`public` or `v3`) is next, then the same key in `v3.app_setting`. The meta row survives a refresh because the backfill copies `meta` into `app_setting`. When none of those is set and `v3.listing` exists, the read is v3. When v3 has not been built, the read stays on public.
+
+Overview and the desk show `COUNT(DISTINCT asset_id)` as the large number and the active pair count in a smaller, grayer font. The 7-day and 30-day cells use the same two numbers, from `listed_on` (v3) or the exchange-or-first-seen date (public). "Collected at" stays on `source_results`. Announcement category `market_condition` is shown as `market_change`. The Nobitex content list stays in `public.nobitex_content`. A checklist check written after the last refresh still shows, because a newer `alpha_checks` row wins over `dex_check_latest` until the next rebuild. Selections stay in `public.selections`. Export returns the CSV from that read and does not freeze `x_*`: the next rebuild reloads `alpha_batch` from `selections`, so a freeze written only on v3 would be wiped. Writer steps that stop writing public are later.
 
 ## Dual-read, then cutover
+
+The read half of this sequence is what shipped, in the section above. The steps below are the original order. The writer flip that stops writing public is not part of that change.
 
 Old tables stay the write source until that cron flips. A route dual-reads by computing the v3 answer, returning the old answer, and recording a mismatch. A mismatch is a log line with the route, the key, and both values. It is not a second copy of the whole payload in `review_item`. After a clean stretch of that route's traffic, the route returns the v3 answer. The writer for that data flips only after the read has flipped.
 
