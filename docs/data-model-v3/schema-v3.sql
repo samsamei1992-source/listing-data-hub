@@ -85,7 +85,8 @@ CREATE TABLE asset_contract (
   onchain_symbol  text,
   status          contract_status NOT NULL DEFAULT 'unverified',
   status_note     text,
-  verified_at     timestamptz,
+  verified_at     timestamptz,                                         -- set when a final decimals reading is copied
+  tried_at        timestamptz,                                         -- retry clock; null checked_at means try again
   created_at      timestamptz NOT NULL DEFAULT now(),
   updated_at      timestamptz NOT NULL DEFAULT now(),
   UNIQUE (chain_id, address),
@@ -238,6 +239,7 @@ CREATE TABLE dex_check (                                               -- append
   volume_24h_usd     numeric CHECK (volume_24h_usd >= 0),
   top_pair_url       text,
   top_dex            text,
+  dex_names          text[],                                           -- Kyber route venues; not collapsed into top_dex
   pair_created_at    timestamptz,
   results_capped     boolean NOT NULL DEFAULT false,
   error              text,
