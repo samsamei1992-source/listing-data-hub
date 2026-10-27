@@ -301,7 +301,15 @@ async function loadRuns(client: PoolClient, reviews: Review[], sourceByCode: Map
   `);
 }
 
-async function loadAssets(client: PoolClient, reviews: Review[]): Promise<Map<string, { id: string; name: string }>> {
+export async function countTickerNameFallbacks(client: PoolClient): Promise<number> {
+  const planned = await planAssetNames(client, null);
+  return planned.fallbacks;
+}
+
+async function planAssetNames(
+  client: PoolClient,
+  reviews: Review[] | null,
+): Promise<{ symbols: string[]; chosen: string[]; fallbacks: number }> {
   const canonicals = await client.query<{ canonical: string }>(`
     SELECT canonical FROM (
       SELECT canonical FROM public.instruments
@@ -335,31 +343,43 @@ async function loadAssets(client: PoolClient, reviews: Review[]): Promise<Map<st
   for (const row of logoNames.rows) addName(row.canonical, row.name);
 
   const chosen: string[] = [];
+  let fallbacks = 0;
   for (const symbol of symbols) {
     const set = names.get(symbol);
     if (!set || set.size === 0) {
       chosen.push(symbol);
-      reviews.push({ kind: "missing_name", subjectTable: "asset", payload: { symbol }, detail: "no English name" });
+      fallbacks += 1;
     } else if (set.size > 1) {
       chosen.push(symbol);
-      reviews.push({
-        kind: "name_clash",
-        subjectTable: "asset",
-        payload: { symbol, names: [...set] },
-        detail: "several English names",
-      });
+      if (reviews) {
+        reviews.push({
+          kind: "name_clash",
+          subjectTable: "asset",
+          payload: { symbol, names: [...set] },
+          detail: "several English names",
+        });
+      }
     } else {
       chosen.push([...set][0] ?? symbol);
     }
   }
 
+  return { symbols, chosen, fallbacks };
+}
+
+async function loadAssets(client: PoolClient, reviews: Review[]): Promise<{ assets: Map<string, { id: string; name: string }>; tickerNameFallbacks: number }> {
+  const planned = await planAssetNames(client, reviews);
   const inserted = await client.query<{ id: string; symbol: string; name: string }>(
     `INSERT INTO v3.asset (symbol, name)
      SELECT symbol, name FROM unnest($1::text[], $2::text[]) AS row(symbol, name)
      RETURNING id::text, symbol, name`,
-    [symbols, chosen],
+    [planned.symbols, planned.chosen],
   );
-  return new Map(inserted.rows.map((row) => [row.symbol, { id: row.id, name: row.name }]));
+  console.log(`[v3] asset names fell back to the ticker: ${planned.fallbacks}`);
+  return {
+    assets: new Map(inserted.rows.map((row) => [row.symbol, { id: row.id, name: row.name }])),
+    tickerNameFallbacks: planned.fallbacks,
+  };
 }
 
 async function loadTickers(
@@ -681,20 +701,39 @@ async function loadContracts(
     [assetIds, chainIds, kinds, addresses, decimalValues, statuses, notes, verifiedAt, triedAt],
   );
   await client.query(
-    `UPDATE v3.asset_contract c
-     SET tried_at = cd.tried_at,
+    `WITH display AS (
+       SELECT * FROM unnest($1::text[], $2::text[]) AS row(name, chain_id)
+     ),
+     agreed AS (
+       SELECT display.chain_id,
+              NULLIF(cd.contract_address, '') AS address,
+              MIN(cd.decimals) AS decimals,
+              MIN(cd.checked_at) AS checked_at,
+              MIN(cd.tried_at) AS tried_at
+       FROM public.contract_decimals cd
+       JOIN display ON display.name = cd.chain
+       GROUP BY display.chain_id, NULLIF(cd.contract_address, '')
+       HAVING
+         COUNT(DISTINCT cd.decimals) FILTER (WHERE cd.decimals IS NOT NULL)
+           + CASE WHEN BOOL_OR(cd.decimals IS NULL) THEN 1 ELSE 0 END <= 1
+         AND COUNT(DISTINCT cd.checked_at) FILTER (WHERE cd.checked_at IS NOT NULL)
+           + CASE WHEN BOOL_OR(cd.checked_at IS NULL) THEN 1 ELSE 0 END <= 1
+         AND COUNT(DISTINCT cd.tried_at) FILTER (WHERE cd.tried_at IS NOT NULL)
+           + CASE WHEN BOOL_OR(cd.tried_at IS NULL) THEN 1 ELSE 0 END <= 1
+     )
+     UPDATE v3.asset_contract c
+     SET tried_at = agreed.tried_at,
          decimals = CASE
-           WHEN cd.checked_at IS NOT NULL AND cd.decimals BETWEEN 0 AND 36 THEN cd.decimals
+           WHEN agreed.checked_at IS NOT NULL AND agreed.decimals BETWEEN 0 AND 36 THEN agreed.decimals
            ELSE c.decimals
          END,
          verified_at = CASE
-           WHEN cd.checked_at IS NOT NULL AND cd.decimals BETWEEN 0 AND 36 THEN cd.checked_at
+           WHEN agreed.checked_at IS NOT NULL AND agreed.decimals BETWEEN 0 AND 36 THEN agreed.checked_at
            ELSE c.verified_at
          END
-     FROM public.contract_decimals cd
-     JOIN unnest($1::text[], $2::text[]) AS display(name, chain_id) ON display.name = cd.chain
-     WHERE c.chain_id = display.chain_id
-       AND c.address IS NOT DISTINCT FROM NULLIF(cd.contract_address, '')`,
+     FROM agreed
+     WHERE c.chain_id = agreed.chain_id
+       AND c.address IS NOT DISTINCT FROM agreed.address`,
     [CHAINS.flatMap((chain) => chain.displays), CHAINS.flatMap((chain) => chain.displays.map(() => chain.id))],
   );
 
@@ -1220,7 +1259,11 @@ async function loadListings(client: PoolClient): Promise<void> {
     SELECT l.id, s.snapshot_date,
       CASE WHEN s.volume_quote IS NULL OR s.volume_quote < 0 THEN NULL ELSE s.volume_quote::numeric END,
       CASE WHEN s.volume_usd IS NULL OR s.volume_usd < 0 THEN NULL ELSE s.volume_usd::numeric END,
-      NULL
+      (
+        SELECT r.id FROM v3.run r
+        WHERE r.job = 'listings' AND r.started_at = s.fetched_at
+          AND (SELECT COUNT(*) FROM v3.run same WHERE same.job = 'listings' AND same.started_at = s.fetched_at) = 1
+      )
     FROM public.snapshots s
     JOIN v3.exchange e ON e.name = s.exchange
     JOIN v3.market m ON m.exchange_id = e.id AND m.type::text = s.market
@@ -1250,23 +1293,6 @@ async function loadListings(client: PoolClient): Promise<void> {
     JOIN v3.market m ON m.exchange_id = e.id AND m.type::text = s.market
     JOIN v3.listing l ON l.market_id = m.id AND l.symbol = s.symbol
     WHERE s.volume_quote < 0 OR s.volume_usd < 0
-  `);
-  await client.query(`
-    INSERT INTO v3.review_item (kind, subject_table, subject_id, payload, detail)
-    SELECT 'snapshot_run_unmatched', 'listing_daily', l.id,
-      jsonb_build_object(
-        'exchange', s.exchange, 'market', s.market, 'symbol', s.symbol,
-        'snapshot_date', s.snapshot_date, 'fetched_at', s.fetched_at,
-        'canonical', s.canonical, 'base', s.base, 'quote', s.quote
-      ),
-      'fetched_at does not match exactly one listings run'
-    FROM public.snapshots s
-    JOIN v3.exchange e ON e.name = s.exchange
-    JOIN v3.market m ON m.exchange_id = e.id AND m.type::text = s.market
-    JOIN v3.listing l ON l.market_id = m.id AND l.symbol = s.symbol
-    WHERE (
-      SELECT COUNT(*) FROM v3.run r WHERE r.job = 'listings' AND r.started_at = s.fetched_at
-    ) IS DISTINCT FROM 1
   `);
   await client.query(`
     INSERT INTO v3.review_item (kind, subject_table, subject_id, payload, detail)
@@ -1592,7 +1618,7 @@ async function loadBatches(client: PoolClient): Promise<void> {
   `);
 }
 
-export async function backfillV3(pool: Pool): Promise<void> {
+export async function backfillV3(pool: Pool): Promise<number> {
   assertRules();
   const client = await pool.connect();
   try {
@@ -1614,7 +1640,7 @@ export async function backfillV3(pool: Pool): Promise<void> {
     console.log("[v3] runs");
     await loadRuns(client, reviews, sourceByCode);
     console.log("[v3] assets");
-    const assets = await loadAssets(client, reviews);
+    const { assets, tickerNameFallbacks } = await loadAssets(client, reviews);
     console.log("[v3] tickers");
     await loadTickers(client, assets);
     console.log("[v3] contracts");
@@ -1639,6 +1665,7 @@ export async function backfillV3(pool: Pool): Promise<void> {
     }
     await client.query("COMMIT");
     console.log(`[v3] backfill committed (${reviews.length} in-memory review rows, plus SQL reviews)`);
+    return tickerNameFallbacks;
   } catch (error) {
     await client.query("ROLLBACK");
     throw error;

@@ -9,6 +9,7 @@ Phase 1 is `npm run db:migrate-v3` (`scripts/migrate-v3/run.ts`). It creates eve
 - The create step sets `search_path` to `v3` and runs the DDL once. It does not alter, rename, drop, or write a `public` table. A later create is a no-op once `v3.asset` exists. `--reset` drops schema `v3` only.
 - The backfill is one transaction. It truncates schema `v3` and loads it again, so it can be re-run. If any `public` `COUNT(*)` changes, the transaction rolls back.
 - Pages, API routes, crons, and `lib/collector/schema.ts` still read and write the 17 `public` tables. `--verify-only` reruns the checks in this file with names qualified as `v3` or `public`.
+- The script connects to `V3_MIGRATION_DATABASE_URL` when that is set, and otherwise to `DATABASE_URL`. It prints the host before it writes.
 
 `canonical_base_clash` does not insert a listing. `exchange_ticker` is unique on `(exchange_id, ticker)`, so two canonicals cannot both stay listed on that one ticker without choosing an asset. The load records the clash and holds those instruments out. The pair-count check uses `unknown_multiplier`, `unknown_exchange`, `unknown_market`, and `empty_quote`. A `canonical_base_clash` group would fail that check until the kind is added to it. Case-variant tickers are inserted when the multiplier is known, and each of those instruments is also kind `ticker_case_variant`. They are not folded.
 
@@ -67,7 +68,7 @@ LEFT JOIN market m ON m.exchange_id = e.id AND m.type::text = i.market
 WHERE e.id IS NULL OR m.id IS NULL;     -- each miss is review_item kind unknown_exchange or unknown_market
 ```
 
-`chain:<id>` values in `token_contracts.chain` and `alpha_checks.chain` are `review_item` kind `unknown_chain`. They are not inserted.
+`chain:<id>` values in `token_contracts.chain` and `alpha_checks.chain` are `review_item` kind `unknown_chain`. They are not inserted. Other display names are seeded in `scripts/migrate-v3/chain-seed.ts` and inserted.
 
 ## Step 2 — `run`, `run_source`, `app_setting`
 
@@ -92,7 +93,7 @@ SELECT key, jsonb_typeof(value) FROM app_setting WHERE key IN ('rial_per_usdt','
 
 ## Step 3 — `asset` and `exchange_ticker`
 
-One `asset` per distinct `canonical` in `instruments`, `presence`, `token_contracts`, `announcement_tokens`, `selection_tokens`, `logo_assets`, and `alpha_checks`. When one English name exists, `name` is that name. When none exists, `name` is the symbol and the row is kind `missing_name`. When several distinct names exist, `name` is the symbol and the row is kind `name_clash`. `coingecko_id` stays null. This step does not split a ticker and does not insert kind `ticker_collision`.
+One `asset` per distinct `canonical` in `instruments`, `presence`, `token_contracts`, `announcement_tokens`, `selection_tokens`, `logo_assets`, and `alpha_checks`. When one English name exists, `name` is that name. When none exists, `name` is the symbol and no review row is written. The run report includes `tickerNameFallbacks`. When several distinct names exist, `name` is the symbol and the row is kind `name_clash`. `coingecko_id` stays null. This step does not split a ticker and does not insert kind `ticker_collision`.
 
 `exchange_ticker` is one row per distinct `(instruments.exchange, instruments.base)` whose multiplier the alias rules in `lib/collector/aliases.ts` can fill. `1000BTTC` and `10001000SATS`, and any other unfolded mismatch, are kind `unknown_multiplier`. Their listings are not inserted. Case variants of one ticker are kind `ticker_case_variant`.
 
@@ -185,7 +186,7 @@ One `listing` per `instruments` row that has an exchange, a market, a non-empty 
 
 `status = active` when `last_seen_on` equals the max `last_seen_on` of that exchange and market. Every other inserted listing is `delisted`, `delisted_origin = disappeared`, `delist_announcement_id` null. `delisted_on` is the earliest later `last_seen` on that market, else the day after `last_seen_on`.
 
-`listing_daily` is one row per snapshot of an inserted listing. Volume is the snapshot's, cast from `float8` to `numeric` with PostgreSQL's cast and no rounding. The instrument's own volume fills `last_seen` only when that day has no snapshot. `price_usd` stays null. `run_id` is set only when `snapshots.fetched_at` equals exactly one `listings` run's `started_at`. Otherwise kind `snapshot_run_unmatched`. A snapshot `canonical`, `base`, or `quote` that disagrees with the listing is kind `snapshot_disagrees`. The daily row is still stored. Per-day `listing_date` history is dropped. A differing `listing_date` is not kind `snapshot_disagrees`. The only date kept is `listing.listed_on` with `listed_on_origin`.
+`listing_daily` is one row per snapshot of an inserted listing. Volume is the snapshot's, cast from `float8` to `numeric` with PostgreSQL's cast and no rounding. The instrument's own volume fills `last_seen` only when that day has no snapshot. `price_usd` stays null. `run_id` is set only when `snapshots.fetched_at` equals exactly one `listings` run's `started_at`. Otherwise `run_id` stays null and no review row is written. A snapshot `canonical`, `base`, or `quote` that disagrees with the listing is kind `snapshot_disagrees`. The daily row is still stored. Per-day `listing_date` history is dropped. A differing `listing_date` is not kind `snapshot_disagrees`. The only date kept is `listing.listed_on` with `listed_on_origin`.
 
 ```sql
 WITH fresh AS (

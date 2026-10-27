@@ -7,19 +7,31 @@ import { verifyV3 } from "./verify";
 
 loadEnv();
 
+function migrationDatabaseUrl(): string {
+  const connectionString = process.env.V3_MIGRATION_DATABASE_URL?.trim() || process.env.DATABASE_URL?.trim();
+  if (!connectionString) throw new Error("Set V3_MIGRATION_DATABASE_URL or DATABASE_URL");
+  return connectionString;
+}
+
+function databaseHost(connectionString: string): string {
+  return new URL(connectionString).host;
+}
+
 async function main(): Promise<void> {
-  const connectionString = process.env.DATABASE_URL;
-  if (!connectionString?.trim()) throw new Error("DATABASE_URL is not set");
+  const connectionString = migrationDatabaseUrl();
+  const host = databaseHost(connectionString);
+  console.log(`[v3] connecting to ${host}`);
   const reset = process.argv.includes("--reset");
   const verifyOnly = process.argv.includes("--verify-only");
   const pool = new Pool({ ...connectionConfig(connectionString), max: 2 });
   try {
+    let tickerNameFallbacks: number | undefined;
     if (!verifyOnly) {
       await createV3(pool, reset);
-      await backfillV3(pool);
+      tickerNameFallbacks = await backfillV3(pool);
     }
     const report = await verifyV3(pool);
-    console.log(JSON.stringify(report, null, 2));
+    console.log(JSON.stringify({ ...report, tickerNameFallbacks: tickerNameFallbacks ?? report.tickerNameFallbacks }, null, 2));
     if (!report.ok) process.exitCode = 1;
   } finally {
     await pool.end();

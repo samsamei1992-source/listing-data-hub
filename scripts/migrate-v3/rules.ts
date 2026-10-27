@@ -2,6 +2,7 @@ import { chainProfile } from "../../lib/alpha/chains";
 import { ANNOUNCEMENT_SOURCES } from "../../lib/announcements/sources";
 import { COLUMNS, EXCHANGES, type Column } from "../../lib/columns";
 import { marketUrl } from "../../lib/links";
+import { ADDED_CHAINS, EXTRA_DISPLAYS } from "./chain-seed";
 
 /** Prefix factors from lib/collector/aliases.ts. Explicit aliases that are not one prefix are not guessed. */
 const PREFIXES: Array<{ re: RegExp; factor: number }> = [
@@ -66,11 +67,20 @@ export const CHAINS: ChainSeed[] = [
   { id: "sui", name: "Sui", isEvm: false, displays: ["Sui"], explorer: "https://suiscan.xyz/mainnet/coin/{address}" },
   { id: "starknet", name: "Starknet", isEvm: false, displays: ["Starknet"], explorer: null },
   { id: "aptos", name: "Aptos", isEvm: false, displays: ["Aptos"], explorer: "https://explorer.aptoslabs.com/coin/{address}?network=mainnet" },
+  ...ADDED_CHAINS,
 ];
+
+for (const chain of CHAINS) {
+  const extra = EXTRA_DISPLAYS[chain.id];
+  if (extra) chain.displays.push(...extra);
+}
 
 const CHAIN_BY_DISPLAY = new Map<string, ChainSeed>();
 for (const chain of CHAINS) {
-  for (const display of chain.displays) CHAIN_BY_DISPLAY.set(display, chain);
+  for (const display of chain.displays) {
+    if (CHAIN_BY_DISPLAY.has(display)) throw new Error(`duplicate chain display ${display}`);
+    CHAIN_BY_DISPLAY.set(display, chain);
+  }
 }
 
 export function chainByDisplay(text: string): ChainSeed | null {
@@ -269,4 +279,16 @@ export function assertRules(): void {
   expect(urlPattern("Wallex", "convert"), null, "wallex convert");
   expect(EXCHANGES.length, exchangeRows().length, "exchange count");
   expect(COLUMNS.length, marketRows().length, "market count");
+  expect(chainByDisplay("Robinhood")?.id, "robinhood", "Robinhood");
+  expect(chainByDisplay("ROBINHOOD")?.id, "robinhood", "ROBINHOOD");
+  expect(chainByDisplay("robinhood")?.id, "robinhood", "robinhood");
+  expect(chainByDisplay("BTRBTC")?.id, "bitlayer", "BTRBTC");
+  expect(chainByDisplay("sophon")?.id, "sophon", "sophon");
+  expect(chainByDisplay("chain:4663"), null, "numeric chain id");
+  const ids = new Set<string>();
+  for (const chain of CHAINS) {
+    if (!/^[a-z0-9_]+$/.test(chain.id)) throw new Error(`chain id ${chain.id}`);
+    if (ids.has(chain.id)) throw new Error(`duplicate chain id ${chain.id}`);
+    ids.add(chain.id);
+  }
 }

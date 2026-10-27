@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import type { Pool, PoolClient } from "pg";
 import { COLUMNS, EXCHANGES } from "../../lib/columns";
+import { countTickerNameFallbacks } from "./backfill";
 import { CHAINS } from "./rules";
 
 const PUBLIC_TABLES = [
@@ -66,6 +67,7 @@ export type VerifyReport = {
   };
   reviewKinds: Array<{ kind: string; n: string }>;
   examples: Record<string, unknown[]>;
+  tickerNameFallbacks: number;
 };
 
 async function counts(client: PoolClient, schema: "public" | "v3", tables: readonly string[]): Promise<Record<string, string>> {
@@ -209,6 +211,33 @@ export async function verifyV3(pool: Pool): Promise<VerifyReport> {
               (SELECT COUNT(*) FROM v3.asset)::text || ' assets / ' || (SELECT COUNT(*) FROM symbols WHERE canonical IS NOT NULL AND btrim(canonical) <> '')::text || ' canonicals' AS detail`,
     );
     await add(
+      "v3.chain has one row per seeded chain",
+      `SELECT COUNT(*) = $1 AS ok, COUNT(*)::text AS detail FROM v3.chain`,
+      [CHAINS.length],
+    );
+    await add(
+      "missing_name is not queued",
+      `SELECT COUNT(*) = 0 AS ok, COUNT(*)::text AS detail FROM v3.review_item WHERE kind = 'missing_name'`,
+    );
+    await add(
+      "snapshot_run_unmatched is not queued",
+      `SELECT COUNT(*) = 0 AS ok, COUNT(*)::text AS detail FROM v3.review_item WHERE kind = 'snapshot_run_unmatched'`,
+    );
+    await add(
+      "unknown_chain is only an unidentifiable chain id",
+      `SELECT COUNT(*) = 0 AS ok, COUNT(*)::text AS detail
+       FROM v3.review_item
+       WHERE kind = 'unknown_chain'
+         AND COALESCE(payload->>'chain', '') !~ '^chain:(ct_)?[0-9]+$'`,
+    );
+    await add(
+      "listing_daily.run_id points at a listings run when set",
+      `SELECT COUNT(*) = 0 AS ok, COUNT(*)::text || ' daily rows, ' || COUNT(*) FILTER (WHERE run_id IS NOT NULL)::text || ' with a run' AS detail
+       FROM v3.listing_daily d
+       WHERE d.run_id IS NOT NULL
+         AND NOT EXISTS (SELECT 1 FROM v3.run r WHERE r.id = d.run_id AND r.job = 'listings')`,
+    );
+    await add(
       "asset name and symbol are present",
       `SELECT COUNT(*) = 0 AS ok, COUNT(*)::text AS detail FROM v3.asset WHERE name IS NULL OR symbol IS NULL`,
     );
@@ -243,7 +272,7 @@ export async function verifyV3(pool: Pool): Promise<VerifyReport> {
          SELECT * FROM unnest($1::text[], $2::text[]) AS row(display, chain_id)
        ),
        inserted_rows AS (
-         SELECT t.*
+         SELECT DISTINCT d.chain_id, t.contract_address, t.source
          FROM public.token_contracts t
          JOIN display d ON d.display = t.chain
          JOIN v3.asset_contract c ON c.chain_id = d.chain_id AND c.address IS NOT DISTINCT FROM NULLIF(t.contract_address, '')
@@ -263,10 +292,22 @@ export async function verifyV3(pool: Pool): Promise<VerifyReport> {
       `WITH display AS (
          SELECT * FROM unnest($1::text[], $2::text[]) AS row(display, chain_id)
        ),
+       agreed AS (
+         SELECT d.chain_id, NULLIF(cd.contract_address, '') AS address
+         FROM public.contract_decimals cd
+         JOIN display d ON d.display = cd.chain
+         GROUP BY d.chain_id, NULLIF(cd.contract_address, '')
+         HAVING
+           COUNT(DISTINCT cd.decimals) FILTER (WHERE cd.decimals IS NOT NULL)
+             + CASE WHEN BOOL_OR(cd.decimals IS NULL) THEN 1 ELSE 0 END <= 1
+           AND COUNT(DISTINCT cd.checked_at) FILTER (WHERE cd.checked_at IS NOT NULL)
+             + CASE WHEN BOOL_OR(cd.checked_at IS NULL) THEN 1 ELSE 0 END <= 1
+       ),
        joined AS (
          SELECT c.decimals AS stored, c.verified_at, cd.decimals AS reading, cd.checked_at
          FROM public.contract_decimals cd
          JOIN display d ON d.display = cd.chain
+         JOIN agreed g ON g.chain_id = d.chain_id AND g.address IS NOT DISTINCT FROM NULLIF(cd.contract_address, '')
          JOIN v3.asset_contract c ON c.chain_id = d.chain_id AND c.address IS NOT DISTINCT FROM NULLIF(cd.contract_address, '')
          WHERE cd.checked_at IS NOT NULL
        )
@@ -495,6 +536,7 @@ export async function verifyV3(pool: Pool): Promise<VerifyReport> {
           OR x_fa_name IS NOT NULL OR x_logo_png_file_id IS NOT NULL`,
     );
     checks.push(appReaders());
+    const tickerNameFallbacks = await countTickerNameFallbacks(client);
 
     const preflight = {
       runsKind: (await client.query<{ kind: string; n: string }>("SELECT kind, COUNT(*)::text AS n FROM public.runs GROUP BY kind ORDER BY kind")).rows,
@@ -520,7 +562,7 @@ export async function verifyV3(pool: Pool): Promise<VerifyReport> {
       examples[kind.kind] = sample.rows.map((row) => row.payload);
     }
 
-    return { ok: checks.every((row) => row.ok), checks, publicCounts, v3Counts, preflight, reviewKinds, examples };
+    return { ok: checks.every((row) => row.ok), checks, publicCounts, v3Counts, preflight, reviewKinds, examples, tickerNameFallbacks };
   } finally {
     client.release();
   }

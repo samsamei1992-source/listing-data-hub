@@ -290,7 +290,7 @@ Seed these from code, not from a guess about venue metadata.
 | Starknet | `starknet` | false |
 | Aptos | `aptos` | false |
 
-`xdai` and `gnosis` are one chain because `lib/alpha/chains.ts` gives them the same Rango id. `explorer_url` is the profile function rewritten with `{address}` (`https://etherscan.io/token/{address}`, `https://tronscan.org/#/token20/{address}`, and the Solscan / Tonviewer / Suiscan / Aptos explorer URLs in that file). Starknet and Bitcoin have no profile URL and stay null. A stored value of `chain:<digits>` or `chain:ct_<digits>` (`normalizeChain` in `lib/collector/chains.ts`) does not match `chain.id`'s pattern. Those contracts are exceptions. They are not given an invented slug.
+`xdai` and `gnosis` are one chain because `lib/alpha/chains.ts` gives them the same Rango id. `explorer_url` is the profile function rewritten with `{address}` (`https://etherscan.io/token/{address}`, `https://tronscan.org/#/token20/{address}`, and the Solscan / Tonviewer / Suiscan / Aptos explorer URLs in that file). Starknet and Bitcoin have no profile URL and stay null. A stored value of `chain:<digits>` or `chain:ct_<digits>` (`normalizeChain` in `lib/collector/chains.ts`) does not match `chain.id`'s pattern. Those contracts stay `review_item` kind `unknown_chain`. They are not given an invented slug. Every other display seen in `token_contracts` and `alpha_checks` is seeded: the base table above, extra spellings of those chains, and the added chains in `scripts/migrate-v3/chain-seed.ts`.
 
 `data_source`:
 
@@ -311,7 +311,7 @@ Create one `asset` per distinct `canonical` string in `instruments`, `presence`,
 
 When one ticker later turns out to be two tokens, that case is `review_item` kind `ticker_collision`. `payload` lists the affected `exchange_ticker`, `listing`, and `alpha_batch_item` ids. The backfill does not insert that kind, and nothing splits the ticker automatically. Meisam creates the second `asset` and re-points the affected `exchange_ticker.asset_id` rows and the affected `alpha_batch_item.asset_id` rows. Listings hang off `exchange_ticker_id`, so they follow the ticker. `asset.symbol` stays non-unique so the second asset can share the ticker.
 
-`asset.name` is NOT NULL. Use a single distinct non-empty English name among `fa_catalog.en_name` (after the symbol folds onto this asset) and `logo_assets.name`. When no English name exists, `name` is the symbol and the row is `review_item` kind `missing_name`. When more than one distinct name exists, `name` is the symbol and the row is `review_item` kind `name_clash`.
+`asset.name` is NOT NULL. Use a single distinct non-empty English name among `fa_catalog.en_name` (after the symbol folds onto this asset) and `logo_assets.name`. When no English name exists, `name` is the symbol and the load does not open `review_item`. The run report counts those fallbacks. When more than one distinct name exists, `name` is the symbol and the row is `review_item` kind `name_clash`.
 
 `exchange_ticker` is one row per distinct `(instruments.exchange, instruments.base)` whose canonical asset exists. `ticker` is `base`. `asset_id` is the asset for `instruments.canonical`.
 
@@ -401,7 +401,7 @@ An orphan `presence` row whose `(exchange, market, base)` has no instrument is `
 
 `listing_daily` is one row per snapshot, hung on the listing for `(exchange, market, symbol)`. Volume comes from the snapshot. `price_usd` stays null. The instrument's own volume is inserted for `last_seen` only when that day has no snapshot.
 
-`run_id` is set when `snapshots.fetched_at` equals exactly one `run.started_at` for a `listings` job. Zero matches or several matches leave `run_id` null and add `review_item` kind `snapshot_run_unmatched`. Seed collects are not `listings` runs, so their snapshots keep a null `run_id`.
+`run_id` is set when `snapshots.fetched_at` equals exactly one `run.started_at` for a `listings` job. Zero matches or several matches leave `run_id` null. That gap is not a `review_item`. Seed collects are not `listings` runs, so their snapshots keep a null `run_id`.
 
 Snapshot `canonical`, `base`, or `quote` that disagrees with the listing is `review_item` kind `snapshot_disagrees` beside the daily row. The row is still stored on that pair. `listing_date` is not compared and is not stored. The only listing date is `listing.listed_on` with `listed_on_origin`.
 
@@ -530,6 +530,6 @@ No open questions remain.
 19. **Decided (default). Symbol mismatch.** During the DEX and decimals pass, a non-empty on-chain symbol that fails `symbolsMatch` against `asset.symbol` sets `asset_contract.status` to `symbol_mismatch`. An already `ambiguous` contract stays `ambiguous` and records the mismatch in `status_note`.
 20. **Decided (default). Generated Persian.** `fa_name` and `fa_symbol` from the generator are stored on `exchange_asset_name` for Nobitex with `origin = generated`. A manual edit overwrites that row with `origin = manual`. A row with `origin = exchange` is never overwritten by a generated name.
 22. **Decided (default). `dex_created`.** A date with no time is 00:00 UTC.
-23. **Decided (default). `asset.name`.** With no English name, `name` is the ticker and the asset is `review_item` kind `missing_name`. Several distinct names stay kind `name_clash`, and `name` is still the ticker.
+23. **Decided (default), then narrowed.** With no English name, `name` is the ticker and the load does not open a review row. The run report counts those fallbacks. Several distinct names stay kind `name_clash`, and `name` is still the ticker.
 24. **Decided (default). FX.** `rial_per_usdt` and `toman_per_usdt` stay in `app_setting` as JSON numbers.
 26. **Decided (default). `float8` to `numeric`.** No rounding. `numeric` stores the `float8` value as PostgreSQL casts it.
