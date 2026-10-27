@@ -18,7 +18,7 @@ async function main() {
 
   const existing = await instrumentCount();
   if (existing > 0) {
-    console.log(`[db] ${existing} instruments already stored; skipping seed`);
+    console.log(`[db] ${existing} listings already stored; skipping seed`);
     return;
   }
 

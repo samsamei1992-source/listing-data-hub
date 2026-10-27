@@ -169,7 +169,7 @@ export async function runCollect(): Promise<CollectSummary> {
   reportUnpriced(collected.rows, book);
   const stored = await storeRun(collected.rows, book, "collect", collected.results);
   const summary = summarize("collect", stored, collected.results, book.notes);
-  console.log(`[done] stored ${stored} instruments, sources ok=${summary.okSources} fail=${summary.failedSources}`);
+  console.log(`[done] stored ${stored} listings, sources ok=${summary.okSources} fail=${summary.failedSources}`);
   return summary;
 }
 
@@ -181,6 +181,6 @@ export async function runSeed(filePath: string): Promise<CollectSummary> {
   reportUnpriced(rows, book);
   const stored = await storeRun(rows, book, "seed", results);
   const summary = summarize("seed", stored, results, book.notes);
-  console.log(`[done] stored ${stored} instruments from ${filePath}`);
+  console.log(`[done] stored ${stored} listings from ${filePath}`);
   return summary;
 }

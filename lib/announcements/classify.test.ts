@@ -1,9 +1,17 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { presentedAnnouncementCategory, storedAnnouncementCategory } from "./category";
 import { classifyAnnouncement } from "./classify";
 import { parseAnnouncementQuery, serializeAnnouncementQuery } from "./filter";
 import { extractTokens } from "./tokens";
+
+test("stored market_change is market_condition", () => {
+  assert.equal(storedAnnouncementCategory("market_change"), "market_condition");
+  assert.equal(storedAnnouncementCategory("delisting"), "delisting");
+  assert.equal(presentedAnnouncementCategory("market_condition"), "market_change");
+  assert.equal(presentedAnnouncementCategory("listing"), "listing");
+});
 
 test("english and persian delistings stay out of the futures market type", () => {
   assert.equal(classifyAnnouncement("Binance Futures Will Delist PTBUSDT Perpetual Contracts").category, "delisting");

@@ -1,7 +1,6 @@
 import { ensureDecimals } from "../collector/decimals";
 import { getJson } from "../collector/http";
 import { getPool } from "../db";
-import { readSchema } from "../read-schema";
 import { contractRowsFromV3, loadSideFromV3 } from "./v3-read";
 import { lookupCdn } from "../logos/inventory";
 import { getSelection } from "../logos/store";
@@ -109,110 +108,89 @@ function links(chain: string, address: string, dexPage: string): Pick<ChecklistR
 
 async function contractRows(canonicals: string[]): Promise<ContractRow[]> {
   if (!canonicals.length) return [];
-  if ((await readSchema()) === "v3") {
-    const rows = await contractRowsFromV3(canonicals);
-    const rank = (chain: string) => {
-      const index = CHAIN_ORDER.indexOf(chain);
-      return index === -1 ? 100 : index;
-    };
-    rows.sort(
-      (a, b) =>
-        a.canonical.localeCompare(b.canonical) || rank(a.chain) - rank(b.chain) || a.contractAddress.localeCompare(b.contractAddress),
-    );
-    return rows;
-  }
-  const result = await getPool().query<{
-    canonical: string;
-    chain: string;
-    contract_address: string;
-    ambiguous: boolean;
-  }>(
-    `SELECT canonical, chain, contract_address, bool_or(ambiguous) AS ambiguous
-     FROM token_contracts
-     WHERE canonical = ANY($1::text[])
-     GROUP BY canonical, chain, contract_address`,
-    [canonicals],
-  );
-  const seen = new Set(result.rows.map((row) => row.canonical));
-  const rows: ContractRow[] = result.rows.map((row) => ({
-    canonical: row.canonical,
-    chain: row.chain,
-    contractAddress: row.contract_address,
-    ambiguous: row.ambiguous,
-  }));
-  for (const canonical of canonicals) {
-    if (!seen.has(canonical)) rows.push({ canonical, chain: "", contractAddress: "", ambiguous: false });
-  }
+  const rows = await contractRowsFromV3(canonicals);
   const rank = (chain: string) => {
     const index = CHAIN_ORDER.indexOf(chain);
     return index === -1 ? 100 : index;
   };
-  rows.sort((a, b) => a.canonical.localeCompare(b.canonical) || rank(a.chain) - rank(b.chain) || a.contractAddress.localeCompare(b.contractAddress));
+  rows.sort(
+    (a, b) =>
+      a.canonical.localeCompare(b.canonical) || rank(a.chain) - rank(b.chain) || a.contractAddress.localeCompare(b.contractAddress),
+  );
   return rows;
 }
 
+type StoredCheck = {
+  canonical: string;
+  chain: string;
+  contract_address: string;
+  onchain_name: string;
+  onchain_symbol: string;
+  name_note: string;
+  rango_supported: string;
+  rango_route: string;
+  rango_error: string;
+  kyber_route: string;
+  kyber_impact: string;
+  kyber_dexes: string;
+  kyber_error: string;
+  dex_pairs: string;
+  dex_top_url: string;
+  dex_top_dex: string;
+  dex_liquidity: string;
+  dex_volume: string;
+  dex_created: string;
+  dex_error: string;
+  dex_capped: boolean;
+  checked_at: Date | null;
+};
+
+function orphanToCheck(row: ContractRow, saved: SavedCheck): StoredCheck {
+  return {
+    canonical: row.canonical,
+    chain: row.chain,
+    contract_address: row.contractAddress,
+    onchain_name: saved.onchainName,
+    onchain_symbol: saved.onchainSymbol,
+    name_note: saved.nameNote,
+    rango_supported: saved.rangoSupported,
+    rango_route: saved.rangoRoute,
+    rango_error: saved.rangoError,
+    kyber_route: saved.kyberRoute,
+    kyber_impact: saved.kyberImpact,
+    kyber_dexes: saved.kyberDexes,
+    kyber_error: saved.kyberError,
+    dex_pairs: saved.dexPairs,
+    dex_top_url: saved.dexTopUrl,
+    dex_top_dex: saved.dexTopDex,
+    dex_liquidity: saved.dexLiquidity,
+    dex_volume: saved.dexVolume,
+    dex_created: saved.dexCreated,
+    dex_error: saved.dexError,
+    dex_capped: saved.dexCapped,
+    checked_at: new Date(saved.checkedAt),
+  };
+}
+
 async function loadSide(rows: ContractRow[]) {
-  if ((await readSchema()) === "v3") return loadSideFromV3(rows);
-  const pool = getPool();
-  const canonicals = [...new Set(rows.map((row) => row.canonical))];
-  const [decimals, checks, logos, fa, catalogCount] = await Promise.all([
-    pool.query<{ chain: string; contract_address: string; decimals: number | null; note: string }>(
-      `SELECT chain, contract_address, decimals, note
-       FROM contract_decimals
-       WHERE checked_at IS NOT NULL
-         AND (chain, contract_address) IN (
-           SELECT chain, contract_address FROM UNNEST($1::text[], $2::text[]) AS u(chain, contract_address)
-         )`,
-      [rows.map((row) => row.chain), rows.map((row) => row.contractAddress)],
-    ),
-    pool.query<{
-      canonical: string;
-      chain: string;
-      contract_address: string;
-      onchain_name: string;
-      onchain_symbol: string;
-      name_note: string;
-      rango_supported: string;
-      rango_route: string;
-      rango_error: string;
-      kyber_route: string;
-      kyber_impact: string;
-      kyber_dexes: string;
-      kyber_error: string;
-      dex_pairs: string;
-      dex_top_url: string;
-      dex_top_dex: string;
-      dex_liquidity: string;
-      dex_volume: string;
-      dex_created: string;
-      dex_error: string;
-      dex_capped: boolean;
-      checked_at: Date | null;
-    }>(
-      `SELECT * FROM alpha_checks
-       WHERE (canonical, chain, contract_address) IN (
-         SELECT canonical, chain, contract_address
-         FROM UNNEST($1::text[], $2::text[], $3::text[]) AS u(canonical, chain, contract_address)
-       )`,
-      [rows.map((row) => row.canonical), rows.map((row) => row.chain), rows.map((row) => row.contractAddress)],
-    ),
-    pool.query<{ canonical: string; status: string; symbol: string; has_png: boolean; has_svg: boolean }>(
-      `SELECT canonical, status, symbol, png IS NOT NULL AS has_png, svg IS NOT NULL AND svg <> '' AS has_svg
-       FROM logo_assets WHERE canonical = ANY($1::text[])`,
-      [canonicals],
-    ),
-    pool.query<{ exchange: string; symbol: string; fa_name: string; fa_symbol: string; en_name: string }>(
-      `SELECT exchange, symbol, fa_name, fa_symbol, en_name FROM fa_catalog WHERE upper(symbol) = ANY($1::text[])`,
-      [canonicals],
-    ),
-    pool.query<{ n: string }>("SELECT COUNT(*)::text AS n FROM fa_catalog"),
-  ]);
-  try {
-    await primeNobitexLexicon();
-  } catch {
-    // The generator still has the reference file when the content table is not there yet.
+  const side = await loadSideFromV3(rows);
+  const [recheck, orphans] = await Promise.all([readJsonMap("alpha_recheck_after"), readJsonMap("alpha_orphan_check")]);
+  const checks = new Map(side.checks.rows.map((row) => [pairKey(row.canonical, row.chain, row.contract_address), row]));
+  for (const row of rows) {
+    const key = pairKey(row.canonical, row.chain, row.contractAddress);
+    const stamp = recheck[row.canonical];
+    const floor = Date.parse(typeof stamp === "string" ? stamp : "") || 0;
+    const current = checks.get(key);
+    if (current?.checked_at && current.checked_at.getTime() <= floor) checks.delete(key);
+    const orphan = asSavedCheck(orphans[key]);
+    if (!orphan) continue;
+    const checked = Date.parse(orphan.checkedAt);
+    if (!Number.isFinite(checked) || checked <= floor) continue;
+    const existing = checks.get(key);
+    if (existing?.checked_at && existing.checked_at.getTime() > checked) continue;
+    checks.set(key, orphanToCheck(row, orphan));
   }
-  return { decimals, checks, logos, fa, catalogLoaded: Number(catalogCount.rows[0]?.n ?? 0) > 0 };
+  return { ...side, checks: { rows: [...checks.values()].filter((row) => row.checked_at) } };
 }
 
 function assemble(
@@ -328,39 +306,124 @@ export async function loadChecklist(selectionId: string): Promise<Checklist | nu
   };
 }
 
+function settingText(value: unknown): string {
+  if (typeof value === "number" && Number.isFinite(value)) return String(value);
+  if (typeof value === "string") return value;
+  return "";
+}
+
 async function metaValue(key: string): Promise<{ value: string; at: number } | null> {
-  const result = await getPool().query<{ value: string; updated_at: Date }>(
-    "SELECT value, updated_at FROM meta WHERE key = $1",
+  const result = await getPool().query<{ value: unknown; updated_at: Date }>(
+    "SELECT value, updated_at FROM v3.app_setting WHERE key = $1",
     [key],
   );
   const row = result.rows[0];
-  return row ? { value: row.value, at: row.updated_at.getTime() } : null;
+  if (!row) return null;
+  return { value: settingText(row.value), at: row.updated_at.getTime() };
 }
 
 async function setMeta(key: string, value: string): Promise<void> {
   await getPool().query(
-    `INSERT INTO meta (key, value, updated_at) VALUES ($1, $2, NOW())
+    `INSERT INTO v3.app_setting (key, value, updated_at) VALUES ($1, to_jsonb($2::text), NOW())
      ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at`,
     [key, value],
   );
 }
 
+async function readJsonMap(key: string): Promise<Record<string, unknown>> {
+  const result = await getPool().query<{ value: unknown }>("SELECT value FROM v3.app_setting WHERE key = $1", [key]);
+  const value = result.rows[0]?.value;
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  return value as Record<string, unknown>;
+}
+
+async function mergeJsonMap(key: string, patch: Record<string, unknown>): Promise<void> {
+  await getPool().query(
+    `INSERT INTO v3.app_setting (key, value, updated_at)
+     VALUES ($1, $2::jsonb, NOW())
+     ON CONFLICT (key) DO UPDATE
+     SET value = CASE
+           WHEN jsonb_typeof(v3.app_setting.value) = 'object' THEN v3.app_setting.value || EXCLUDED.value
+           ELSE EXCLUDED.value
+         END,
+         updated_at = NOW()`,
+    [key, JSON.stringify(patch)],
+  );
+}
+
+function asSavedCheck(value: unknown): SavedCheck | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const row = value as Partial<SavedCheck>;
+  if (typeof row.checkedAt !== "string") return null;
+  return {
+    onchainName: row.onchainName ?? "",
+    onchainSymbol: row.onchainSymbol ?? "",
+    nameNote: row.nameNote ?? "",
+    rangoSupported: row.rangoSupported ?? "",
+    rangoRoute: row.rangoRoute ?? "",
+    rangoError: row.rangoError ?? "",
+    kyberRoute: row.kyberRoute ?? "",
+    kyberImpact: row.kyberImpact ?? "",
+    kyberDexes: row.kyberDexes ?? "",
+    kyberError: row.kyberError ?? "",
+    dexPairs: row.dexPairs ?? "",
+    dexTopUrl: row.dexTopUrl ?? "",
+    dexTopDex: row.dexTopDex ?? "",
+    dexLiquidity: row.dexLiquidity ?? "",
+    dexVolume: row.dexVolume ?? "",
+    dexCreated: row.dexCreated ?? "",
+    dexError: row.dexError ?? "",
+    dexCapped: row.dexCapped === true,
+    checkedAt: row.checkedAt,
+  };
+}
+
 async function replaceCatalog(exchange: string, hits: FaHit[]): Promise<void> {
+  const unique = new Map<string, FaHit>();
+  for (const hit of hits) unique.set(hit.symbol.toUpperCase(), hit);
+  const rows = [...unique.values()];
+  if (!rows.length) return;
   const client = await getPool().connect();
   try {
     await client.query("BEGIN");
-    await client.query("DELETE FROM fa_catalog WHERE exchange = $1", [exchange]);
-    const unique = new Map<string, FaHit>();
-    for (const hit of hits) unique.set(hit.symbol.toUpperCase(), hit);
-    const rows = [...unique.values()];
-    if (rows.length) {
-      await client.query(
-        `INSERT INTO fa_catalog (exchange, symbol, fa_name, fa_symbol, en_name, checked_at)
-         SELECT $1, symbol, fa_name, fa_symbol, en_name, NOW()
-         FROM UNNEST($2::text[], $3::text[], $4::text[], $5::text[]) AS t(symbol, fa_name, fa_symbol, en_name)`,
-        [exchange, rows.map((hit) => hit.symbol), rows.map((hit) => hit.faName), rows.map((hit) => hit.faSymbol), rows.map((hit) => hit.enName)],
-      );
-    }
+    await client.query(
+      `WITH incoming AS (
+         SELECT upper(symbol) AS symbol, fa_name, fa_symbol, en_name
+         FROM unnest($2::text[], $3::text[], $4::text[], $5::text[]) AS t(symbol, fa_name, fa_symbol, en_name)
+       ),
+       resolved AS (
+         SELECT DISTINCT ON (a.id) a.id AS asset_id, i.fa_name, i.fa_symbol, i.en_name
+         FROM incoming i
+         JOIN v3.asset a ON a.symbol = i.symbol
+         ORDER BY a.id
+       ),
+       removed AS (
+         DELETE FROM v3.exchange_asset_name n
+         USING v3.exchange e
+         WHERE n.exchange_id = e.id
+           AND e.code = $1
+           AND n.origin = 'exchange'
+           AND NOT EXISTS (SELECT 1 FROM resolved r WHERE r.asset_id = n.asset_id)
+       )
+       INSERT INTO v3.exchange_asset_name (exchange_id, asset_id, en_name, fa_name, fa_symbol, origin, updated_at)
+       SELECT e.id, r.asset_id, NULLIF(r.en_name, ''), NULLIF(r.fa_name, ''), NULLIF(r.fa_symbol, ''), 'exchange', NOW()
+       FROM resolved r
+       JOIN v3.exchange e ON e.code = $1
+       ON CONFLICT (exchange_id, asset_id) DO UPDATE SET
+         en_name = EXCLUDED.en_name,
+         fa_name = EXCLUDED.fa_name,
+         fa_symbol = EXCLUDED.fa_symbol,
+         origin = 'exchange',
+         updated_at = NOW()
+       WHERE v3.exchange_asset_name.origin IS DISTINCT FROM 'manual'`,
+      [
+        exchange,
+        rows.map((hit) => hit.symbol),
+        rows.map((hit) => hit.faName),
+        rows.map((hit) => hit.faSymbol),
+        rows.map((hit) => hit.enName),
+      ],
+    );
     await client.query("COMMIT");
   } catch (error) {
     await client.query("ROLLBACK");
@@ -371,7 +434,13 @@ async function replaceCatalog(exchange: string, hits: FaHit[]): Promise<void> {
 }
 
 async function refreshCatalogs(deadline: number): Promise<void> {
-  const age = await getPool().query<{ at: Date | null }>("SELECT MAX(checked_at) AS at FROM fa_catalog");
+  const age = await getPool().query<{ at: Date | null }>(
+    `SELECT MAX(n.updated_at) AS at
+     FROM v3.exchange_asset_name n
+     JOIN v3.exchange e ON e.id = n.exchange_id
+     WHERE e.code = ANY($1::text[]) AND n.origin = 'exchange'`,
+    [["wallex", "bitpin", "tabdeal"]],
+  );
   const at = age.rows[0]?.at?.getTime() ?? 0;
   if (at && Date.now() - at < CATALOG_MS) return;
   const recent = await metaValue("fa_catalog_error");
@@ -405,7 +474,7 @@ async function refreshCatalogs(deadline: number): Promise<void> {
 
 async function loadRango(): Promise<RangoToken[]> {
   const result = await getPool().query<{ blockchain: string; address: string; symbol: string }>(
-    "SELECT blockchain, address, symbol FROM rango_tokens",
+    "SELECT blockchain, address, symbol FROM v3.rango_token",
   );
   return result.rows;
 }
@@ -414,11 +483,11 @@ async function saveRango(tokens: RangoToken[]): Promise<void> {
   const client = await getPool().connect();
   try {
     await client.query("BEGIN");
-    await client.query("DELETE FROM rango_tokens");
+    await client.query("DELETE FROM v3.rango_token");
     for (let index = 0; index < tokens.length; index += 500) {
       const slice = tokens.slice(index, index + 500);
       await client.query(
-        `INSERT INTO rango_tokens (blockchain, address, symbol, fetched_at)
+        `INSERT INTO v3.rango_token (blockchain, address, symbol, fetched_at)
          SELECT blockchain, address, symbol, NOW()
          FROM UNNEST($1::text[], $2::text[], $3::text[]) AS t(blockchain, address, symbol)
          ON CONFLICT (blockchain, address) DO UPDATE SET symbol = EXCLUDED.symbol, fetched_at = EXCLUDED.fetched_at`,
@@ -435,7 +504,7 @@ async function saveRango(tokens: RangoToken[]): Promise<void> {
 }
 
 async function refreshRango(deadline: number): Promise<{ tokens: RangoToken[]; error: string }> {
-  const age = await getPool().query<{ at: Date | null }>("SELECT MAX(fetched_at) AS at FROM rango_tokens");
+  const age = await getPool().query<{ at: Date | null }>("SELECT MAX(fetched_at) AS at FROM v3.rango_token");
   const at = age.rows[0]?.at?.getTime() ?? 0;
   if (at && Date.now() - at < STALE_MS) return { tokens: await loadRango(), error: "" };
   const recent = await metaValue("rango_meta_error");
@@ -453,59 +522,190 @@ async function refreshRango(deadline: number): Promise<{ tokens: RangoToken[]; e
   return { tokens: await loadRango(), error: book.error || "rango meta was empty" };
 }
 
-async function saveCheck(row: ContractRow, saved: SavedCheck): Promise<void> {
-  await getPool().query(
-    `INSERT INTO alpha_checks (
-       canonical, chain, contract_address, onchain_name, onchain_symbol, name_note,
-       rango_supported, rango_route, rango_error, kyber_route, kyber_impact, kyber_dexes, kyber_error,
-       dex_pairs, dex_top_url, dex_top_dex, dex_liquidity, dex_volume, dex_created, dex_error, dex_capped, checked_at
-     ) VALUES (
-       $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,NOW()
+function finite(value: string): number | null {
+  if (!value.trim()) return null;
+  const number = Number(value);
+  return Number.isFinite(number) ? number : null;
+}
+
+function nonNegative(value: string): number | null {
+  const number = finite(value);
+  return number != null && number >= 0 ? number : null;
+}
+
+function yesNoFlag(value: string): boolean | null {
+  if (value === "yes") return true;
+  if (value === "no") return false;
+  return null;
+}
+
+function createdAt(value: string): Date | null {
+  if (!value.trim()) return null;
+  const parsed = new Date(value);
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
+}
+
+async function insertDex(
+  client: import("pg").PoolClient,
+  contractId: string,
+  runId: string,
+  code: string,
+  row: {
+    hasMarket: boolean | null;
+    routeFound: boolean | null;
+    impact: number | null;
+    pairCount: number | null;
+    liquidity: number | null;
+    volume: number | null;
+    topUrl: string | null;
+    topDex: string | null;
+    dexNames: string | null;
+    createdAt: Date | null;
+    capped: boolean;
+    error: string | null;
+  },
+): Promise<void> {
+  await client.query(
+    `INSERT INTO v3.dex_check (
+       asset_contract_id, data_source_id, checked_at, has_market, route_found, price_impact_1k_pct,
+       pair_count, liquidity_usd, volume_24h_usd, top_pair_url, top_dex, dex_names, pair_created_at,
+       results_capped, error, run_id
      )
-     ON CONFLICT (canonical, chain, contract_address) DO UPDATE SET
-       onchain_name = EXCLUDED.onchain_name,
-       onchain_symbol = EXCLUDED.onchain_symbol,
-       name_note = EXCLUDED.name_note,
-       rango_supported = EXCLUDED.rango_supported,
-       rango_route = EXCLUDED.rango_route,
-       rango_error = EXCLUDED.rango_error,
-       kyber_route = EXCLUDED.kyber_route,
-       kyber_impact = EXCLUDED.kyber_impact,
-       kyber_dexes = EXCLUDED.kyber_dexes,
-       kyber_error = EXCLUDED.kyber_error,
-       dex_pairs = EXCLUDED.dex_pairs,
-       dex_top_url = EXCLUDED.dex_top_url,
-       dex_top_dex = EXCLUDED.dex_top_dex,
-       dex_liquidity = EXCLUDED.dex_liquidity,
-       dex_volume = EXCLUDED.dex_volume,
-       dex_created = EXCLUDED.dex_created,
-       dex_error = EXCLUDED.dex_error,
-       dex_capped = EXCLUDED.dex_capped,
-       checked_at = EXCLUDED.checked_at`,
+     SELECT $1, s.id, NOW(), $3, $4, $5, $6, $7, $8, $9, $10,
+            CASE WHEN $11 = '' THEN NULL ELSE string_to_array($11, '|') END,
+            $12, $13, NULLIF($14, ''), $2::bigint
+     FROM v3.data_source s
+     WHERE s.code = $15`,
     [
-      row.canonical,
-      row.chain,
-      row.contractAddress,
-      saved.onchainName,
-      saved.onchainSymbol,
-      saved.nameNote,
-      saved.rangoSupported,
-      saved.rangoRoute,
-      saved.rangoError,
-      saved.kyberRoute,
-      saved.kyberImpact,
-      saved.kyberDexes,
-      saved.kyberError,
-      saved.dexPairs,
-      saved.dexTopUrl,
-      saved.dexTopDex,
-      saved.dexLiquidity,
-      saved.dexVolume,
-      saved.dexCreated,
-      saved.dexError,
-      saved.dexCapped,
+      contractId,
+      runId,
+      row.hasMarket,
+      row.routeFound,
+      row.impact,
+      row.pairCount,
+      row.liquidity,
+      row.volume,
+      row.topUrl,
+      row.topDex,
+      row.dexNames ?? "",
+      row.createdAt,
+      row.capped,
+      row.error ?? "",
+      code,
     ],
   );
+}
+
+async function saveCheck(row: ContractRow, saved: SavedCheck): Promise<void> {
+  const key = pairKey(row.canonical, row.chain, row.contractAddress);
+  const client = await getPool().connect();
+  try {
+    await client.query("BEGIN");
+    const contract = await client.query<{ id: string }>(
+      `SELECT ac.id::text
+       FROM v3.asset_contract ac
+       JOIN v3.asset a ON a.id = ac.asset_id
+       JOIN v3.chain c ON c.id = ac.chain_id
+       WHERE a.symbol = $1
+         AND c.name = $2
+         AND (
+           ($3 = '' AND ac.address IS NULL)
+           OR ac.address = $3
+           OR (left(ac.address, 2) = '0x' AND lower(ac.address) = lower($3))
+         )
+       ORDER BY ac.id
+       LIMIT 1`,
+      [row.canonical, row.chain, row.contractAddress],
+    );
+    const contractId = contract.rows[0]?.id;
+    if (!contractId) {
+      await client.query(
+        `INSERT INTO v3.app_setting (key, value, updated_at)
+         VALUES ('alpha_orphan_check', $1::jsonb, NOW())
+         ON CONFLICT (key) DO UPDATE
+         SET value = CASE
+               WHEN jsonb_typeof(v3.app_setting.value) = 'object' THEN v3.app_setting.value || EXCLUDED.value
+               ELSE EXCLUDED.value
+             END,
+             updated_at = NOW()`,
+        [JSON.stringify({ [key]: saved })],
+      );
+      await client.query("COMMIT");
+      return;
+    }
+    const run = await client.query<{ id: string }>(
+      `INSERT INTO v3.run (job, status, started_at, finished_at)
+       VALUES ('dex_checks', 'ok', NOW(), NOW())
+       RETURNING id::text`,
+    );
+    const runId = run.rows[0]?.id;
+    if (!runId) throw new Error("dex check run did not return an id");
+    const pairs = finite(saved.dexPairs);
+    const pairCount = pairs != null && Number.isInteger(pairs) && pairs >= 0 ? pairs : null;
+    await insertDex(client, contractId, runId, "rango", {
+      hasMarket: yesNoFlag(saved.rangoSupported),
+      routeFound: yesNoFlag(saved.rangoRoute),
+      impact: null,
+      pairCount: null,
+      liquidity: null,
+      volume: null,
+      topUrl: null,
+      topDex: null,
+      dexNames: null,
+      createdAt: null,
+      capped: false,
+      error: saved.rangoError || null,
+    });
+    await insertDex(client, contractId, runId, "kyberswap", {
+      hasMarket: null,
+      routeFound: yesNoFlag(saved.kyberRoute),
+      impact: finite(saved.kyberImpact),
+      pairCount: null,
+      liquidity: null,
+      volume: null,
+      topUrl: null,
+      topDex: null,
+      dexNames: saved.kyberDexes.split("|").map((part) => part.trim()).filter(Boolean).join("|") || null,
+      createdAt: null,
+      capped: false,
+      error: saved.kyberError || null,
+    });
+    await insertDex(client, contractId, runId, "dexscreener", {
+      hasMarket: pairCount == null ? null : pairCount > 0,
+      routeFound: null,
+      impact: null,
+      pairCount,
+      liquidity: nonNegative(saved.dexLiquidity),
+      volume: nonNegative(saved.dexVolume),
+      topUrl: saved.dexTopUrl || null,
+      topDex: saved.dexTopDex || null,
+      dexNames: null,
+      createdAt: createdAt(saved.dexCreated),
+      capped: saved.dexCapped,
+      error: saved.dexError || null,
+    });
+    await client.query(
+      `UPDATE v3.asset_contract
+       SET onchain_name = COALESCE(NULLIF($2, ''), onchain_name),
+           onchain_symbol = COALESCE(NULLIF($3, ''), onchain_symbol),
+           status_note = CASE WHEN $4 = '' THEN status_note ELSE $4 END,
+           updated_at = NOW()
+       WHERE id = $1::bigint`,
+      [contractId, saved.onchainName, saved.onchainSymbol, saved.nameNote],
+    );
+    await client.query(
+      `UPDATE v3.app_setting
+       SET value = value - $2, updated_at = NOW()
+       WHERE key = 'alpha_orphan_check' AND jsonb_typeof(value) = 'object'`,
+      [key],
+    );
+    await client.query("COMMIT");
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
 }
 
 function stale(checkedAt: string): boolean {
@@ -518,11 +718,10 @@ export async function runChecklistBatch(selectionId: string, reset: boolean): Pr
   if (!selection) return null;
   const deadline = Date.now() + CHECK_BUDGET_MS;
   if (reset) {
-    await getPool().query(
-      `UPDATE alpha_checks SET checked_at = NULL
-       WHERE canonical = ANY($1::text[])`,
-      [selection.canonicals],
-    );
+    const stamp = new Date().toISOString();
+    const patch: Record<string, string> = {};
+    for (const canonical of selection.canonicals) patch[canonical] = stamp;
+    await mergeJsonMap("alpha_recheck_after", patch);
   }
   await refreshCatalogs(deadline);
   const rango = await refreshRango(deadline);
@@ -588,8 +787,18 @@ export async function runChecklistBatch(selectionId: string, reset: boolean): Pr
       }
     }
     const decimal = await getPool().query<{ decimals: number | null }>(
-      `SELECT decimals FROM contract_decimals
-       WHERE chain = $1 AND contract_address = $2 AND checked_at IS NOT NULL`,
+      `SELECT ac.decimals
+       FROM v3.asset_contract ac
+       JOIN v3.chain c ON c.id = ac.chain_id
+       WHERE c.name = $1
+         AND ac.verified_at IS NOT NULL
+         AND (
+           ($2 = '' AND ac.address IS NULL)
+           OR ac.address = $2
+           OR (left(ac.address, 2) = '0x' AND lower(ac.address) = lower($2))
+         )
+       ORDER BY ac.id
+       LIMIT 1`,
       [row.chain, row.contractAddress],
     );
     const kyber = await quoteKyber(row.chain, row.contractAddress, decimal.rows[0]?.decimals ?? null, deadline);

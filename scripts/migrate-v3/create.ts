@@ -11,7 +11,8 @@ const V3_RELATIONS = new Set([
   "exchange", "market", "chain", "data_source", "chain_source_ref", "asset", "asset_contract",
   "asset_contract_source", "logo_file", "logo", "exchange_ticker", "exchange_asset_name", "listing",
   "listing_daily", "announcement", "announcement_asset", "dex_check", "alpha_batch", "alpha_batch_item",
-  "run", "run_source", "source_cursor", "review_item", "app_setting", "listing_current", "dex_check_latest",
+  "run", "run_source", "source_cursor", "review_item", "app_setting", "nobitex_content", "rango_token",
+  "listing_current", "dex_check_latest",
 ]);
 
 /** Qualify tables and enum types so a transaction-mode pooler cannot land DDL in public. */
@@ -126,15 +127,15 @@ export async function createV3(pool: Pool, reset: boolean): Promise<void> {
       WHERE table_schema = 'v3'
       ORDER BY 1
     `);
-    if (tables.rows[0]?.n !== "24") {
-      throw new Error(`expected 24 v3 tables, found ${tables.rows[0]?.n}`);
+    if (tables.rows[0]?.n !== "26") {
+      throw new Error(`expected 26 v3 tables, found ${tables.rows[0]?.n}`);
     }
     const viewNames = views.rows.map((row) => row.name).join(",");
     if (viewNames !== "dex_check_latest,listing_current") {
       throw new Error(`unexpected v3 views: ${viewNames}`);
     }
     await client.query("COMMIT");
-    console.log("[v3] created 24 tables and 2 views in schema v3");
+    console.log("[v3] created 26 tables and 2 views in schema v3");
   } catch (error) {
     await client.query("ROLLBACK").catch(() => undefined);
     throw error;

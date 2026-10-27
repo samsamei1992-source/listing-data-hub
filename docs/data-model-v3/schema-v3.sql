@@ -349,6 +349,30 @@ CREATE TABLE app_setting (
   updated_at  timestamptz NOT NULL DEFAULT now()
 );
 
+-- Nobitex's content catalog (names, fa names, official listing dates). Not a listing.
+CREATE TABLE nobitex_content (
+  symbol        text PRIMARY KEY,
+  canonical     text NOT NULL,
+  name          text NOT NULL,
+  alt_symbol    text,
+  fa_name       text NOT NULL,
+  listing_at    timestamptz,
+  keywords      text,
+  to_be_listed  boolean NOT NULL,
+  categories    jsonb NOT NULL DEFAULT '[]',
+  fetched_at    timestamptz NOT NULL
+);
+CREATE INDEX nobitex_content_canonical_idx ON nobitex_content (canonical);
+
+-- Rango's published token list, cached so a checklist can answer "is this on Rango?" without refetching.
+CREATE TABLE rango_token (
+  blockchain  text NOT NULL,
+  address     text NOT NULL,
+  symbol      text NOT NULL DEFAULT '',
+  fetched_at  timestamptz NOT NULL,
+  PRIMARY KEY (blockchain, address)
+);
+
 -- ===== Convenience views =====
 CREATE VIEW listing_current AS
 SELECT l.id AS listing_id, e.code AS exchange, m.type AS market_type, m.local_name,

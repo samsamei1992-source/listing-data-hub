@@ -1,5 +1,4 @@
 import { getPool } from "./db";
-import { readSchema } from "./read-schema";
 import type { OverviewResponse } from "./types";
 
 type MarketRow = {
@@ -12,67 +11,6 @@ type MarketRow = {
   new30: string;
   new30_pairs: string;
 };
-
-const PUBLIC_MARKETS = `
-  WITH fresh AS (
-    SELECT exchange, market, MAX(last_seen) AS last_seen
-    FROM instruments
-    GROUP BY exchange, market
-  ),
-  pair AS (
-    SELECT
-      i.exchange,
-      i.market,
-      i.canonical,
-      COALESCE(p.exchange_listing_date, p.first_seen) AS display_date
-    FROM instruments i
-    JOIN fresh f
-      ON f.exchange = i.exchange
-     AND f.market = i.market
-     AND f.last_seen = i.last_seen
-    JOIN presence p
-      ON p.exchange = i.exchange
-     AND p.market = i.market
-     AND p.base = i.base
-  ),
-  live AS (
-    SELECT exchange, market, canonical, MIN(display_date) AS display_date
-    FROM pair
-    GROUP BY exchange, market, canonical
-  ),
-  pair_counts AS (
-    SELECT
-      exchange,
-      market,
-      COUNT(*)::text AS pairs,
-      COUNT(*) FILTER (
-        WHERE display_date >= ((CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date - 7)
-      )::text AS new7_pairs,
-      COUNT(*) FILTER (
-        WHERE display_date >= ((CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date - 30)
-      )::text AS new30_pairs
-    FROM pair
-    GROUP BY exchange, market
-  )
-  SELECT
-    live.exchange,
-    live.market,
-    COUNT(*)::text AS listed,
-    COALESCE(pair_counts.pairs, '0') AS pairs,
-    COUNT(*) FILTER (
-      WHERE live.display_date >= ((CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date - 7)
-    )::text AS new7,
-    COALESCE(pair_counts.new7_pairs, '0') AS new7_pairs,
-    COUNT(*) FILTER (
-      WHERE live.display_date >= ((CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date - 30)
-    )::text AS new30,
-    COALESCE(pair_counts.new30_pairs, '0') AS new30_pairs
-  FROM live
-  LEFT JOIN pair_counts
-    ON pair_counts.exchange = live.exchange
-   AND pair_counts.market = live.market
-  GROUP BY live.exchange, live.market, pair_counts.pairs, pair_counts.new7_pairs, pair_counts.new30_pairs
-`;
 
 const V3_MARKETS = `
   WITH active AS (
@@ -139,54 +77,45 @@ export async function loadOverview(): Promise<OverviewResponse> {
   const pool = getPool();
   const client = await pool.connect();
   try {
-    const schema = await readSchema();
-    const markets = await client.query<MarketRow>(schema === "v3" ? V3_MARKETS : PUBLIC_MARKETS);
+    const markets = await client.query<MarketRow>(V3_MARKETS);
 
     const asOf = await client.query<{ as_of: string | null }>(
-      schema === "v3"
-        ? `SELECT MAX(last_seen_on)::text AS as_of FROM v3.listing WHERE status = 'active'`
-        : `SELECT MAX(last_seen)::text AS as_of FROM instruments`,
+      `SELECT MAX(last_seen_on)::text AS as_of FROM v3.listing WHERE status = 'active'`,
     );
-    const sources = await client.query<{
-      source: string;
-      finished_at: Date | null;
-      row_count: number | null;
-    }>(`
-      SELECT DISTINCT ON (sr.source)
-        sr.source,
-        r.finished_at,
-        sr.row_count
-      FROM source_results sr
-      JOIN runs r ON r.id = sr.run_id
-      WHERE sr.status = 'ok' AND r.kind IN ('collect', 'seed')
-      ORDER BY sr.source, r.finished_at DESC NULLS LAST, r.id DESC
+    const runs = await client.query<{ finished_at: Date | null; detail: string | null }>(`
+      SELECT r.finished_at, rs.detail
+      FROM v3.run r
+      JOIN v3.run_source rs ON rs.run_id = r.id
+      WHERE r.job = 'listings'
+      ORDER BY r.finished_at DESC NULLS LAST, r.id DESC
     `);
+    const seen = new Set<string>();
+    const sources: { source: string; collectedAt: string | null; rowCount: number | null }[] = [];
+    for (const row of runs.rows) {
+      for (const line of (row.detail ?? "").split("\n")) {
+        const match = /^(.*) status=(ok|failed) row_count=(\d+|null) detail=/.exec(line);
+        if (!match || match[2] !== "ok" || !match[1] || seen.has(match[1])) continue;
+        seen.add(match[1]);
+        sources.push({
+          source: match[1],
+          collectedAt: row.finished_at ? row.finished_at.toISOString() : null,
+          rowCount: match[3] === "null" ? null : Number(match[3]),
+        });
+      }
+    }
 
-    const announcements = await client.query<{ exchange: string; count: string }>(
-      schema === "v3"
-        ? `
-          SELECT e.name AS exchange, COUNT(*)::text AS count
-          FROM v3.announcement a
-          JOIN v3.exchange e ON e.id = a.exchange_id
-          WHERE a.published_at >= NOW() - INTERVAL '7 days'
-          GROUP BY e.name
-        `
-        : `
-          SELECT exchange, COUNT(*)::text AS count
-          FROM announcements
-          WHERE published_at >= NOW() - INTERVAL '7 days'
-          GROUP BY exchange
-        `,
-    );
+    const announcements = await client.query<{ exchange: string; count: string }>(`
+      SELECT e.name AS exchange, COUNT(*)::text AS count
+      FROM v3.announcement a
+      JOIN v3.exchange e ON e.id = a.exchange_id
+      WHERE a.published_at >= NOW() - INTERVAL '7 days'
+      GROUP BY e.name
+    `);
 
     return {
       asOf: asOf.rows[0]?.as_of ? String(asOf.rows[0].as_of).slice(0, 10) : null,
       markets: marketsOf(markets.rows),
-      sources: sources.rows.map((row) => ({
-        source: row.source,
-        collectedAt: row.finished_at ? row.finished_at.toISOString() : null,
-        rowCount: row.row_count,
-      })),
+      sources,
       announcements7d: announcements.rows.map((row) => ({
         exchange: row.exchange,
         count: Number(row.count),

@@ -119,7 +119,7 @@ export async function loadSideFromV3(rows: V3ContractRow[]) {
   const chains = rows.map((row) => row.chain);
   const addresses = rows.map((row) => row.contractAddress);
 
-  const [decimals, dex, names, logos, fa, catalogCount, publicChecks, publicLogos] = await Promise.all([
+  const [decimals, dex, names, logos, fa, catalogCount] = await Promise.all([
     pool.query<{ chain: string; contract_address: string; decimals: number | null; note: string }>(
       `SELECT c.name AS chain, COALESCE(ac.address, '') AS contract_address, ac.decimals,
               COALESCE(ac.status_note, '') AS note
@@ -199,19 +199,6 @@ export async function loadSideFromV3(rows: V3ContractRow[]) {
     pool.query<{ n: string }>(
       `SELECT COUNT(*)::text AS n FROM v3.exchange_asset_name WHERE btrim(COALESCE(fa_name, '')) <> ''`,
     ),
-    pool.query<CheckShape>(
-      `SELECT canonical, chain, contract_address, onchain_name, onchain_symbol, name_note,
-              rango_supported, rango_route, rango_error, kyber_route, kyber_impact, kyber_dexes, kyber_error,
-              dex_pairs, dex_top_url, dex_top_dex, dex_liquidity, dex_volume, dex_created, dex_error, dex_capped, checked_at
-       FROM alpha_checks
-       WHERE canonical = ANY($1::text[])`,
-      [canonicals],
-    ),
-    pool.query<{ canonical: string; status: string; symbol: string; has_png: boolean; has_svg: boolean }>(
-      `SELECT canonical, status, symbol, png IS NOT NULL AS has_png, svg IS NOT NULL AND svg <> '' AS has_svg
-       FROM logo_assets WHERE canonical = ANY($1::text[])`,
-      [canonicals],
-    ),
   ]);
 
   try {
@@ -262,34 +249,7 @@ export async function loadSideFromV3(rows: V3ContractRow[]) {
     }
   }
 
-  for (const fresh of publicChecks.rows) {
-    const hit = [...byKey.values()].find(
-      (item) =>
-        item.canonical === fresh.canonical &&
-        item.chain === fresh.chain &&
-        sameAddress(item.contract_address, fresh.contract_address),
-    );
-    if (!hit) continue;
-    if (!fresh.checked_at) {
-      Object.assign(hit, blankCheck(hit.canonical, hit.chain, hit.contract_address));
-      continue;
-    }
-    if (!hit.checked_at || fresh.checked_at > hit.checked_at) {
-      const canonical = hit.canonical;
-      const chain = hit.chain;
-      const address = hit.contract_address;
-      Object.assign(hit, fresh);
-      hit.canonical = canonical;
-      hit.chain = chain;
-      hit.contract_address = address;
-    }
-  }
-
   const logoByCanonical = new Map(logos.rows.map((row) => [row.canonical, row]));
-  for (const row of publicLogos.rows) {
-    if (logoByCanonical.has(row.canonical)) continue;
-    logoByCanonical.set(row.canonical, { canonical: row.canonical, status: row.status, has_png: row.has_png, has_svg: row.has_svg });
-  }
 
   return {
     decimals,
