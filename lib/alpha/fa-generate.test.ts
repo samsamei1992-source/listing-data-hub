@@ -2,8 +2,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  englishText,
   generateFaName,
   isHoldoutSymbol,
+  isNonLatinTicker,
   learnLexicon,
   loadReference,
   normFa,
@@ -86,6 +88,63 @@ test("a listed ticker keeps the exchange, and a new ticker is generated", () => 
   assert.equal(fresh.faSymbolSource, "generated");
   assert.equal(fresh.faName, "نیو پروتکل");
   assert.equal(fresh.faSymbol, "زد زد ان ای دابلیو");
+});
+
+test("a non-Latin ticker is named only from an English name we already have", () => {
+  assert.equal(isNonLatinTicker("龙虾"), true);
+  assert.equal(isNonLatinTicker("人生K线"), true);
+  assert.equal(isNonLatinTicker("PEPE"), false);
+  assert.equal(englishText("人生K线"), "");
+  assert.equal(englishText("K"), "");
+
+  const blank = resolveFa({
+    canonical: "龙虾",
+    onchainName: "",
+    liveName: "",
+    liveSymbol: "",
+    liveSource: "generated",
+    liveEn: "",
+  });
+  assert.equal(blank.faName, "");
+  assert.equal(blank.faSymbol, "");
+  assert.equal(blank.enName, "");
+
+  const strayLetter = resolveFa({
+    canonical: "人生K线",
+    onchainName: "人生K线",
+    liveName: "",
+    liveSymbol: "",
+    liveSource: "generated",
+    liveEn: "人生K线",
+  });
+  assert.equal(strayLetter.faName, "");
+  assert.equal(strayLetter.faSymbol, "");
+
+  const named = resolveFa({
+    canonical: "哈基米",
+    onchainName: "",
+    liveName: "",
+    liveSymbol: "",
+    liveSource: "generated",
+    liveEn: "Hakimi",
+  });
+  assert.equal(named.faSource, "generated");
+  assert.equal(named.enName, "Hakimi");
+  assert.ok(named.faName.length > 0);
+  assert.equal(named.faSymbol, "");
+
+  const listed = resolveFa({
+    canonical: "币安人生",
+    onchainName: "",
+    liveName: "",
+    liveSymbol: "",
+    liveSource: "generated",
+    liveEn: "",
+  });
+  assert.equal(listed.faSource, "nobitex");
+  assert.equal(listed.faName, "بایننس لایف");
+  assert.equal(listed.enName, "BinanceLife");
+  assert.equal(listed.faSymbol, "");
 });
 
 function ratio(left: string, right: string): number {

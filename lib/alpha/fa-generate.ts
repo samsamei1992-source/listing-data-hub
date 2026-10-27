@@ -87,6 +87,19 @@ function hasPersian(value: string): boolean {
   return PERSIAN.test(value);
 }
 
+/** Chinese and other CJK tickers. A stray Latin letter inside one (`人生K线`) does not make it Latin. */
+export function isNonLatinTicker(symbol: string): boolean {
+  return /[\u3400-\u9fff]/.test(symbol);
+}
+
+/** An English name we already stored. CJK text and single letters are not names. */
+export function englishText(value: string | null | undefined): string {
+  const trimmed = (value ?? "").trim();
+  if (!/[A-Za-z]{2,}/.test(trimmed)) return "";
+  if (/[\u3400-\u9fff]/.test(trimmed)) return "";
+  return trimmed;
+}
+
 function pureFa(value: string): boolean {
   return PERSIAN.test(value) && !/[A-Za-z0-9()]/.test(value);
 }
@@ -479,16 +492,25 @@ export function resolveFa(input: {
   liveEn: string;
 }): FaChoice {
   const canonical = input.canonical.trim().toUpperCase();
+  const nonLatin = isNonLatinTicker(canonical);
   const ref = referenceFor(canonical);
-  const enName = input.liveEn.trim() || ref?.enName || "";
+  // A non-Latin ticker is not an English name. Use only names we already collected.
+  const enName = nonLatin
+    ? englishText(input.liveEn) || englishText(ref?.enName) || englishText(input.onchainName)
+    : input.liveEn.trim() || ref?.enName || "";
   let faName = "";
   let faSource = "generated";
   if (hasPersian(input.liveName)) {
     faName = input.liveName.trim();
     faSource = input.liveSource;
-  } else if (ref) {
+  } else if (ref && hasPersian(ref.faName)) {
     faName = ref.faName;
     faSource = ref.source;
+  } else if (nonLatin) {
+    if (enName) {
+      faName = byName().get(normEn(enName)) || generateFaName(enName, enName);
+      faSource = "generated";
+    }
   } else {
     const english = input.onchainName.trim() || enName || canonical;
     faName = byName().get(normEn(english)) || generateFaName(english, canonical);
@@ -496,7 +518,7 @@ export function resolveFa(input: {
   const publishedSymbol = hasPersian(input.liveSymbol);
   return {
     faName,
-    faSymbol: publishedSymbol ? input.liveSymbol.trim() : spellSymbol(canonical),
+    faSymbol: publishedSymbol ? input.liveSymbol.trim() : nonLatin ? "" : spellSymbol(canonical),
     faSource,
     faSymbolSource: publishedSymbol ? input.liveSource : "generated",
     enName,

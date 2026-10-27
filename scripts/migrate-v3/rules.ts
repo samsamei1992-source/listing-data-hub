@@ -259,6 +259,12 @@ export function labelSource(label: string): string | null {
 
 export const KNOWN_CONTRACT_SOURCES = new Set(["binance-alpha", "gate", "bitget", "coingecko"]);
 
+/** Old ticker → current ticker. Used when source counts tie, and to keep a rebrand whose only CoinGecko row is flagged ambiguous (FXS → FRAX). */
+export const NEWER_TICKER: Record<string, string> = {
+  RNDR: "RENDER",
+  FXS: "FRAX",
+};
+
 export function assertRules(): void {
   const expect = (actual: unknown, expected: unknown, label: string) => {
     if (actual !== expected) throw new Error(`${label}: ${String(actual)}`);
@@ -285,6 +291,10 @@ export function assertRules(): void {
   expect(chainByDisplay("BTRBTC")?.id, "bitlayer", "BTRBTC");
   expect(chainByDisplay("sophon")?.id, "sophon", "sophon");
   expect(chainByDisplay("chain:4663"), null, "numeric chain id");
+  expect(chainByDisplay("MNT")?.id, "mantle", "MNT");
+  expect(chainByDisplay("bouncebit")?.id, "bouncebit", "bouncebit");
+  expect(NEWER_TICKER.FXS, "FRAX", "FRAX rebrand");
+  expect(NEWER_TICKER.RNDR, "RENDER", "RENDER rebrand");
   const ids = new Set<string>();
   for (const chain of CHAINS) {
     if (!/^[a-z0-9_]+$/.test(chain.id)) throw new Error(`chain id ${chain.id}`);

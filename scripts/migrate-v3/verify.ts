@@ -197,7 +197,7 @@ export async function verifyV3(pool: Pool): Promise<VerifyReport> {
               (SELECT COUNT(*) FROM v3.review_item WHERE kind = 'cursor_grain')::text AS detail`,
     );
     await add(
-      "asset count equals distinct canonicals",
+      "asset count equals canonicals minus merged aliases plus exchange-only assets",
       `WITH symbols AS (
          SELECT canonical FROM public.instruments
          UNION SELECT canonical FROM public.presence
@@ -206,9 +206,22 @@ export async function verifyV3(pool: Pool): Promise<VerifyReport> {
          UNION SELECT canonical FROM public.selection_tokens
          UNION SELECT canonical FROM public.logo_assets
          UNION SELECT canonical FROM public.alpha_checks
+       ),
+       canon AS (
+         SELECT canonical FROM symbols WHERE canonical IS NOT NULL AND btrim(canonical) <> ''
+       ),
+       alias AS (
+         SELECT DISTINCT alias AS symbol
+         FROM v3.review_item r, LATERAL jsonb_array_elements_text(r.payload->'aliases') AS alias
+         WHERE r.kind = 'asset_alias' AND r.status = 'resolved'
+       ),
+       exchange_only AS (
+         SELECT a.id FROM v3.asset a WHERE NOT EXISTS (SELECT 1 FROM canon c WHERE c.canonical = a.symbol)
        )
-       SELECT (SELECT COUNT(*) FROM v3.asset) = (SELECT COUNT(*) FROM symbols WHERE canonical IS NOT NULL AND btrim(canonical) <> '') AS ok,
-              (SELECT COUNT(*) FROM v3.asset)::text || ' assets / ' || (SELECT COUNT(*) FROM symbols WHERE canonical IS NOT NULL AND btrim(canonical) <> '')::text || ' canonicals' AS detail`,
+       SELECT (SELECT COUNT(*) FROM v3.asset)
+              = (SELECT COUNT(*) FROM canon) - (SELECT COUNT(*) FROM alias) + (SELECT COUNT(*) FROM exchange_only) AS ok,
+              (SELECT COUNT(*) FROM v3.asset)::text || ' assets / ' || (SELECT COUNT(*) FROM canon)::text || ' canonicals - '
+              || (SELECT COUNT(*) FROM alias)::text || ' aliases + ' || (SELECT COUNT(*) FROM exchange_only)::text || ' exchange-only' AS detail`,
     );
     await add(
       "v3.chain has one row per seeded chain",
@@ -224,11 +237,20 @@ export async function verifyV3(pool: Pool): Promise<VerifyReport> {
       `SELECT COUNT(*) = 0 AS ok, COUNT(*)::text AS detail FROM v3.review_item WHERE kind = 'snapshot_run_unmatched'`,
     );
     await add(
-      "unknown_chain is only an unidentifiable chain id",
+      "unknown_chain is an id, an empty dex chain, or a name that was not seeded",
       `SELECT COUNT(*) = 0 AS ok, COUNT(*)::text AS detail
        FROM v3.review_item
        WHERE kind = 'unknown_chain'
-         AND COALESCE(payload->>'chain', '') !~ '^chain:(ct_)?[0-9]+$'`,
+         AND NOT (
+           COALESCE(payload->>'chain', '') ~ '^chain:(ct_)?[0-9]+$'
+           OR (subject_table = 'dex_check' AND btrim(COALESCE(payload->>'chain', '')) = '')
+           OR (
+             btrim(COALESCE(payload->>'chain', '')) <> ''
+             AND COALESCE(payload->>'chain', '') !~ '^chain:(ct_)?[0-9]+$'
+             AND NOT (payload->>'chain' = ANY($1::text[]))
+           )
+         )`,
+      [displays],
     );
     await add(
       "listing_daily.run_id points at a listings run when set",
@@ -276,10 +298,27 @@ export async function verifyV3(pool: Pool): Promise<VerifyReport> {
          FROM public.token_contracts t
          JOIN display d ON d.display = t.chain
          JOIN v3.asset_contract c ON c.chain_id = d.chain_id AND c.address IS NOT DISTINCT FROM NULLIF(t.contract_address, '')
-         JOIN v3.asset a ON a.id = c.asset_id AND a.symbol = t.canonical
+         JOIN v3.asset a ON a.id = c.asset_id
          WHERE t.source IN ('binance-alpha', 'gate', 'bitget', 'coingecko')
            AND btrim(t.contract_address) <> ''
            AND c.kind = 'token'
+           AND (
+             a.symbol = t.canonical
+             OR EXISTS (
+               SELECT 1 FROM v3.review_item r
+               WHERE r.kind = 'asset_alias' AND r.status = 'resolved'
+                 AND r.payload->>'winner' = a.symbol
+                 AND r.payload->'aliases' ? t.canonical
+             )
+           )
+           AND NOT EXISTS (
+             SELECT 1 FROM v3.review_item dropped
+             WHERE dropped.kind = 'ambiguous_contract_claim'
+               AND dropped.payload->>'canonical' = t.canonical
+               AND dropped.payload->>'source' = t.source
+               AND dropped.payload->>'chainId' = d.chain_id
+               AND dropped.payload->>'address' = t.contract_address
+           )
        )
        SELECT (SELECT COUNT(*) FROM v3.asset_contract_source s JOIN v3.asset_contract c ON c.id = s.asset_contract_id WHERE c.kind = 'token')
               = (SELECT COUNT(*) FROM inserted_rows) AS ok,
@@ -359,15 +398,22 @@ export async function verifyV3(pool: Pool): Promise<VerifyReport> {
        WHERE kind IN ('kyber_dex_list', 'rango_cache', 'run_source_collision', 'ticker_collision')`,
     );
     await add(
-      "kyber dex_names are set and top_dex is null",
+      "kyber dex_names are set and top_dex is null on the latest check",
       `WITH display AS (
          SELECT * FROM unnest($1::text[], $2::text[]) AS row(display, chain_id)
+       ),
+       latest_check AS (
+         SELECT DISTINCT ON (d.chain_id, NULLIF(a.contract_address, ''))
+           a.contract_address, a.kyber_dexes, d.chain_id
+         FROM public.alpha_checks a
+         JOIN display d ON d.display = a.chain
+         WHERE btrim(COALESCE(a.contract_address, '')) <> ''
+         ORDER BY d.chain_id, NULLIF(a.contract_address, ''), a.checked_at DESC NULLS LAST
        )
        SELECT COUNT(*) = 0 AS ok, COUNT(*)::text AS detail
-       FROM public.alpha_checks a
-       JOIN display d ON d.display = a.chain
-       JOIN v3.asset_contract c ON c.chain_id = d.chain_id AND c.address = NULLIF(a.contract_address, '')
-       JOIN v3.dex_check x ON x.asset_contract_id = c.id
+       FROM latest_check a
+       JOIN v3.asset_contract c ON c.chain_id = a.chain_id AND c.address = NULLIF(a.contract_address, '')
+       JOIN v3.dex_check_latest x ON x.asset_contract_id = c.id
        JOIN v3.data_source s ON s.id = x.data_source_id AND s.code = 'kyberswap'
        WHERE btrim(a.kyber_dexes) <> ''
          AND (x.dex_names IS NULL OR cardinality(x.dex_names) = 0 OR x.top_dex IS NOT NULL)`,
@@ -402,28 +448,42 @@ export async function verifyV3(pool: Pool): Promise<VerifyReport> {
          AND NOT EXISTS (
            SELECT 1 FROM v3.logo g
            JOIN v3.asset a ON a.id = g.asset_id
-           WHERE a.symbol = src.canonical AND g.status = 'missing'
+           WHERE g.status = 'missing'
+             AND (
+               a.symbol = src.canonical
+               OR EXISTS (
+                 SELECT 1 FROM v3.review_item r
+                 WHERE r.kind = 'asset_alias' AND r.status = 'resolved'
+                   AND r.payload->>'winner' = a.symbol
+                   AND r.payload->'aliases' ? src.canonical
+               )
+             )
          )`,
     );
     await add(
-      "fresh inserted pairs are active and stale inserted pairs are disappeared",
-      `WITH fresh AS (
-         SELECT exchange, market, MAX(last_seen) AS last_seen
-         FROM public.instruments GROUP BY exchange, market
+      "fresh inserted pairs are active and stale inserted pairs are delisted",
+      `WITH paired AS (
+         SELECT l.id, l.market_id, l.status::text AS status, l.delisted_origin::text AS origin,
+           CASE WHEN p.base IS NULL THEN i.last_seen ELSE GREATEST(i.last_seen, p.last_seen) END AS last_seen_on
+         FROM v3.listing l
+         JOIN v3.exchange e ON e.id = l.exchange_id
+         JOIN v3.market m ON m.id = l.market_id
+         JOIN public.instruments i ON i.exchange = e.name AND i.market = m.type::text AND i.symbol = l.symbol
+         LEFT JOIN public.presence p
+           ON p.exchange = i.exchange AND p.market = i.market AND p.base = i.base AND p.canonical = i.canonical
        ),
-       paired AS (
-         SELECT (i.last_seen = f.last_seen) AS is_fresh
-         FROM public.instruments i
-         JOIN fresh f USING (exchange, market)
-         JOIN v3.exchange e ON e.name = i.exchange
-         JOIN v3.market m ON m.exchange_id = e.id AND m.type::text = i.market
-         JOIN v3.listing l ON l.market_id = m.id AND l.symbol = i.symbol
+       marked AS (
+         SELECT *, last_seen_on = MAX(last_seen_on) OVER (PARTITION BY market_id) AS is_fresh
+         FROM paired
        )
        SELECT
-         (SELECT COUNT(*) FROM paired WHERE is_fresh) = (SELECT COUNT(*) FROM v3.listing WHERE status = 'active')
-         AND (SELECT COUNT(*) FROM paired WHERE NOT is_fresh) = (SELECT COUNT(*) FROM v3.listing WHERE status = 'delisted' AND delisted_origin = 'disappeared')
+         COUNT(*) FILTER (WHERE is_fresh AND status <> 'active') = 0
+         AND COUNT(*) FILTER (WHERE NOT is_fresh AND NOT (status = 'delisted' AND origin IN ('disappeared', 'announcement'))) = 0
+         AND COUNT(*) FILTER (WHERE is_fresh) = (SELECT COUNT(*) FROM v3.listing WHERE status = 'active')
+         AND COUNT(*) FILTER (WHERE NOT is_fresh) = (SELECT COUNT(*) FROM v3.listing WHERE status = 'delisted' AND delisted_origin IN ('disappeared', 'announcement'))
          AS ok,
-         (SELECT COUNT(*) FROM paired WHERE is_fresh)::text || ' fresh / ' || (SELECT COUNT(*) FROM paired WHERE NOT is_fresh)::text || ' stale' AS detail`,
+         COUNT(*) FILTER (WHERE is_fresh)::text || ' fresh / ' || COUNT(*) FILTER (WHERE NOT is_fresh)::text || ' stale' AS detail
+       FROM marked`,
     );
     await add(
       "delisted listings have a date and an origin",
@@ -511,9 +571,111 @@ export async function verifyV3(pool: Pool): Promise<VerifyReport> {
        WHERE en_name IS NULL AND fa_name IS NULL AND fa_symbol IS NULL`,
     );
     await add(
-      "alpha_batch_item equals selection_tokens",
-      `SELECT (SELECT COUNT(*) FROM v3.alpha_batch_item) = (SELECT COUNT(*) FROM public.selection_tokens) AS ok,
-              (SELECT COUNT(*) FROM v3.alpha_batch_item)::text AS detail`,
+      "batch items plus folded and missing selections equal selection_tokens",
+      `SELECT (SELECT COUNT(*) FROM v3.alpha_batch_item)
+              + (SELECT COUNT(*) FROM v3.review_item WHERE kind = 'selection_alias')
+              + (SELECT COUNT(*) FROM v3.review_item WHERE kind = 'selection_asset_missing')
+              = (SELECT COUNT(*) FROM public.selection_tokens) AS ok,
+              (SELECT COUNT(*) FROM v3.alpha_batch_item)::text || ' items + '
+              || (SELECT COUNT(*) FROM v3.review_item WHERE kind = 'selection_alias')::text || ' aliases + '
+              || (SELECT COUNT(*) FROM v3.review_item WHERE kind = 'selection_asset_missing')::text || ' missing' AS detail`,
+    );
+    await add(
+      "fa_catalog_unmatched is not queued",
+      `SELECT COUNT(*) = 0 AS ok, COUNT(*)::text AS detail FROM v3.review_item WHERE kind = 'fa_catalog_unmatched'`,
+    );
+    await add(
+      "generated_empty is not raised for a CJK ticker",
+      `SELECT COUNT(*) = 0 AS ok, COUNT(*)::text AS detail
+       FROM v3.review_item
+       WHERE kind = 'generated_empty' AND COALESCE(payload->>'symbol', '') ~ '[㐀-鿿]'`,
+    );
+    await add(
+      "a generated CJK name came from a stored English name",
+      `SELECT COUNT(*) = 0 AS ok, COUNT(*)::text AS detail
+       FROM v3.exchange_asset_name n
+       JOIN v3.asset a ON a.id = n.asset_id
+       WHERE n.origin::text = 'generated'
+         AND a.symbol ~ '[㐀-鿿]'
+         AND (n.fa_name IS NULL OR n.en_name IS NULL OR n.en_name !~ '[A-Za-z]{2,}' OR n.en_name ~ '[㐀-鿿]')`,
+    );
+    await add(
+      "no duplicate contract address",
+      `SELECT COUNT(*) = 0 AS ok, COUNT(*)::text AS detail FROM (
+         SELECT chain_id, address FROM v3.asset_contract
+         WHERE address IS NOT NULL
+         GROUP BY chain_id, address HAVING COUNT(*) > 1
+       ) dup`,
+    );
+    await add(
+      "an open shared_contract has no asset_contract",
+      `SELECT COUNT(*) = 0 AS ok, COUNT(*)::text AS detail
+       FROM v3.review_item r
+       JOIN v3.asset_contract c
+         ON c.chain_id = r.payload->>'chainId' AND c.address = r.payload->>'address'
+       WHERE r.kind = 'shared_contract' AND r.status = 'open'`,
+    );
+    await add(
+      "alias symbols are not assets and the winner exists",
+      `SELECT COUNT(*) = 0 AS ok, COUNT(*)::text AS detail
+       FROM v3.review_item r
+       CROSS JOIN LATERAL jsonb_array_elements_text(r.payload->'aliases') AS alias(symbol)
+       WHERE r.kind = 'asset_alias' AND r.status = 'resolved'
+         AND (
+           NOT EXISTS (SELECT 1 FROM v3.asset winner WHERE winner.symbol = r.payload->>'winner')
+           OR EXISTS (SELECT 1 FROM v3.asset aliased WHERE aliased.symbol = alias.symbol)
+         )`,
+    );
+    await add(
+      "a dropped ambiguous claim is attached to the asset that owns the contract",
+      `SELECT COUNT(*) = 0 AS ok, COUNT(*)::text AS detail
+       FROM v3.review_item r
+       WHERE r.kind = 'ambiguous_contract_claim' AND r.status = 'resolved'
+         AND COALESCE(r.payload->>'attached', '') <> ''
+         AND NOT EXISTS (
+           SELECT 1
+           FROM v3.asset a
+           JOIN v3.asset_contract c ON c.asset_id = a.id
+           WHERE a.symbol = r.payload->>'attached'
+             AND c.chain_id = r.payload->>'chainId'
+             AND c.address = r.payload->>'address'
+         )`,
+    );
+    await add(
+      "non-ambiguous co-claimants of an inserted contract are that asset",
+      `WITH display AS (
+         SELECT * FROM unnest($1::text[], $2::text[]) AS row(display, chain_id)
+       ),
+       claims AS (
+         SELECT d.chain_id, t.contract_address AS address, t.canonical
+         FROM public.token_contracts t
+         JOIN display d ON d.display = t.chain
+         WHERE btrim(t.contract_address) <> ''
+           AND NOT (t.source = 'coingecko' AND t.ambiguous)
+       ),
+       multi AS (
+         SELECT chain_id, address FROM (
+           SELECT d.chain_id, t.contract_address AS address, t.canonical
+           FROM public.token_contracts t
+           JOIN display d ON d.display = t.chain
+           WHERE btrim(t.contract_address) <> ''
+         ) raw
+         GROUP BY chain_id, address
+         HAVING COUNT(DISTINCT canonical) > 1
+       )
+       SELECT COUNT(*) = 0 AS ok, COUNT(*)::text AS detail
+       FROM claims c
+       JOIN multi m USING (chain_id, address)
+       JOIN v3.asset_contract ac ON ac.chain_id = c.chain_id AND ac.address = c.address
+       JOIN v3.asset owner ON owner.id = ac.asset_id
+       WHERE owner.symbol IS DISTINCT FROM c.canonical
+         AND NOT EXISTS (
+           SELECT 1 FROM v3.review_item r
+           WHERE r.kind = 'asset_alias' AND r.status = 'resolved'
+             AND r.payload->>'winner' = owner.symbol
+             AND r.payload->'aliases' ? c.canonical
+         )`,
+      [displays, chainIds],
     );
     await add(
       "batch items have no contract and are pending",
