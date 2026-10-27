@@ -14,7 +14,13 @@ function migrationDatabaseUrl(): string {
 }
 
 function databaseHost(connectionString: string): string {
-  return new URL(connectionString).host;
+  const url = new URL(connectionString);
+  if (url.hostname.toLowerCase().includes("-pooler")) {
+    throw new Error(
+      `Refusing host ${url.host}. The v3 migration keeps temporary tables for one transaction, and a -pooler endpoint drops them. Use the direct database host.`,
+    );
+  }
+  return url.host;
 }
 
 async function main(): Promise<void> {

@@ -1,7 +1,8 @@
 import type { Pool, PoolClient } from "pg";
 import { symbolsMatch } from "../../lib/alpha/text";
 import { englishText, isNonLatinTicker, normFa, resolveFa, useNobitexNames } from "../../lib/alpha/fa-generate";
-import { planIdentity, type IdentityPlan } from "./identity";
+import { normAddress, planIdentity, type IdentityPlan } from "./identity";
+import { chooseMergedCatalogName, groupsShareOneContract, sameSpelling } from "./name-fold";
 import { canonicalBase } from "../../lib/collector/aliases";
 import { classifyNobitexSymbol, nobitexCanonical, nobitexDisplayFaName } from "../../lib/collector/nobitex-content";
 import { isNativeAsset } from "../../lib/collector/chains";
@@ -363,10 +364,6 @@ async function readIdentityPlan(client: PoolClient): Promise<IdentityPlan> {
 type PlannedCollision = { symbol: string; names: string[] };
 export type NameCollision = PlannedCollision & { assetId: string };
 
-function nameKey(value: string): string {
-  return value.toLowerCase().replace(/[^a-z0-9]+/g, "");
-}
-
 function coinGeckoStyle(value: string): number {
   const letters = value.replace(/[^A-Za-z]/g, "");
   return /[a-z]/.test(letters) && /[A-Z]/.test(letters) ? 2 : 0;
@@ -392,7 +389,7 @@ async function planAssetNames(
   const symbols = [...new Set(canonicals.rows.map((row) => row.canonical))];
   const symbolSet = new Set(symbols);
 
-  type Spelling = { text: string; sources: Set<string> };
+  type Spelling = { text: string; sources: Set<string>; canonicals: Set<string> };
   const names = new Map<string, Map<string, Spelling>>();
   const fold = (symbol: string) => aliases.get(symbol) ?? symbol;
   const addName = (symbol: string, name: string, source: string) => {
@@ -400,8 +397,9 @@ async function planAssetNames(
     if (!trimmed || !symbolSet.has(symbol)) return;
     const target = fold(symbol);
     const spellings = names.get(target) ?? new Map<string, Spelling>();
-    const spelling = spellings.get(trimmed) ?? { text: trimmed, sources: new Set<string>() };
+    const spelling = spellings.get(trimmed) ?? { text: trimmed, sources: new Set<string>(), canonicals: new Set<string>() };
     spelling.sources.add(source);
+    spelling.canonicals.add(symbol);
     spellings.set(trimmed, spelling);
     names.set(target, spellings);
   };
@@ -419,11 +417,32 @@ async function planAssetNames(
   );
   for (const row of logoNames.rows) addName(row.canonical, row.name, "logo");
 
+  const contractRows = await client.query<{ canonical: string; chain: string; contract_address: string }>(
+    `SELECT canonical, chain, contract_address
+     FROM public.token_contracts
+     WHERE btrim(contract_address) <> ''`,
+  );
+  const contractsByCanonical = new Map<string, Set<string>>();
+  for (const row of contractRows.rows) {
+    if (placeholderAddress(row.contract_address)) continue;
+    const chain = chainByDisplay(row.chain);
+    if (!chain) continue;
+    const key = `${chain.id}\0${normAddress(row.contract_address)}`;
+    const set = contractsByCanonical.get(row.canonical) ?? new Set<string>();
+    set.add(key);
+    contractsByCanonical.set(row.canonical, set);
+  }
+
   const chosen: string[] = [];
   const collisions: PlannedCollision[] = [];
   let fallbacks = 0;
   let folded = 0;
   const winners = [...new Set(symbols.map((symbol) => fold(symbol)))];
+  const exchangeSources = (spelling: Spelling) => {
+    let count = 0;
+    for (const source of spelling.sources) if (source !== "logo") count += 1;
+    return count;
+  };
   for (const symbol of winners) {
     const spellings = [...(names.get(symbol)?.values() ?? [])];
     if (spellings.length === 0) {
@@ -431,39 +450,64 @@ async function planAssetNames(
       fallbacks += 1;
       continue;
     }
-    const groups = new Map<string, Spelling[]>();
-    for (const spelling of spellings) {
-      const key = nameKey(spelling.text);
-      if (!key) continue;
-      const group = groups.get(key) ?? [];
-      group.push(spelling);
-      groups.set(key, group);
-    }
-    if (groups.size === 0) {
+    const items = spellings.filter((spelling) => sameSpelling(spelling.text, spelling.text));
+    if (items.length === 0) {
       chosen.push(symbol);
       fallbacks += 1;
       continue;
     }
+    const parent = items.map((_, index) => index);
+    const find = (index: number): number => (parent[index] === index ? index : (parent[index] = find(parent[index] ?? index)));
+    const union = (left: number, right: number) => {
+      parent[find(left)] = find(right);
+    };
+    for (let i = 0; i < items.length; i += 1) {
+      for (let j = i + 1; j < items.length; j += 1) {
+        if (sameSpelling(items[i]?.text ?? "", items[j]?.text ?? "")) union(i, j);
+      }
+    }
+    const byRoot = new Map<number, Spelling[]>();
+    for (let i = 0; i < items.length; i += 1) {
+      const item = items[i];
+      if (!item) continue;
+      const root = find(i);
+      const group = byRoot.get(root) ?? [];
+      group.push(item);
+      byRoot.set(root, group);
+    }
+    const groups = [...byRoot.values()];
     const prefer = (left: Spelling, right: Spelling) => {
+      if (exchangeSources(right) !== exchangeSources(left)) return exchangeSources(right) - exchangeSources(left);
       if (right.sources.size !== left.sources.size) return right.sources.size - left.sources.size;
       if (coinGeckoStyle(right.text) !== coinGeckoStyle(left.text)) return coinGeckoStyle(right.text) - coinGeckoStyle(left.text);
       if (right.text.length !== left.text.length) return right.text.length - left.text.length;
       return left.text < right.text ? -1 : left.text > right.text ? 1 : 0;
     };
-    if (groups.size === 1) {
-      const group = [...([...groups.values()][0] ?? [])].sort(prefer);
+    const canonicalsOf = (group: Spelling[]) => {
+      const set = new Set<string>();
+      for (const spelling of group) for (const canonical of spelling.canonicals) set.add(canonical);
+      return set;
+    };
+    const sameAsset = groups.length > 1 && groupsShareOneContract(groups.map(canonicalsOf), contractsByCanonical);
+    if (groups.length === 1 || sameAsset) {
+      const group = groups.flat().sort(prefer);
       chosen.push(group[0]?.text ?? symbol);
       if (group.length > 1) folded += 1;
       continue;
     }
     chosen.push(symbol);
-    const representatives = [...groups.values()]
+    const representatives = groups
       .map((group) => [...group].sort(prefer)[0]?.text)
       .filter((text): text is string => Boolean(text))
       .sort();
     collisions.push({ symbol, names: representatives });
   }
-  if (reviews) console.log(`[v3] display names folded on case or punctuation: ${folded}; ticker collisions: ${collisions.length}`);
+  if (reviews) {
+    console.log(`[v3] display names folded: ${folded}; ticker collisions: ${collisions.length}`);
+    if (collisions.length) {
+      console.log(`[v3] ticker collisions remaining: ${collisions.map((row) => `${row.symbol} (${row.names.join(" / ")})`).join("; ")}`);
+    }
+  }
 
   return { symbols: winners, chosen, fallbacks, allSymbols: symbols, collisions };
 }
@@ -1769,7 +1813,14 @@ async function loadAnnouncements(client: PoolClient): Promise<void> {
 
 async function preferDelistings(client: PoolClient): Promise<void> {
   await client.query(`
-    WITH scoped AS (
+    WITH asset_markets AS (
+      SELECT t.asset_id, l.exchange_id, COUNT(DISTINCT m.type) AS market_types
+      FROM v3.listing l
+      JOIN v3.market m ON m.id = l.market_id
+      JOIN v3.exchange_ticker t ON t.id = l.exchange_ticker_id
+      GROUP BY t.asset_id, l.exchange_id
+    ),
+    scoped AS (
       SELECT l.id AS listing_id, l.status, l.last_seen_on, a.id AS announcement_id, a.published_at,
         ROW_NUMBER() OVER (PARTITION BY l.id ORDER BY a.published_at, a.id) AS rn
       FROM v3.listing l
@@ -1777,8 +1828,24 @@ async function preferDelistings(client: PoolClient): Promise<void> {
       JOIN v3.exchange_ticker t ON t.id = l.exchange_ticker_id
       JOIN v3.announcement a ON a.exchange_id = l.exchange_id AND a.category = 'delisting'
       JOIN v3.announcement_asset aa ON aa.announcement_id = a.id AND aa.asset_id = t.asset_id
+      JOIN asset_markets am ON am.asset_id = t.asset_id AND am.exchange_id = l.exchange_id
       WHERE a.published_at IS NOT NULL
-        AND (aa.market_type = m.type OR aa.market_type IS NULL)
+        AND (
+          COALESCE(
+            aa.market_type,
+            CASE a.subcategory
+              WHEN 'futures_delisting' THEN 'futures'::v3.market_type
+              WHEN 'spot_delisting' THEN 'spot'::v3.market_type
+              ELSE NULL
+            END
+          ) = m.type
+          OR (
+            aa.market_type IS NULL
+            AND a.subcategory IS DISTINCT FROM 'futures_delisting'
+            AND a.subcategory IS DISTINCT FROM 'spot_delisting'
+            AND am.market_types = 1
+          )
+        )
     )
     UPDATE v3.listing l
     SET delist_announcement_id = s.announcement_id,
@@ -1790,13 +1857,87 @@ async function preferDelistings(client: PoolClient): Promise<void> {
   await client.query(`
     INSERT INTO v3.review_item (kind, subject_table, subject_id, payload, detail)
     SELECT 'delist_still_trading', 'listing', l.id,
-      jsonb_build_object('listing_id', l.id, 'announcement_id', a.id, 'published_at', a.published_at, 'last_seen_on', l.last_seen_on),
+      jsonb_build_object(
+        'listing_id', l.id,
+        'announcement_id', a.id,
+        'exchange', e.name,
+        'market', m.type,
+        'symbol', l.symbol,
+        'published_at', a.published_at,
+        'last_seen_on', l.last_seen_on
+      ),
       'pair was still trading more than 14 days after the delisting announcement'
     FROM v3.listing l
     JOIN v3.announcement a ON a.id = l.delist_announcement_id
+    JOIN v3.exchange e ON e.id = l.exchange_id
+    JOIN v3.market m ON m.id = l.market_id
     WHERE l.status = 'active'
       AND l.last_seen_on > (a.published_at AT TIME ZONE 'UTC')::date + 14
   `);
+  const summary = await client.query<{
+    still: string;
+    skipped: string;
+    max_seen: string | null;
+    max_snap: string | null;
+  }>(`
+    WITH asset_markets AS (
+      SELECT t.asset_id, l.exchange_id, COUNT(DISTINCT m.type) AS market_types
+      FROM v3.listing l
+      JOIN v3.market m ON m.id = l.market_id
+      JOIN v3.exchange_ticker t ON t.id = l.exchange_ticker_id
+      GROUP BY t.asset_id, l.exchange_id
+    ),
+    skipped AS (
+      SELECT DISTINCT l.id
+      FROM v3.listing l
+      JOIN v3.market m ON m.id = l.market_id
+      JOIN v3.exchange_ticker t ON t.id = l.exchange_ticker_id
+      JOIN v3.announcement a ON a.exchange_id = l.exchange_id AND a.category = 'delisting'
+      JOIN v3.announcement_asset aa ON aa.announcement_id = a.id AND aa.asset_id = t.asset_id
+      JOIN asset_markets am ON am.asset_id = t.asset_id AND am.exchange_id = l.exchange_id
+      WHERE a.published_at IS NOT NULL
+        AND aa.market_type IS NULL
+        AND a.subcategory IS DISTINCT FROM 'futures_delisting'
+        AND a.subcategory IS DISTINCT FROM 'spot_delisting'
+        AND am.market_types > 1
+        AND l.delist_announcement_id IS DISTINCT FROM a.id
+    )
+    SELECT
+      (SELECT COUNT(*) FROM v3.review_item WHERE kind = 'delist_still_trading')::text AS still,
+      (SELECT COUNT(*) FROM skipped)::text AS skipped,
+      (SELECT MAX(last_seen_on)::text FROM v3.listing WHERE status = 'active') AS max_seen,
+      (SELECT MAX(snapshot_date)::text FROM public.snapshots) AS max_snap
+  `);
+  const row = summary.rows[0];
+  console.log(
+    `[v3] delist_still_trading: ${row?.still ?? "0"}; unscoped announcements not applied to multi-market assets: ${row?.skipped ?? "0"}`,
+  );
+  console.log(
+    `[v3] still-trading uses listing.last_seen_on (later of instruments.last_seen and presence.last_seen). Active means that date is the market's latest. Latest active last_seen_on: ${row?.max_seen ?? "none"}. Latest snapshot date: ${row?.max_snap ?? "none"}.`,
+  );
+  const examples = await client.query<{
+    exchange: string;
+    market: string;
+    symbol: string;
+    title: string;
+    published_at: Date;
+    last_seen_on: Date;
+  }>(`
+    SELECT e.name AS exchange, m.type::text AS market, l.symbol, a.title, a.published_at, l.last_seen_on
+    FROM v3.review_item r
+    JOIN v3.listing l ON l.id = r.subject_id
+    JOIN v3.exchange e ON e.id = l.exchange_id
+    JOIN v3.market m ON m.id = l.market_id
+    JOIN v3.announcement a ON a.id = (r.payload->>'announcement_id')::bigint
+    WHERE r.kind = 'delist_still_trading'
+    ORDER BY a.published_at, l.id
+    LIMIT 8
+  `);
+  for (const example of examples.rows) {
+    const published = example.published_at instanceof Date ? example.published_at.toISOString().slice(0, 10) : String(example.published_at).slice(0, 10);
+    const seen = example.last_seen_on instanceof Date ? example.last_seen_on.toISOString().slice(0, 10) : String(example.last_seen_on).slice(0, 10);
+    console.log(`[v3] delist_still_trading example: ${example.exchange} ${example.market} ${example.symbol} announced ${published} last seen ${seen} — ${example.title}`);
+  }
 }
 
 type NobitexNameBatch = {
@@ -2094,6 +2235,7 @@ async function loadNames(
   client: PoolClient,
   assets: Map<string, AssetRef>,
   reviews: Review[],
+  aliases: Map<string, string>,
 ): Promise<void> {
   const exchange = await client.query<{ id: number; code: string }>("SELECT id, code FROM v3.exchange");
   const byCode = new Map(exchange.rows.map((row) => [row.code, row.id]));
@@ -2112,8 +2254,15 @@ async function loadNames(
     contentActive = Number(contentCount.rows[0]?.n ?? 0) > 0;
   }
 
-  type NameBits = { faName: string | null; faSymbol: string | null; enName: string | null; checkedAt: Date; raw: unknown };
-  type Group = { exchangeId: number; assetId: string; rows: NameBits[] };
+  type NameBits = {
+    symbol: string;
+    faName: string | null;
+    faSymbol: string | null;
+    enName: string | null;
+    checkedAt: Date;
+    raw: unknown;
+  };
+  type Group = { exchangeId: number; exchangeCode: string; assetId: string; rows: NameBits[] };
   type Unmatched = NameBits & { exchangeId: number; exchangeCode: string; rawSymbol: string; canonical: string };
   const groups = new Map<string, Group>();
   const unmatched: Unmatched[] = [];
@@ -2137,6 +2286,7 @@ async function loadNames(
         exchangeCode: code,
         rawSymbol: row.symbol,
         canonical: symbol,
+        symbol,
         faName,
         faSymbol,
         enName,
@@ -2146,13 +2296,25 @@ async function loadNames(
       continue;
     }
     const key = `${exchangeId}\0${asset.id}`;
-    const group = groups.get(key) ?? { exchangeId, assetId: asset.id, rows: [] };
-    group.rows.push({ faName, faSymbol, enName, checkedAt: row.checked_at, raw: row });
+    const group = groups.get(key) ?? { exchangeId, exchangeCode: code, assetId: asset.id, rows: [] };
+    group.rows.push({ symbol, faName, faSymbol, enName, checkedAt: row.checked_at, raw: row });
     groups.set(key, group);
   }
 
   const nobitexId = byCode.get("nobitex");
   const clashAssets = new Set<string>();
+  const symbolById = new Map<string, string>();
+  for (const asset of assets.values()) symbolById.set(asset.id, asset.symbol);
+  const listedTickers = await client.query<{ exchange_id: number; asset_id: string; ticker: string }>(
+    "SELECT exchange_id, asset_id::text, ticker FROM v3.exchange_ticker",
+  );
+  const tickersByAsset = new Map<string, Set<string>>();
+  for (const row of listedTickers.rows) {
+    const key = `${row.exchange_id}\0${row.asset_id}`;
+    const set = tickersByAsset.get(key) ?? new Set<string>();
+    set.add(row.ticker.toUpperCase());
+    tickersByAsset.set(key, set);
+  }
   const exchangeIds: number[] = [];
   const assetIds: string[] = [];
   const enNames: Array<string | null> = [];
@@ -2164,6 +2326,27 @@ async function loadNames(
     const signature = (row: Group["rows"][number]) => JSON.stringify([row.faName, row.faSymbol, row.enName]);
     const distinct = new Set(group.rows.map(signature));
     if (distinct.size > 1) {
+      const merged = chooseMergedCatalogName(
+        group.rows,
+        symbolById.get(group.assetId) ?? "",
+        tickersByAsset.get(`${group.exchangeId}\0${group.assetId}`) ?? new Set<string>(),
+        aliases,
+      );
+      if (merged) {
+        for (const dropped of merged.dropped) {
+          console.log(
+            `[v3] fa name note: ${group.exchangeCode} kept ${merged.kept.symbol} "${merged.kept.faName ?? ""}" / "${merged.kept.enName ?? ""}"; dropped old ticker ${dropped.symbol} "${dropped.faName ?? ""}" / "${dropped.enName ?? ""}"`,
+          );
+        }
+        exchangeIds.push(group.exchangeId);
+        assetIds.push(group.assetId);
+        enNames.push(merged.kept.enName);
+        faNames.push(merged.kept.faName);
+        faSymbols.push(merged.kept.faSymbol);
+        origins.push("exchange");
+        updated.push(merged.updatedAt);
+        continue;
+      }
       if (group.exchangeId === nobitexId) clashAssets.add(group.assetId);
       for (const row of group.rows) {
         reviews.push({
@@ -2464,7 +2647,7 @@ export async function backfillV3(pool: Pool): Promise<number> {
     await loadAnnouncements(client);
     await preferDelistings(client);
     console.log("[v3] names");
-    await loadNames(client, assets, reviews);
+    await loadNames(client, assets, reviews, identity.aliases);
     console.log("[v3] batches");
     await loadBatches(client);
     await insertTickerCollisions(client, collisions);

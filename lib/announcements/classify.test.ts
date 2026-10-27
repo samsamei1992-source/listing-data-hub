@@ -70,4 +70,13 @@ test("the default filter is the shareable Nobitex view", () => {
   const listed = parseAnnouncementQuery(new URLSearchParams("listed=Wallex:margin"));
   assert.equal(listed.listedExchange, "Wallex");
   assert.equal(listed.listedMarket, "margin");
+  const alias = parseAnnouncementQuery(new URLSearchParams("listedExchange=Nobitex"));
+  assert.equal(alias.listedExchange, "Nobitex");
+  assert.equal(alias.listedMarket, null);
+  assert.equal(alias.excludeExchanges.length, 0);
+  const aliasMarket = parseAnnouncementQuery(new URLSearchParams("listedExchange=Wallex&listedMarket=spot"));
+  assert.equal(aliasMarket.listedExchange, "Wallex");
+  assert.equal(aliasMarket.listedMarket, "spot");
+  const listedWins = parseAnnouncementQuery(new URLSearchParams("listed=Wallex&listedExchange=Nobitex"));
+  assert.equal(listedWins.listedExchange, "Wallex");
 });

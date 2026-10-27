@@ -420,8 +420,19 @@ export async function verifyV3(pool: Pool): Promise<VerifyReport> {
     );
     await add(
       "png logo_file count equals logo_assets png bytes",
-      `SELECT (SELECT COUNT(*) FROM v3.logo_file WHERE variant = 'png') = (SELECT COUNT(*) FROM public.logo_assets WHERE png IS NOT NULL) AS ok,
-              (SELECT COUNT(*) FROM v3.logo_file WHERE variant = 'png')::text || ' files / ' || (SELECT COUNT(*) FROM public.logo_assets WHERE png IS NOT NULL)::text || ' assets' AS detail`,
+      `WITH folded AS (
+         SELECT DISTINCT COALESCE(direct.id, winner.id) AS asset_id, encode(sha256(l.png), 'hex') AS sha
+         FROM public.logo_assets l
+         LEFT JOIN v3.asset direct ON direct.symbol = l.canonical
+         LEFT JOIN v3.review_item r
+           ON r.kind = 'asset_alias' AND r.status = 'resolved' AND r.payload->'aliases' ? l.canonical
+         LEFT JOIN v3.asset winner ON winner.symbol = r.payload->>'winner'
+         WHERE l.png IS NOT NULL
+           AND l.status IN ('found', 'missing', 'ambiguous')
+           AND COALESCE(direct.id, winner.id) IS NOT NULL
+       )
+       SELECT (SELECT COUNT(*) FROM v3.logo_file WHERE variant = 'png') = (SELECT COUNT(*) FROM folded) AS ok,
+              (SELECT COUNT(*) FROM v3.logo_file WHERE variant = 'png')::text || ' files / ' || (SELECT COUNT(*) FROM folded)::text || ' distinct asset hashes' AS detail`,
     );
     await add(
       "svg logo_file count equals non-empty svg text",

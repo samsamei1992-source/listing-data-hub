@@ -64,15 +64,22 @@ export function isDefaultAnnouncementFilter(filter: AnnouncementFilter): boolean
 
 export function parseAnnouncementQuery(params: URLSearchParams): AnnouncementFilter {
   const page = Number(params.get("page") ?? "1");
-  const explicit = ["exchange", "exclude", "category", "token", "from", "to", "listed", "all"].some((key) =>
-    params.has(key),
+  const explicit = ["exchange", "exclude", "category", "token", "from", "to", "listed", "listedExchange", "listedMarket", "all"].some(
+    (key) => params.has(key),
   );
   if (!explicit) {
     return { ...defaultAnnouncementFilter(), page: Number.isFinite(page) && page > 0 ? Math.floor(page) : 1 };
   }
   const categoryRaw = params.get("category");
   const category = categoryRaw && CATEGORIES.has(categoryRaw as AnnouncementCategory) ? (categoryRaw as AnnouncementCategory) : null;
-  const listed = params.get("listed") ?? "";
+  const listedParam = params.get("listed");
+  const listedExchangeParam = params.get("listedExchange");
+  const listedMarketParam = params.get("listedMarket");
+  let listed = listedParam ?? "";
+  if (!listed && listedExchangeParam) {
+    const market = listedMarketParam && listedMarketParam !== "any" ? listedMarketParam : "";
+    listed = market ? `${listedExchangeParam}:${market}` : listedExchangeParam;
+  }
   const [listedExchangeRaw, listedMarketRaw] = listed.split(":");
   const listedExchange = names(listedExchangeRaw ?? "")[0] ?? null;
   const listedMarket = listedMarketRaw && ["spot", "futures", "margin", "alpha", "convert"].includes(listedMarketRaw) ? listedMarketRaw : null;
