@@ -247,8 +247,8 @@ CREATE INDEX dex_check_latest_idx ON dex_check (asset_contract_id, data_source_i
 
 
 -- ===== Nobitex Alpha workflow =====
--- Live data (logo, names, contracts, dex checks) keeps changing. A batch is the working list;
--- an export freezes exactly what was sent to Nobitex, so every export can be reproduced and audited.
+-- A batch is the working list of tokens to add. On export, each included item's x_* columns are filled
+-- with the exact values sent (logo by file version), so later changes to live data don't rewrite history.
 
 CREATE TYPE batch_status   AS ENUM ('draft','checking','ready','exported','listed','cancelled');
 CREATE TYPE item_decision  AS ENUM ('pending','include','exclude');
@@ -257,6 +257,7 @@ CREATE TABLE alpha_batch (                                             -- workin
   id          text PRIMARY KEY,                                        -- short id used in ?sel= URLs
   name        text NOT NULL DEFAULT '',
   status      batch_status NOT NULL DEFAULT 'draft',
+  exported_at timestamptz,                                             -- set once; to resend, start a new batch
   created_at  timestamptz NOT NULL DEFAULT now(),
   updated_at  timestamptz NOT NULL DEFAULT now()
 );
@@ -269,41 +270,25 @@ CREATE TABLE alpha_batch_item (                                        -- a toke
   decision           item_decision NOT NULL DEFAULT 'pending',
   decision_note      text,
   added_at           timestamptz NOT NULL DEFAULT now(),
+  -- frozen at export: exactly what was sent to Nobitex (live tables may change later)
+  x_chain_id         text REFERENCES chain(id),
+  x_contract_kind    contract_kind,
+  x_address          text,
+  x_decimals         smallint CHECK (x_decimals BETWEEN 0 AND 36),
+  x_symbol           text,
+  x_en_name          text,
+  x_fa_name          text,
+  x_fa_symbol        text,
+  x_fa_origin        value_origin,
+  x_logo_png_file_id bigint REFERENCES logo_file(id),
+  x_logo_svg_file_id bigint REFERENCES logo_file(id),
+  x_logo_cdn_path    text,
+  frozen_at          timestamptz,
+  CHECK (frozen_at IS NULL OR (decision = 'include' AND x_chain_id IS NOT NULL AND x_contract_kind IS NOT NULL
+         AND x_decimals IS NOT NULL AND x_symbol IS NOT NULL AND x_fa_name IS NOT NULL AND x_fa_symbol IS NOT NULL)),
+  CHECK (x_contract_kind IS NULL OR (x_contract_kind = 'native') = (x_address IS NULL)),
   UNIQUE NULLS NOT DISTINCT (alpha_batch_id, asset_id, asset_contract_id),
   FOREIGN KEY (asset_contract_id, asset_id) REFERENCES asset_contract (id, asset_id)
-);
-
-CREATE TABLE alpha_export (                                            -- one row each time a batch is exported
-  id              bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-  alpha_batch_id  text NOT NULL REFERENCES alpha_batch(id),
-  exported_at     timestamptz NOT NULL DEFAULT now(),
-  item_count      integer NOT NULL CHECK (item_count >= 0),
-  csv_sha256      text,
-  zip_sha256      text,
-  note            text
-);
-CREATE INDEX alpha_export_batch_idx ON alpha_export (alpha_batch_id, exported_at DESC);
-
-CREATE TABLE alpha_export_item (                                       -- frozen copy of exactly what was exported
-  alpha_export_id      bigint NOT NULL REFERENCES alpha_export(id) ON DELETE CASCADE,
-  alpha_batch_item_id  bigint NOT NULL REFERENCES alpha_batch_item(id),
-  asset_contract_id    bigint REFERENCES asset_contract(id),           -- live link, for reference only
-  -- token info as exported
-  chain_id             text NOT NULL REFERENCES chain(id),
-  contract_kind        contract_kind NOT NULL,
-  address              text,
-  decimals             smallint NOT NULL CHECK (decimals BETWEEN 0 AND 36),
-  symbol               text NOT NULL,
-  en_name              text NOT NULL,
-  fa_name              text NOT NULL,
-  fa_symbol            text NOT NULL,
-  fa_origin            value_origin NOT NULL,                          -- exchange | generated | manual
-  -- logo as exported (exact file versions)
-  logo_png_file_id     bigint REFERENCES logo_file(id),
-  logo_svg_file_id     bigint REFERENCES logo_file(id),
-  logo_cdn_path        text,
-  PRIMARY KEY (alpha_export_id, alpha_batch_item_id),
-  CHECK ((contract_kind = 'native') = (address IS NULL))
 );
 
 -- ===== Jobs & ops =====
