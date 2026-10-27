@@ -2,7 +2,7 @@ import type { Pool, PoolClient } from "pg";
 import { symbolsMatch } from "../../lib/alpha/text";
 import { englishText, isNonLatinTicker, normFa, resolveFa, useNobitexNames } from "../../lib/alpha/fa-generate";
 import { normAddress, planIdentity, type IdentityPlan } from "./identity";
-import { chooseMergedCatalogName, groupsShareOneContract, sameSpelling } from "./name-fold";
+import { chooseMergedCatalogName, clusterProjectNames, contractsDisagreeOnChain, groupsShareOneContract } from "./name-fold";
 import { canonicalBase } from "../../lib/collector/aliases";
 import { classifyNobitexSymbol, nobitexCanonical, nobitexDisplayFaName } from "../../lib/collector/nobitex-content";
 import { isNativeAsset } from "../../lib/collector/chains";
@@ -450,27 +450,24 @@ async function planAssetNames(
       fallbacks += 1;
       continue;
     }
-    const items = spellings.filter((spelling) => sameSpelling(spelling.text, spelling.text));
+    const items = spellings.filter((spelling) => spelling.text.trim());
     if (items.length === 0) {
       chosen.push(symbol);
       fallbacks += 1;
       continue;
     }
-    const parent = items.map((_, index) => index);
-    const find = (index: number): number => (parent[index] === index ? index : (parent[index] = find(parent[index] ?? index)));
-    const union = (left: number, right: number) => {
-      parent[find(left)] = find(right);
-    };
-    for (let i = 0; i < items.length; i += 1) {
-      for (let j = i + 1; j < items.length; j += 1) {
-        if (sameSpelling(items[i]?.text ?? "", items[j]?.text ?? "")) union(i, j);
-      }
+    const canonicals = new Set<string>();
+    for (const item of items) for (const canonical of item.canonicals) canonicals.add(canonical);
+    const contractBlock = contractsDisagreeOnChain([canonicals], contractsByCanonical);
+    if (contractBlock && reviews) {
+      console.log(`[v3] name rules skipped for ${symbol}: contracts differ on one chain`);
     }
+    const cluster = clusterProjectNames(symbol, items.map((item) => item.text), !contractBlock);
     const byRoot = new Map<number, Spelling[]>();
     for (let i = 0; i < items.length; i += 1) {
       const item = items[i];
       if (!item) continue;
-      const root = find(i);
+      const root = cluster[i] ?? i;
       const group = byRoot.get(root) ?? [];
       group.push(item);
       byRoot.set(root, group);
