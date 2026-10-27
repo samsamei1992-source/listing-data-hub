@@ -2,9 +2,11 @@
 
 Design only. [`schema-v3.sql`](schema-v3.sql) is the approved DDL (PostgreSQL 16, 26 tables, 2 views). The picture of that DDL is [`data-model-v3.svg`](data-model-v3.svg) and [`data-model-v3.png`](data-model-v3.png): primary keys in bold, foreign keys in italic, `*` = NOT NULL, `U` = unique. The cutover steps are in [`MIGRATION.md`](MIGRATION.md).
 
-v3.2 freezes each Alpha export. A batch is the working list. An export freezes the logo file ids, names, and check rows that were sent, so a later edit to the live logo or the live Persian name does not rewrite that export.
+v3.2 freezes each Alpha export. A batch is the working list. An export freezes the logo file ids and the names that were sent, so a later edit to the live logo or the live Persian name does not rewrite that export. A DEX check is not part of that freeze.
 
-`logo` and `logo_file` are Token identity, not Alpha workflow. In `schema-v3.sql` they follow `asset_contract_source`. The DDL comment is that logos belong to the token: `logo_file` is the immutable versions, `logo` is the current pointer and status. The tables and columns are unchanged from the draft that drew them inside Alpha. Only the grouping moved. The diagram draws both tables in the Token identity cluster. Alpha workflow is `alpha_batch`, `alpha_batch_item`, `dex_check`, `alpha_export`, and `alpha_export_item`. `alpha_export_item` stores the `logo_file` ids that were sent. It does not own those tables.
+`logo` and `logo_file` are Token identity. In `schema-v3.sql` they follow `asset_contract_source`. The DDL comment is that logos belong to the token: `logo_file` is the immutable versions, `logo` is the current pointer and status. The diagram draws both tables in the Token identity cluster. Alpha workflow is `alpha_batch`, `alpha_batch_item`, `alpha_export`, and `alpha_export_item`. `alpha_export_item` stores the `logo_file` ids that were sent. It does not own the logo tables, and it has no Kyber, Rango, or Dexscreener check ids.
+
+`dex_check` is the DEX markets group. DEX is its own market. The desk does not track every DEX token. A check runs on demand for any `asset_contract` already stored, and records whether that contract exists on a DEX plus liquidity, volume, and slippage (`price_impact_1k_pct`). One row is one contract, one provider, one check. `run_id` references `run`, and that job is `dex_checks` (`listings`, `networks`, `announcements`, and `logos` are the other legal jobs). The diagram draws `dex_check` in its own cluster, with a foreign key from `run`. The checklist can read `dex_check_latest` while it is open. The export does not store those rows.
 
 Nothing in this directory is applied. `lib/collector/schema.ts` stays the 17-table schema the app, the crons, and `scripts/migrate.ts` run today. A later change will switch readers and write a migration. This document is the map for that change.
 
@@ -84,7 +86,8 @@ Lookup tables: `exchange`, `market`, `chain`, `data_source`. `chain_source_ref` 
 - A mutable row has `created_at` and `updated_at`. Reference rows that are not updated in place have `created_at` only (`exchange`, `market`). `chain`, `data_source`, `asset_contract_source`, `exchange_ticker`, `announcement`, `logo`, `logo_file`, `dex_check`, `alpha_export`, `run`, `run_source`, and `listing_daily` do not carry both audit columns. `alpha_batch` does. `alpha_batch_item` has `added_at`. `review_item` has `created_at` and `resolved_at`. `dex_check`, `listing_daily`, `logo_file`, and `alpha_export_item` are facts that are not updated in place. `logo.checked_at` is when the pointer was recorded. `logo_file.fetched_at` is when that version was fetched.
 - `asset.symbol` is indexed and is not unique. Two projects may share a ticker. `asset_contract.kind` is `token` or `native`. `address` is null exactly when `kind = 'native'`. A partial unique index allows one native per chain. `UNIQUE (chain_id, address)` still makes one token contract belong to one asset. Postgres treats nulls as distinct in that unique constraint, so the partial index is what enforces a single native.
 - `listing` checks: `last_seen_on >= first_seen_on`; `listed_on` and `listed_on_origin` are both null or both set; `status = 'delisted'` exactly when `delisted_on` is set; `delisted_on` and `delisted_origin` are both null or both set; `delisted_origin = 'announcement'` requires `delist_announcement_id`. `suspended` still has a null delist date. `exchange_api` and `manual` are for later writers. This backfill uses `disappeared` and `announcement`.
-- `logo` and `logo_file` are Token identity, created after `asset_contract_source`. `logo` is the current pointer: `status`, optional `logo_file_id`, `cdn_path`, `on_cdn`, `checked_at`. `status = 'found'` requires a `logo_file_id` or `on_cdn`. `missing` means the lookup ran and stored nothing. The bytes live on `logo_file` (`content` `bytea`, SVG as UTF-8), which also requires `sha256` and allows `storage_url` later. A `logo_file` row requires `content` or `storage_url`. The same hash is not stored twice for one asset and variant. `alpha_export_item` points at the exact `logo_file` ids and `dex_check` ids used in that export. It does not follow `logo.logo_file_id` after the export, and it does not own the logo tables.
+- `logo` and `logo_file` are Token identity, created after `asset_contract_source`. `logo` is the current pointer: `status`, optional `logo_file_id`, `cdn_path`, `on_cdn`, `checked_at`. `status = 'found'` requires a `logo_file_id` or `on_cdn`. `missing` means the lookup ran and stored nothing. The bytes live on `logo_file` (`content` `bytea`, SVG as UTF-8), which also requires `sha256` and allows `storage_url` later. A `logo_file` row requires `content` or `storage_url`. The same hash is not stored twice for one asset and variant. `alpha_export_item` points at the exact `logo_file` ids used in that export. It does not follow `logo.logo_file_id` after the export, and it does not own the logo tables.
+- `dex_check` is DEX markets. It references `asset_contract` and, optionally, `run`. It does not reference `alpha_batch` or `alpha_export`. `run.job` is `listings`, `networks`, `announcements`, `logos`, or `dex_checks`.
 - `review_item` is the quarantine row. `kind` names the case, `payload` keeps the raw source, `subject_table` / `subject_id` point at a v3 row when one was inserted, and `status` moves `open` → `resolved` or `ignored` with `resolved_at` set. Every case this document used to call an exception is a `review_item`, not a file beside the migration.
 - Views `listing_current` and `dex_check_latest` are the read shapes for "the pair as of the latest day" and "the latest check per contract per provider". `listing_current` exposes `status`, so a delisted pair is distinguishable from an active one.
 
@@ -228,6 +231,8 @@ Lookup tables: `exchange`, `market`, `chain`, `data_source`. `chain_source_ref` 
 | `alpha_checks` | `dex_capped` | `dex_check.results_capped` | Copy the boolean. |
 | `alpha_checks` | `checked_at` | `dex_check.checked_at` | Shared by the provider rows that are inserted. A null `checked_at` means the check did not finish: insert no `dex_check` rows. On-chain name and symbol still copy. |
 
+`dex_check` is not an Alpha table. `run_id` has no old column: `alpha_checks` does not write `runs`, so every backfilled row leaves `run_id` null. A later check inserts `run` with `job = dex_checks` and sets the foreign key. `alpha_export_item` has no `kyber_check_id`, `rango_check_id`, or `dexscreener_check_id`.
+
 A provider group that is entirely blank (`''` and, for Dexscreener, `dex_capped` false) does not become a `dex_check` row. `''` is the column default, not a measured zero.
 
 `data/cdn_logos.csv` is not one of the 17 tables. It is the other half of the logo backfill: `png_path` → variant `png`, `svg_path` → `svg`, `black_variant` → `png_black`, on the `logo` pointer (`on_cdn` true, `cdn_path` set, `status = found`). The CSV has no bytes, so it does not create a `logo_file`. The match is case-insensitive on `asset.symbol`. Stems that are multiplier tickers (`100k_floki`, `1b_babydoge`) do not match an asset symbol and become `review_item` kind `cdn_multiplier_stem`.
@@ -347,7 +352,17 @@ Status is `ambiguous` when any source row has `ambiguous = true`, or when this a
 
 Decimals: the `contract_decimals` row with `checked_at` set wins. Else the agreed `token_contracts.decimals`. `origin` and both notes are appended into `status_note`. `tried_at` is dropped. `verified_at` stays null. A decimals reading is not a verification.
 
-### 4. `logo` and `logo_file`
+### 4. `dex_check`
+
+DEX markets. This step needs `asset_contract` from step 3. It does not need an `alpha_batch`. The desk does not load a book of every DEX token. Each finished `alpha_checks` row becomes up to three append-only checks for the contract the desk already has: exists on that DEX (`has_market`), liquidity, volume, and slippage.
+
+`dex_check` splits one `alpha_checks` row into up to three rows (Rango, KyberSwap, Dexscreener) under the rules in the mapping table. They share `checked_at`. The table is append-only, so this backfill writes the current overwritten snapshot as the first history row, not a reconstructed history. `kyber_dexes` is `review_item` kind `kyber_dex_list` and does not become `top_dex` or `error`. A contract that was skipped is kind `skipped_contract` and produces no `dex_check`.
+
+`run_id` stays null. Nothing in `runs` is a DEX check, and `run.job` for a future check is `dex_checks`, not a value this backfill inserts.
+
+`onchain_name` and `onchain_symbol` are copied onto the contract in this step. `contract_status` is left as step 3 set it. `symbol_mismatch` remains a flag `buildFlags` computes with `symbolsMatch` (case-folded equality). The backfill does not promote that flag over `ambiguous`.
+
+### 5. `logo` and `logo_file`
 
 These two tables are Token identity. They need `asset` from step 2 and nothing from the Alpha batch. Load them here, after the contract rows, in the same place the DDL puts them.
 
@@ -363,7 +378,7 @@ These two tables are Token identity. They need `asset` from step 2 and nothing f
 - CSV rows whose stem equals `asset.symbol`: pointer `on_cdn` true, `cdn_path` set, `status = found`, `logo_file_id` null when the database has no bytes for that variant. `png_black` comes only from `black_variant` and is also pointer-only. `checked_at` is the migration time, because the CSV has no clock.
 - `storage_url`, `width_px`, and `height_px` stay null. A second copy of the same bytes does not insert a second `logo_file`; the unique key is `(asset_id, variant, sha256)`.
 
-### 5. `listing` and `listing_daily`
+### 6. `listing` and `listing_daily`
 
 One `listing` per `instruments` row that has an exchange, a market, a quote, a symbol, and an `exchange_ticker` (so a flagged multiplier blocks that pair).
 
@@ -387,13 +402,13 @@ Snapshot `canonical`, `base`, `quote`, or `listing_date` that disagrees with the
 
 The desk and the overview then collapse pairs: one cell per canonical, summed volume, min presence dates, distinct-canonical counts. That collapse stays a query. It is not how the rows are stored. `listing_current` is the per-pair read.
 
-### 6. Announcements
+### 7. Announcements
 
 Insert `announcement` with the category rename `market_change` → `market_condition`, the global URL rule, and `languageOf` for a null language. Then `announcement_asset` for tokens whose parent was inserted. The current primary key is already one row per `(announcement_id, canonical)`, and this backfill uses one asset per canonical, so the new primary key `(announcement_id, asset_id)` does not have to drop a second match. A later manual merge of two canonicals onto one asset would keep the higher `confidence` and list the other `matched_text` as an exception.
 
 `announcement_cursors` are not inserted. Each feed in `ANNOUNCEMENT_SOURCES` has its own `next_page`, and several feeds share an exchange (`Binance delisting`, `Binance maintenance`, `Binance news`). Putting them on `(binance, 'announcements')` would keep one page and drop the others. Each cursor is `review_item` kind `cursor_grain` with `source`, `next_page`, `backfill_done`, and `updated_at` in `payload`.
 
-### 7. `exchange_asset_name`
+### 8. `exchange_asset_name`
 
 From `fa_catalog` only, origin `exchange`. Skip a row whose `fa_name`, `fa_symbol`, and `en_name` are all empty. Skip a symbol that does not fold onto an asset already created in step 2.
 
@@ -401,21 +416,17 @@ The primary key is `(exchange_id, asset_id)`. One Persian name per token per exc
 
 `data/fa_names_reference.csv` is the generator's training set. It is not a catalog scrape and it is not loaded here. Names produced by `lib/alpha/fa-generate.ts` stay computed at read time. `origin = 'generated'` is not written by this backfill.
 
-### 8. `alpha_batch` and `dex_check`
+### 9. `alpha_batch`
 
 `alpha_batch` copies `selections`, including the `?sel=` id. `status` is `draft`.
 
 `alpha_batch_item` is one row per `selection_tokens` row. `asset_id` is the asset for that canonical. `asset_contract_id` is null, because `selection_tokens` stores a ticker and Alpha expands networks at read time (`lib/alpha/store.ts`). `decision` is `pending`. `decision_note` is null. `added_at` is `selections.created_at`. A ticker with no contract, and a ticker whose contracts were skipped as a clash, still gets this row.
 
-`alpha_export` is not loaded. Nothing in Postgres, and nothing on disk in this repo, is a retained copy of a past checklist CSV or logo ZIP. Logo bytes are already in `logo_file` from step 4. An export, when the routes start writing one, only stores those file ids.
-
-`dex_check` splits one `alpha_checks` row into up to three rows (Rango, KyberSwap, Dexscreener) under the rules in the mapping table. They share `checked_at`. The table is append-only, so this backfill writes the current overwritten snapshot as the first history row, not a reconstructed history. `kyber_dexes` is `review_item` kind `kyber_dex_list` and does not become `top_dex` or `error`. A contract that was skipped is kind `skipped_contract` and produces no `dex_check`.
-
-`onchain_name` and `onchain_symbol` are copied onto the contract in this step, beside the contract insert. `contract_status` is left as step 3 set it. `symbol_mismatch` remains a flag `buildFlags` computes with `symbolsMatch` (case-folded equality). The backfill does not promote that flag over `ambiguous`.
+`alpha_export` is not loaded. Nothing in Postgres, and nothing on disk in this repo, is a retained copy of a past checklist CSV or logo ZIP. Logo bytes are already in `logo_file` from step 5. An export, when the routes start writing one, stores logo file ids and the name strings. It does not store `dex_check` ids. Those rows already exist from step 4 and stay independent of the batch.
 
 ### Jobs, beside that order
 
-`run` rows are inserted for `collect` (job `listings`), `networks`, and `announcements`. Each `seed` run is `review_item` kind `run_seed`. The instruments a seed wrote are already in `instruments` and are loaded in step 5. The seed run's audit row is what is held back. `ok_sources` and `failed_sources` have no columns. `run.status` uses the derivation in the mapping table.
+`run` rows are inserted for `collect` (job `listings`), `networks`, and `announcements`. Each `seed` run is `review_item` kind `run_seed`. The instruments a seed wrote are already in `instruments` and are loaded in step 6. The seed run's audit row is what is held back. `ok_sources` and `failed_sources` have no columns. `run.status` uses the derivation in the mapping table.
 
 `run_source` is inserted only when a `source_results` label maps to a `data_source` and no other label in that same run maps to it.
 
@@ -439,7 +450,7 @@ The primary key is `(exchange_id, asset_id)`. One Persian name per token per exc
 
 A collect run records several Binance labels, so those `source_results` rows collide on `(run_id, binance)` and each is `review_item` kind `run_source_collision`. `CoinEx`, `LBank`, `Ourbit`, and `Bitunix` have one label each and can be inserted. A networks run has one label each for `binance-alpha`, `gate`, `bitget`, and `coingecko`, so those four can be inserted. `Contract decimals` and `seed csv` are not external systems. Each is kind `run_source_unknown_label`. Announcement labels are feed names (`Binance delisting`, and the rest of `ANNOUNCEMENT_SOURCES`). Several feeds share an exchange, so those rows are kind `run_source_collision`, same as the cursors.
 
-Logo fetch and Alpha checks do not write `runs` today. `run.job` allows `logos` and `alpha_checks`. No history rows are created for them.
+Logo fetch and DEX checks do not write `runs` today. `run.job` allows `logos` and `dex_checks`. No history rows are created for them, so a backfilled `dex_check.run_id` stays null.
 
 ## What has to switch later
 
@@ -463,7 +474,7 @@ Readers and writers of the 17 tables. Pages do not query Postgres. They call the
 | `logo_assets` | `lib/logos/store.ts`, `lib/alpha/store.ts` (status and whether bytes exist) | `lib/logos/store.ts` | `GET /api/logos/status`, `POST /api/logos/fetch`, `GET /api/logos/asset/[canonical]`, `POST /api/logos/export`. Desk logo bar. Alpha reads status for flags. Bytes move to `logo_file`. The pointer is `logo`. |
 | `fa_catalog` | `lib/alpha/store.ts` | `lib/alpha/store.ts` (replace one exchange) | Alpha checklist, check, and export. Page `/alpha`. |
 | `rango_tokens` | `lib/alpha/store.ts` | `lib/alpha/store.ts` (replace the whole cache) | `POST /api/alpha/check` refreshes it. The checklist read uses it while building rows. |
-| `alpha_checks` | `lib/alpha/store.ts` | `lib/alpha/store.ts` (`saveCheck` overwrites; reset sets `checked_at` null) | `GET /api/alpha/checklist`, `POST /api/alpha/check`, `GET /api/alpha/export`. Page `/alpha`. An export after the switch copies the `dex_check` ids it used into `alpha_export_item` and does not read them back from the live row. |
+| `alpha_checks` | `lib/alpha/store.ts` (checklist shows the latest result) | `lib/alpha/store.ts` (`saveCheck` overwrites; reset sets `checked_at` null). `POST /api/alpha/check` today requires `selectionId` and only checks that selection. | Page `/alpha` and `GET /api/alpha/checklist` read the latest check. The writer becomes a DEX check for any `asset_contract`, appended to `dex_check` under `run.job = dex_checks`. `GET /api/alpha/export` does not store check ids. |
 
 `scripts/migrate.ts` and `ensureSchema` apply `SCHEMA_SQL`. Pointing them at `schema-v3.sql` is a cutover, not something this directory does.
 
@@ -471,7 +482,7 @@ Switching the desk query is part of the work. `loadBoard` groups by canonical an
 
 ## Decisions recorded in v3.1 and v3.2
 
-These were open questions on the v3 map. The DDL now answers them. v3.2 renames the Alpha list, splits the logo into a pointer plus an immutable file, and places both logo tables under Token identity.
+These were open questions on the v3 map. The DDL now answers them. v3.2 renames the Alpha list, splits the logo into a pointer plus an immutable file, places both logo tables under Token identity, and keeps `dex_check` in its own DEX markets group.
 
 1. **Where exceptions live.** `review_item` is the quarantine table. Every held-out case in the backfill is a row there (`kind`, `payload`, `status` `open` / `resolved` / `ignored`), not a file beside the migration.
 5. **Stale pairs are delisted.** `delisted_on` is the first collect day the pair was missing, or the day after `last_seen_on` when that day cannot be derived. `delisted_origin` is `disappeared`. A matching delisting announcement replaces that with `announcement` and sets `delist_announcement_id`. `exchange_api` and `manual` stay available for later writers.
@@ -482,7 +493,7 @@ These were open questions on the v3 map. The DDL now answers them. v3.2 renames 
 
 ## v3.2 export freeze
 
-`alpha_export` is one row per file. `alpha_export_item` is the frozen copy: chain, kind, address, decimals, symbol, English and Persian names, `fa_origin`, the exact `logo_file` ids, and the exact `dex_check` ids. `asset_contract_id` on that row is a live link for reference. The audit reads the copied columns and the file ids. `logo_png_file_id` and `logo_svg_file_id` point at Token identity. Writing an export does not insert a `logo` or `logo_file` row.
+`alpha_export` is one row per file. `alpha_export_item` is the frozen copy: chain, kind, address, decimals, symbol, English and Persian names, `fa_origin`, and the exact `logo_file` ids. `asset_contract_id` on that row is a live link for reference. The audit reads the copied columns and the file ids. `logo_png_file_id` and `logo_svg_file_id` point at Token identity. Writing an export does not insert a `logo` or `logo_file` row, and it does not point at `dex_check`. Liquidity, volume, and slippage stay on the DEX row and can change after the export.
 
 There is nothing to backfill. The checklist CSV (`GET /api/alpha/export`, `toChecklistCsv` in `lib/alpha/text.ts`) and the logo ZIP (`POST /api/logos/export`, `exportSelection` in `lib/logos/store.ts`) are built and discarded. No table stores the file, the hash, or the row that was sent.
 
@@ -495,7 +506,7 @@ There is nothing to backfill. The checklist CSV (`GET /api/alpha/export`, `toChe
 9. **`kyber_dexes`.** The pipe-separated list has no column. `top_dex` is a single name and stays empty for Kyber. Kind `kyber_dex_list`.
 10. **Decimal retries.** `tried_at` with a null `checked_at` is how the reader knows to try again. Nothing in v3.1 stores that clock.
 11. **Rango's token book.** `rango_tokens` is a 12-hour bulk cache keyed by Rango's own chain id and address. `dex_check` stores a per-contract quote, not that book. One `review_item` kind `rango_cache` records the table and its row count. The rows themselves are not copied.
-12. **`runs.kind = 'seed'`.** It is not one of `listings | networks | announcements | logos | alpha_checks`. `collect` → `listings` is the map used here. Seed runs are kind `run_seed` and are not inserted. Logo fetch and Alpha checks are legal job names and have no historical runs.
+12. **`runs.kind = 'seed'`.** It is not one of `listings | networks | announcements | logos | dex_checks`. `collect` → `listings` is the map used here. Seed runs are kind `run_seed` and are not inserted. Logo fetch and DEX checks are legal job names and have no historical runs.
 13. **Grain of `run_source` and `source_cursor`.** Today one collect writes `Binance spot` and `Binance futures` as two results, and announcements keep a page cursor per feed. Both new tables are one row per data source. The colliding rows are `review_item` kinds `run_source_collision` and `cursor_grain`. Loading them still needs a schema or a `data_source` per feed, which this DDL does not add.
 14. **Announcement URL uniqueness.** Today the unique key is `(exchange, source_url)`. v3.1 makes `url` unique on its own. A shared URL keeps the smallest id. The rest are kind `duplicate_announcement_url`.
 15. **Unfilled reference columns.** `asset.coingecko_id`, `exchange.country`, `exchange.website_url`, and `market.url_pattern` have no current column. Numeric chain ids in `CHAIN_ALIASES` are not loaded into `chain_source_ref` because they are not tied to one provider.

@@ -4,7 +4,7 @@ Design only. This file does not create tables and does not change `lib/collector
 
 The approved DDL is [`schema-v3.sql`](schema-v3.sql) (26 tables, 2 views, PostgreSQL 16). It uses `CREATE TYPE` and `CREATE TABLE` with no `IF NOT EXISTS`, so it runs once. It is not pasted into `SCHEMA_SQL`. A second boot would fail, and `ensureSchema` would not backfill anything.
 
-v3.2 keeps the v3.1 listing, contract, and review rules. `logo` and `logo_file` belong to the token. They are loaded with the other token-identity tables, after `asset` exists, not inside the Alpha step. The Alpha change is that `selections` becomes `alpha_batch`, and `alpha_export` / `alpha_export_item` freeze each file that `GET /api/alpha/export` or `POST /api/logos/export` sends. Those two export tables are empty after the backfill. Past downloads were not stored. An export row points at `logo_file` ids. It does not own the logo tables.
+v3.2 keeps the v3.1 listing, contract, and review rules. `logo` and `logo_file` belong to the token. They are loaded with the other token-identity tables, after `asset` exists. `dex_check` is DEX markets. It is loaded once `asset_contract` exists, for contracts the desk already has, and it is not part of an Alpha batch or an export. The Alpha change is that `selections` becomes `alpha_batch`, and `alpha_export` / `alpha_export_item` freeze each file that `GET /api/alpha/export` or `POST /api/logos/export` sends. Those two export tables are empty after the backfill. Past downloads were not stored. An export row points at `logo_file` ids. It does not own the logo tables, and it does not store Kyber, Rango, or Dexscreener check ids. `run.job` uses `dex_checks` for a check run.
 
 ## Side by side
 
@@ -14,7 +14,7 @@ The application keeps reading and writing the old tables until the route in the 
 
 Ids that appear in URLs are copied: `selections.id` (12-hex, `?sel=`) into `alpha_batch.id`, `announcements.id`, and `runs.id` for every run that is inserted. After the copy, each identity sequence is set to `MAX(id)`. `asset`, `listing`, `asset_contract`, `alpha_batch_item`, `logo_file`, `dex_check`, `alpha_export`, and `review_item` get new ids. `logo` has no surrogate id.
 
-`review_item.run_id` stays null for this load. The load is not one of `listings | networks | announcements | logos | alpha_checks`.
+`review_item.run_id` stays null for this load. The load is not one of `listings | networks | announcements | logos | dex_checks`. A backfilled `dex_check.run_id` stays null for the same reason: `alpha_checks` never wrote a `run`.
 
 Every held-out row is a `review_item` with `status = open`. The kind names are the ones in the README backfill (`shared_contract`, `unknown_multiplier`, `cursor_grain`, `fa_name_clash`, and the rest). An open queue does not block cutover. Resolving a row is a later edit. The backfill does not apply `resolution` by itself.
 
@@ -118,7 +118,27 @@ WHERE c.kind = 'token';
 
 For every inserted contract that has a final decimals reading, `asset_contract.decimals` equals `contract_decimals.decimals` when that value is between 0 and 36. Out-of-range values are kind `decimals_out_of_range` and the column is null. Disagreement among `token_contracts.decimals` with no final reading is kind `decimals_disagree`.
 
-## Step 5 — `logo` and `logo_file`
+## Step 5 — `dex_check`
+
+DEX markets, as soon as `asset_contract` exists. This step does not read `selections` or write `alpha_batch`. The desk does not copy a list of every DEX token. Each `alpha_checks` row with a non-null `checked_at` becomes up to three `dex_check` rows (Rango, KyberSwap, Dexscreener) for that contract, under the README blank-field rules. A skipped contract is kind `skipped_contract` and produces no `dex_check`. Non-empty `kyber_dexes` is kind `kyber_dex_list`. Unparseable numbers and dates are kind `dex_unparsed`.
+
+`run_id` is null on every row. There is no historical `run` with `job = dex_checks`.
+
+`onchain_name` and `onchain_symbol` copy onto the contract here. `contract_status` stays as step 4 left it.
+
+`rango_tokens` is not copied. One `review_item` kind `rango_cache` stores the table name and `COUNT(*)`.
+
+```sql
+SELECT COUNT(*) FROM dex_check WHERE run_id IS NOT NULL;  -- 0
+SELECT COUNT(*) FROM dex_check d
+JOIN asset_contract c ON c.id = d.asset_contract_id
+WHERE c.kind = 'native' AND c.address IS NOT NULL;  -- 0
+SELECT data_source_id, COUNT(*) FROM dex_check GROUP BY 1;
+-- three groups at most: rango, kyberswap, dexscreener
+SELECT COUNT(*) FROM run WHERE job = 'dex_checks';  -- 0
+```
+
+## Step 6 — `logo` and `logo_file`
 
 Token identity, after `asset` exists. These tables do not wait for the Alpha batch. `logo_file` holds bytes. `logo` is the pointer. From `logo_assets` and `data/cdn_logos.csv`:
 
@@ -145,7 +165,7 @@ SELECT canonical FROM logo_assets WHERE status = 'missing'
   );  -- empty
 ```
 
-## Step 6 — `listing` and `listing_daily`
+## Step 7 — `listing` and `listing_daily`
 
 One `listing` per `instruments` row that has an exchange, a market, a non-empty quote, a symbol, and an `exchange_ticker`. Dates blend `presence` only when the canonicals agree. Orphans in `presence` are kind `orphan_presence`.
 
@@ -180,7 +200,7 @@ WHERE (status = 'delisted') IS DISTINCT FROM (delisted_on IS NOT NULL)
 
 The pair count of `listing` plus the held-out instrument rows (kinds `unknown_multiplier`, `unknown_exchange`, `unknown_market`, `empty_quote`) equals `COUNT(*) FROM instruments`.
 
-## Step 7 — announcements
+## Step 8 — announcements
 
 Insert `announcement` with copied ids, `market_change` renamed to `market_condition`, and `languageOf(title)` where `language` is null. A repeated `url` keeps the smallest `announcements.id`. The others, with their token rows, are kind `duplicate_announcement_url`.
 
@@ -199,7 +219,7 @@ SELECT COUNT(*) FROM source_cursor;    -- 0
 SELECT COUNT(*) FROM review_item WHERE kind = 'cursor_grain';  -- COUNT(*) FROM announcement_cursors
 ```
 
-## Step 8 — prefer a delisting announcement
+## Step 9 — prefer a delisting announcement
 
 Upgrade a `disappeared` listing when a delisting matches the README rule: same exchange, category `delisting`, asset linked, `published_at` on or after `last_seen_on`, and the market agrees (`market_type`, or `subcategory` `spot_delisting` / `futures_delisting`). Earliest `published_at`, then smallest `announcement.id`.
 
@@ -219,7 +239,7 @@ SELECT COUNT(*) FROM listing WHERE delisted_origin = 'disappeared' AND delist_an
 
 Active rows are untouched by this pass.
 
-## Step 9 — `exchange_asset_name`
+## Step 10 — `exchange_asset_name`
 
 From `fa_catalog` only, `origin = exchange`. Skip empty names. A symbol that does not fold onto an asset is kind `fa_catalog_unmatched` and does not create an asset. Two non-empty names that fold onto one `(exchange, asset)` are kind `fa_name_clash` and no name row is written. `data/fa_names_reference.csv` is not loaded. Generated names are not written.
 
@@ -229,13 +249,13 @@ SELECT COUNT(*) FROM exchange_asset_name
 WHERE en_name IS NULL AND fa_name IS NULL AND fa_symbol IS NULL;  -- 0
 ```
 
-## Step 10 — `alpha_batch` and `dex_check`
+## Step 11 — `alpha_batch`
 
 `alpha_batch` copies `selections`, including ids. `status` is `draft` on every row.
 
 `alpha_batch_item` is one row per `selection_tokens` row. `asset_id` is the canonical's asset. `asset_contract_id` is null. `decision` is `pending`. `decision_note` is null. `added_at` is `selections.created_at`. A ticker with no contract still has a row.
 
-`alpha_export` and `alpha_export_item` are not loaded. There is no stored checklist CSV and no stored logo ZIP to copy. Both counts stay 0. Logo rows already exist from step 5. The first export rows appear when the export routes in the cutover section start writing them, and those rows only store `logo_file` ids.
+`alpha_export` and `alpha_export_item` are not loaded. There is no stored checklist CSV and no stored logo ZIP to copy. Both counts stay 0. Logo rows already exist from step 6. DEX rows already exist from step 5. The first export rows appear when the export routes in the cutover section start writing them. Those rows store `logo_file` ids and the name strings. They do not store `dex_check` ids.
 
 ```sql
 SELECT COUNT(*) FROM alpha_batch_item;                          -- equals COUNT(*) FROM selection_tokens
@@ -247,19 +267,6 @@ WHERE NOT EXISTS (SELECT 1 FROM alpha_batch n WHERE n.id = s.id);  -- empty
 SELECT COUNT(*) FROM alpha_export;        -- 0
 SELECT COUNT(*) FROM alpha_export_item;   -- 0
 ```
-
-`dex_check` splits each `alpha_checks` row with a non-null `checked_at` into up to three rows, under the README blank-field rules. A skipped contract is kind `skipped_contract` and produces no `dex_check`. Non-empty `kyber_dexes` is kind `kyber_dex_list`. Unparseable numbers and dates are kind `dex_unparsed`.
-
-```sql
-SELECT COUNT(*) FROM dex_check d
-JOIN asset_contract c ON c.id = d.asset_contract_id
-WHERE c.kind = 'native' AND c.address IS NOT NULL;  -- 0, and natives are only checked when a row exists
-
-SELECT data_source_id, COUNT(*) FROM dex_check GROUP BY 1;
--- three groups at most: rango, kyberswap, dexscreener
-```
-
-`rango_tokens` is not copied. One `review_item` kind `rango_cache` stores the table name and `COUNT(*)`.
 
 ## Reconciliation before any reader flips
 
@@ -273,6 +280,7 @@ That histogram is the queue. Then:
 - `COUNT(*) FROM listing WHERE status = 'active'` equals the fresh instrument pairs that were inserted.
 - `COUNT(*) FROM alpha_batch_item` equals `COUNT(*) FROM selection_tokens`.
 - `COUNT(*) FROM alpha_export` and `COUNT(*) FROM alpha_export_item` are both 0.
+- `COUNT(*) FROM dex_check WHERE run_id IS NOT NULL` is 0.
 - Copied announcement ids that exist on both sides have the same `source_url` / `url` and the same `title`.
 - A sample of 20 `listing_daily.volume_usd` values equals `snapshots.volume_usd::numeric` for the same pair and day.
 - No new table is referenced by application code yet. `rg` for `FROM listing`, `FROM asset`, `FROM announcement`, `FROM dex_check`, `FROM review_item` in `lib/` and `app/` is empty apart from docs.
@@ -281,7 +289,7 @@ That histogram is the queue. Then:
 
 Old tables stay the write source until that cron flips. A route dual-reads by computing the v3 answer, returning the old answer, and recording a mismatch. A mismatch is a log line with the route, the key, and both values. It is not a second copy of the whole payload in `review_item`. After a clean stretch of that route's traffic, the route returns the v3 answer. The writer for that data flips only after the read has flipped.
 
-`rango_tokens` and the overview "last collected" line stay on the old tables through this plan. Question 11 (no home for the Rango book) and question 13 (`run_source` is coarser than `source_results`) are still open. `POST /api/alpha/check` can write `dex_check` and still refresh `rango_tokens`. `lib/overview.ts` can read `listing` for counts and still read `source_results` for the timestamp.
+`rango_tokens` and the overview "last collected" line stay on the old tables through this plan. Question 11 (no home for the Rango book) and question 13 (`run_source` is coarser than `source_results`) are still open. A DEX check can append `dex_check` for any stored `asset_contract` and still refresh `rango_tokens`. `lib/overview.ts` can read `listing` for counts and still read `source_results` for the timestamp.
 
 ### 1. Announcements read
 
@@ -317,17 +325,25 @@ A batch item freezes when `asset_contract_id` is set, or when the file contains 
 
 Flip these reads before Alpha. Alpha flags call `logoStatus`. The logo ZIP write of `alpha_export` waits until this read is the one the route returns.
 
-### 5. Alpha
+### 5. DEX checks
 
-`lib/alpha/store.ts`. Page `/alpha`. Routes `GET /api/alpha/checklist`, `POST /api/alpha/check`, `GET /api/alpha/export`.
+`dex_check` is DEX markets. It is not an Alpha table and not part of an export. Today `POST /api/alpha/check` (`runChecklistBatch` in `lib/alpha/store.ts`) requires `selectionId` and only checks contracts on that selection.
 
-Compare row identity `(canonical, chain, address)`, on-chain name and symbol, the three provider results, and `fa_name` / `fa_symbol` after the same catalog-then-generate rule. Generated names are still computed in `lib/alpha/fa-generate.ts`. They are not read from `exchange_asset_name`.
+After the switch, the writer runs for any `asset_contract` the desk already has. The caller passes that contract, by id or by chain and address that resolve to one row. It does not require an `alpha_batch`, a selection, or `?sel=`. One call appends up to three `dex_check` rows for that contract (Rango, KyberSwap, Dexscreener), inserts one `run` with `job = dex_checks`, and sets `dex_check.run_id`. The checklist page may still ask for the contracts on a batch, by calling that same writer once per contract. A contract on no batch is a legal target. The desk does not ingest every DEX token, and there is no DEX listing table. The recorded facts are whether the contract exists on that DEX, liquidity, volume, and slippage.
 
-While the read is old, `POST /api/alpha/check` keeps overwriting `alpha_checks` and also appends `dex_check`. After the read flips, it appends `dex_check` only. `rango_tokens` keeps its 12-hour replace-the-table behavior until question 11 has a table.
+`GET /api/alpha/checklist` can show `dex_check_latest` for a contract while the page is open. That read does not copy the check onto `alpha_export_item`.
 
-`GET /api/alpha/export` (`toChecklistCsv` in `lib/alpha/text.ts`) returns the CSV and, in the same request, inserts one `alpha_export` and one `alpha_export_item` per frozen row. `csv_sha256` is the hash of that CSV. `zip_sha256` stays null. Copied fields are the chain, kind, address, decimals, symbol, English and Persian names, `fa_origin`, the `logo_file` ids, and the `dex_check` ids that the file used. `asset_contract_id` is the live link only. The same freeze rule as the logo ZIP applies: one contract, or the contract already on the batch item; do not pick among several networks; do not guess a blank decimal as 0; do not freeze a row whose Persian origin is `none`. Tickers left out go in `alpha_export.note`. `item_count` is the frozen-row count. The hash is of the full CSV, including rows that were not frozen. Past downloads are not reconstructed. `decision` stays `pending` until the UI writes it. The export does not change it, and it does not insert `logo` or `logo_file` rows.
+While the old checklist is still what the route returns, a selection-scoped call keeps overwriting `alpha_checks` and also appends `dex_check` with `run_id` set. After the DEX read flips, the writer appends `dex_check` and `run` only, and it accepts a contract outside any selection. `rango_tokens` keeps its 12-hour replace-the-table behavior until question 11 has a table.
 
-### 6. Desk
+### 6. Alpha
+
+`lib/alpha/store.ts` for the batch, the names, and the file. Page `/alpha`. Routes `GET /api/alpha/checklist`, `GET /api/alpha/export`. The check route is the DEX writer in the previous section.
+
+Compare row identity `(canonical, chain, address)`, on-chain name and symbol, and `fa_name` / `fa_symbol` after the same catalog-then-generate rule. Generated names are still computed in `lib/alpha/fa-generate.ts`. They are not read from `exchange_asset_name`. Provider columns on the page come from `dex_check_latest`. They are not batch columns.
+
+`GET /api/alpha/export` (`toChecklistCsv` in `lib/alpha/text.ts`) returns the CSV and, in the same request, inserts one `alpha_export` and one `alpha_export_item` per frozen row. `csv_sha256` is the hash of that CSV. `zip_sha256` stays null. Copied fields are the chain, kind, address, decimals, symbol, English and Persian names, `fa_origin`, and the `logo_file` ids. `asset_contract_id` is the live link only. There is no `kyber_check_id`, `rango_check_id`, or `dexscreener_check_id`. The same freeze rule as the logo ZIP applies: one contract, or the contract already on the batch item; do not pick among several networks; do not guess a blank decimal as 0; do not freeze a row whose Persian origin is `none`. Tickers left out go in `alpha_export.note`. `item_count` is the frozen-row count. The hash is of the full CSV. Past downloads are not reconstructed. `decision` stays `pending` until the UI writes it. The export does not change it, and it does not insert `logo`, `logo_file`, or `dex_check` rows.
+
+### 7. Desk
 
 `lib/desk.ts` `loadBoard`, `GET /api/board`, `GET /api/token/[token]` for the cells, pages `/` and `/token/[token]` (`components/board.tsx`, `components/token-detail.tsx`).
 
@@ -335,7 +351,7 @@ The v3 query must aggregate the way the desk does now, not return one row per pa
 
 This read flips last. The diff to clear is: same canonical set per cell, same summed volume within the `float8` cast, same listed date.
 
-### 7. Writers
+### 8. Writers
 
 After the matching read is on v3, and not before:
 
@@ -345,9 +361,11 @@ After the matching read is on v3, and not before:
 | 2 | `GET /api/cron/networks` | 04:40 UTC | `lib/collector/networks.ts`, `lib/collector/decimals.ts` | Write `token_contracts` and `asset_contract` / `asset_contract_source`. Empty address becomes `kind = native`. Decimals land on `asset_contract` only, and still copy onto `token_contracts` while the old read exists. |
 | 3 | `GET /api/cron` | 04:20 UTC | `lib/collector/store.ts` | Write `instruments` and `listing` / `listing_daily`. A pair missing from this collect, previously `active`, becomes `delisted`, `delisted_origin = disappeared`, `delisted_on` = this collect's UTC day (`seenOn`). |
 
-Scripts follow the module: `scripts/announcements.ts`, `scripts/networks.ts`, `scripts/decimals.ts`, `scripts/collect.ts`. `scripts/seed.ts` writes the old tables only until question 12 gives `seed` a `run.job`. Those rows are loaded into `listing` by re-running step 6 for the new instrument keys, not by inventing a job name.
+Scripts follow the module: `scripts/announcements.ts`, `scripts/networks.ts`, `scripts/decimals.ts`, `scripts/collect.ts`. `scripts/seed.ts` writes the old tables only until question 12 gives `seed` a `run.job`. Those rows are loaded into `listing` by re-running step 7 for the new instrument keys, not by inventing a job name.
 
 `POST /api/logos/fetch` writes `logo_assets` and, until the logo read has flipped, also writes a `logo_file` (`content` holds the bytes, `sha256` is the hash of those bytes) and updates the `logo` pointer (`logo_file_id`, `status`, `checked_at`). `storage_url` stays null. After the logo read flips, it writes `logo_file` and `logo` only. It does not write `alpha_export`.
+
+The DEX check writer inserts a `run` with `job = dex_checks` and appends `dex_check` for the requested `asset_contract`. The contract does not have to sit on an `alpha_batch`. Until the checklist read has flipped, a call that still arrives with a selection also overwrites `alpha_checks` for the contracts it touched.
 
 Stop dual-write on the next successful cron after the read flip has been clean. The old table then freezes.
 
@@ -357,7 +375,7 @@ Stop dual-write on the next successful cron after the read flip has been clean. 
 
 | Point | What is true | What to do |
 | --- | --- | --- |
-| Steps 0–10 done, no reader flipped | Old tables are the product. New tables are a copy. | Drop the new tables and types, or restore the pre-step-0 snapshot. Redeploy is unnecessary. |
+| Steps 0–11 done, no reader flipped | Old tables are the product. New tables are a copy. | Drop the new tables and types, or restore the pre-step-0 snapshot. Redeploy is unnecessary. |
 | Dual-read | The route returns the old payload. | Turn the comparison off. Leave the new tables. |
 | Read flipped, writer still old | Old tables are still current. | Redeploy the previous reader. Rebuild the new tables from the old ones if the copy drifted. |
 | Dual-write | Both sides receive the cron. | Stop the cron, redeploy the old writer and reader. Trust the old tables. Rebuild v3 from them. |
@@ -366,7 +384,7 @@ Stop dual-write on the next successful cron after the read flip has been clean. 
 Do not drop an old table until all three of these are true:
 
 - One `/api/cron`, one `/api/cron/networks`, and one `/api/cron/announcements` have finished on v3 alone.
-- The desk, overview, announcements, and alpha dual-read diffs are empty on that same window.
+- The desk, overview, announcements, Alpha, and DEX-check dual-read diffs are empty on that same window.
 - The third snapshot is restorable.
 
 ## Switch order
@@ -375,10 +393,11 @@ Do not drop an old table until all three of these are true:
 2. `lib/overview.ts` counts only. Leave `source_results` in place for the timestamp.
 3. Network list in `lib/desk.ts` for `GET /api/token/[token]`.
 4. `lib/logos/store.ts` for selections (`alpha_batch`) and for logos (`logo`, `logo_file`). Logo reads and writes are Token identity. `POST /api/logos/export` also inserts `alpha_export` once that read is what the route returns.
-5. `lib/alpha/store.ts` and the three `/api/alpha/*` routes. Keep `rango_tokens`. `GET /api/alpha/export` inserts `alpha_export` and `alpha_export_item` in the same request that returns the CSV. Those items store `logo_file` ids. They do not write the logo tables.
-6. `loadBoard` cell grid for `GET /api/board` and the token page.
-7. `lib/announcements/store.ts` with the 05:10 cron.
-8. `lib/collector/networks.ts` and `lib/collector/decimals.ts` with the 04:40 cron.
-9. `lib/collector/store.ts` with the 04:20 cron.
-10. Logo fetch route, in the same change as step 4's writer half, once that read is clean. New bytes create a `logo_file` and update the `logo` pointer.
-11. Later, not in the first cutover: replace `SCHEMA_SQL`, drop the 17 tables, and decide questions 11 and 13 (`rango_tokens`, `source_cursor`, per-market `run_source`).
+5. DEX check writer. It accepts any `asset_contract`, inserts `run` with `job = dex_checks`, and appends `dex_check` with `run_id` set. A selection is not required. Keep `rango_tokens`.
+6. `lib/alpha/store.ts` for the checklist and `GET /api/alpha/export`. The export inserts `alpha_export` and `alpha_export_item` in the same request that returns the CSV. Those items store `logo_file` ids and names. They do not store `dex_check` ids and they do not write the logo tables.
+7. `loadBoard` cell grid for `GET /api/board` and the token page.
+8. `lib/announcements/store.ts` with the 05:10 cron.
+9. `lib/collector/networks.ts` and `lib/collector/decimals.ts` with the 04:40 cron.
+10. `lib/collector/store.ts` with the 04:20 cron.
+11. Logo fetch route, in the same change as switch-order item 4's writer half, once that read is clean. New bytes create a `logo_file` and update the `logo` pointer.
+12. Later, not in the first cutover: replace `SCHEMA_SQL`, drop the 17 tables, and decide questions 11 and 13 (`rango_tokens`, `source_cursor`, per-market `run_source`).

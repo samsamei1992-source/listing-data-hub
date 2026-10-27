@@ -222,6 +222,30 @@ CREATE TABLE announcement_asset (
 );
 CREATE INDEX announcement_asset_asset_idx ON announcement_asset (asset_id);
 
+-- ===== DEX markets =====
+-- DEX is its own market: we don't track every DEX token, only on-demand checks for contracts we already have
+-- (exists on DEX? liquidity, volume, slippage). Independent of batches and exports.
+CREATE TABLE dex_check (                                               -- append-only; one row per contract per provider per check
+  id                 bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  asset_contract_id  bigint   NOT NULL REFERENCES asset_contract(id),
+  data_source_id     smallint NOT NULL REFERENCES data_source(id),     -- kyberswap | rango | dexscreener
+  checked_at         timestamptz NOT NULL DEFAULT now(),
+  has_market         boolean,
+  route_found        boolean,
+  price_impact_1k_pct numeric,
+  pair_count         integer CHECK (pair_count >= 0),
+  liquidity_usd      numeric CHECK (liquidity_usd >= 0),
+  volume_24h_usd     numeric CHECK (volume_24h_usd >= 0),
+  top_pair_url       text,
+  top_dex            text,
+  pair_created_at    timestamptz,
+  results_capped     boolean NOT NULL DEFAULT false,
+  error              text,
+  run_id             bigint                                             -- the check run that produced it (FK below)
+);
+CREATE INDEX dex_check_latest_idx ON dex_check (asset_contract_id, data_source_id, checked_at DESC);
+
+
 -- ===== Nobitex Alpha workflow =====
 -- Live data (logo, names, contracts, dex checks) keeps changing. A batch is the working list;
 -- an export freezes exactly what was sent to Nobitex, so every export can be reproduced and audited.
@@ -248,25 +272,6 @@ CREATE TABLE alpha_batch_item (                                        -- a toke
   UNIQUE NULLS NOT DISTINCT (alpha_batch_id, asset_id, asset_contract_id),
   FOREIGN KEY (asset_contract_id, asset_id) REFERENCES asset_contract (id, asset_id)
 );
-
-CREATE TABLE dex_check (                                               -- append-only history
-  id                 bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-  asset_contract_id  bigint   NOT NULL REFERENCES asset_contract(id),
-  data_source_id     smallint NOT NULL REFERENCES data_source(id),     -- kyberswap | rango | dexscreener
-  checked_at         timestamptz NOT NULL DEFAULT now(),
-  has_market         boolean,
-  route_found        boolean,
-  price_impact_1k_pct numeric,
-  pair_count         integer CHECK (pair_count >= 0),
-  liquidity_usd      numeric CHECK (liquidity_usd >= 0),
-  volume_24h_usd     numeric CHECK (volume_24h_usd >= 0),
-  top_pair_url       text,
-  top_dex            text,
-  pair_created_at    timestamptz,
-  results_capped     boolean NOT NULL DEFAULT false,
-  error              text
-);
-CREATE INDEX dex_check_latest_idx ON dex_check (asset_contract_id, data_source_id, checked_at DESC);
 
 CREATE TABLE alpha_export (                                            -- one row each time a batch is exported
   id              bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -297,10 +302,6 @@ CREATE TABLE alpha_export_item (                                       -- frozen
   logo_png_file_id     bigint REFERENCES logo_file(id),
   logo_svg_file_id     bigint REFERENCES logo_file(id),
   logo_cdn_path        text,
-  -- evidence used for the decision (exact check rows)
-  kyber_check_id       bigint REFERENCES dex_check(id),
-  rango_check_id       bigint REFERENCES dex_check(id),
-  dexscreener_check_id bigint REFERENCES dex_check(id),
   PRIMARY KEY (alpha_export_id, alpha_batch_item_id),
   CHECK ((contract_kind = 'native') = (address IS NULL))
 );
@@ -308,7 +309,7 @@ CREATE TABLE alpha_export_item (                                       -- frozen
 -- ===== Jobs & ops =====
 CREATE TABLE run (
   id           bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-  job          text NOT NULL CHECK (job IN ('listings','networks','announcements','logos','alpha_checks')),
+  job          text NOT NULL CHECK (job IN ('listings','networks','announcements','logos','dex_checks')),
   status       run_status NOT NULL DEFAULT 'running',
   started_at   timestamptz NOT NULL DEFAULT now(),
   finished_at  timestamptz,
@@ -325,6 +326,7 @@ CREATE TABLE run_source (
 );
 
 ALTER TABLE listing ADD CONSTRAINT listing_delist_ann_fk FOREIGN KEY (delist_announcement_id) REFERENCES announcement(id);
+ALTER TABLE dex_check ADD CONSTRAINT dex_check_run_fk FOREIGN KEY (run_id) REFERENCES run(id);
 ALTER TABLE listing_daily ADD CONSTRAINT listing_daily_run_fk FOREIGN KEY (run_id) REFERENCES run(id);
 
 CREATE TABLE source_cursor (                                           -- resumable paging (announcements backfill etc.)
