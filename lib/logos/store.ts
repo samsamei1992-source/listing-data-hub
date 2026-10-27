@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 
 import { getPool } from "../db";
+import { readSchema } from "../read-schema";
 import { ensureDecimals } from "../collector/decimals";
 import { chooseContracts, type LogoContract } from "./contracts";
 import { lookupCdn } from "./inventory";
@@ -33,7 +34,9 @@ function cleanCanonicals(values: unknown): string[] {
 async function knownCanonicals(canonicals: string[]): Promise<string[]> {
   if (!canonicals.length) return [];
   const result = await getPool().query<{ canonical: string }>(
-    "SELECT DISTINCT canonical FROM instruments WHERE canonical = ANY($1::text[])",
+    (await readSchema()) === "v3"
+      ? "SELECT DISTINCT symbol AS canonical FROM v3.asset WHERE symbol = ANY($1::text[])"
+      : "SELECT DISTINCT canonical FROM instruments WHERE canonical = ANY($1::text[])",
     [canonicals],
   );
   const allowed = new Set(result.rows.map((row) => row.canonical));
@@ -122,9 +125,16 @@ async function contractsFor(canonicals: string[]): Promise<Map<string, LogoContr
     contract_address: string;
     ambiguous: boolean;
   }>(
-    `SELECT canonical, chain, contract_address, ambiguous
-     FROM token_contracts
-     WHERE canonical = ANY($1::text[])`,
+    (await readSchema()) === "v3"
+      ? `SELECT a.symbol AS canonical, c.name AS chain, COALESCE(ac.address, '') AS contract_address,
+                (ac.status = 'ambiguous') AS ambiguous
+         FROM v3.asset_contract ac
+         JOIN v3.asset a ON a.id = ac.asset_id
+         JOIN v3.chain c ON c.id = ac.chain_id
+         WHERE a.symbol = ANY($1::text[])`
+      : `SELECT canonical, chain, contract_address, ambiguous
+         FROM token_contracts
+         WHERE canonical = ANY($1::text[])`,
     [canonicals],
   );
   for (const row of result.rows) {
@@ -190,22 +200,7 @@ async function attachDecimals(rows: LogoStatus[]): Promise<void> {
 export async function logoStatus(canonicals: string[]): Promise<LogoStatus[]> {
   const tokens = cleanCanonicals(canonicals);
   const contracts = await contractsFor(tokens);
-  const cached = await getPool().query<{
-    canonical: string;
-    symbol: string;
-    status: string;
-    name: string;
-    source_url: string;
-    contract_address: string;
-    chain: string;
-    has_png: boolean;
-    has_svg: boolean;
-  }>(
-    `SELECT canonical, symbol, status, name, source_url, contract_address, chain,
-            png IS NOT NULL AS has_png, svg IS NOT NULL AND svg <> '' AS has_svg
-     FROM logo_assets WHERE canonical = ANY($1::text[])`,
-    [tokens],
-  );
+  const cached = await storedLogoRows(tokens);
   const byCanonical = new Map(cached.rows.map((row) => [row.canonical, row]));
   const rows: LogoStatus[] = tokens.map((canonical): LogoStatus => {
     const choice = chooseContracts(contracts.get(canonical) ?? []);
@@ -376,9 +371,78 @@ export async function exportSelection(id: string): Promise<LogoPackage | { pendi
   return { filename: `crypto-logos-${selection.id}.zip`, csv: toManifestCsv(manifest), files };
 }
 
+type StoredLogo = {
+  canonical: string;
+  symbol: string;
+  status: string;
+  name: string;
+  source_url: string;
+  contract_address: string;
+  chain: string;
+  has_png: boolean;
+  has_svg: boolean;
+};
+
+async function storedLogoRows(tokens: string[]): Promise<{ rows: StoredLogo[] }> {
+  const pool = getPool();
+  if ((await readSchema()) === "public" || !tokens.length) {
+    return pool.query<StoredLogo>(
+      `SELECT canonical, symbol, status, name, source_url, contract_address, chain,
+              png IS NOT NULL AS has_png, svg IS NOT NULL AND svg <> '' AS has_svg
+       FROM logo_assets WHERE canonical = ANY($1::text[])`,
+      [tokens],
+    );
+  }
+  const v3 = await pool.query<StoredLogo>(
+    `SELECT a.symbol AS canonical,
+            lower(a.symbol) AS symbol,
+            CASE
+              WHEN bool_or(l.status = 'ambiguous') THEN 'ambiguous'
+              WHEN bool_or(l.status = 'found') THEN 'found'
+              WHEN bool_or(l.status = 'missing') THEN 'missing'
+              ELSE 'missing'
+            END AS status,
+            a.name,
+            COALESCE(MAX(f.source_url), '') AS source_url,
+            COALESCE(MAX(CASE WHEN f.source LIKE '%:%' THEN substr(f.source, strpos(f.source, ':') + 1) ELSE '' END), '') AS contract_address,
+            COALESCE(MAX(split_part(f.source, ':', 1)), '') AS chain,
+            bool_or(l.variant = 'png' AND l.status = 'found' AND (l.logo_file_id IS NOT NULL OR l.on_cdn)) AS has_png,
+            bool_or(l.variant = 'svg' AND l.status = 'found' AND (l.logo_file_id IS NOT NULL OR l.on_cdn)) AS has_svg
+     FROM v3.logo l
+     JOIN v3.asset a ON a.id = l.asset_id
+     LEFT JOIN v3.logo_file f ON f.id = l.logo_file_id
+     WHERE a.symbol = ANY($1::text[])
+     GROUP BY a.symbol, a.name`,
+    [tokens],
+  );
+  const have = new Set(v3.rows.map((row) => row.canonical));
+  const missing = tokens.filter((token) => !have.has(token));
+  if (!missing.length) return v3;
+  const pub = await pool.query<StoredLogo>(
+    `SELECT canonical, symbol, status, name, source_url, contract_address, chain,
+            png IS NOT NULL AS has_png, svg IS NOT NULL AND svg <> '' AS has_svg
+     FROM logo_assets WHERE canonical = ANY($1::text[])`,
+    [missing],
+  );
+  return { rows: [...v3.rows, ...pub.rows] };
+}
+
 export async function logoAsset(canonical: string, part: "png" | "svg"): Promise<{ body: Buffer; type: string } | null> {
   const token = cleanCanonicals([canonical])[0];
   if (!token) return null;
+  if ((await readSchema()) === "v3") {
+    const file = await getPool().query<{ content: Buffer | null }>(
+      `SELECT f.content
+       FROM v3.logo l
+       JOIN v3.logo_file f ON f.id = l.logo_file_id
+       JOIN v3.asset a ON a.id = l.asset_id
+       WHERE a.symbol = $1 AND l.variant = $2::v3.logo_variant
+       LIMIT 1`,
+      [token, part],
+    );
+    const body = file.rows[0]?.content;
+    if (body) return { body, type: part === "png" ? "image/png" : "image/svg+xml" };
+  }
   const result = await getPool().query<{ png: Buffer | null; svg: string | null }>(
     `SELECT png, svg FROM logo_assets WHERE canonical = $1`,
     [token],

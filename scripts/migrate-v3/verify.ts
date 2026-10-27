@@ -86,18 +86,23 @@ async function check(client: PoolClient, name: string, sql: string, params: unkn
 }
 
 function appReaders(): VerifyCheck {
+  const name = "app v3 reads are schema-qualified";
   try {
     const out = execFileSync(
       "rg",
-      ["-n", "--glob", "!**/*.md", "\\bFROM (listing|asset|announcement|dex_check|review_item)\\b|\\bv3\\.(listing|asset|announcement|dex_check|review_item)\\b", "lib", "app"],
+      ["-n", "--glob", "!**/*.md", "\\bFROM (listing|asset|announcement|dex_check|review_item)\\b", "lib", "app"],
       { encoding: "utf8" },
     );
-    const detail = out.trim();
-    return { name: "app code does not read v3", ok: detail === "", detail: detail || "no matches" };
+    const detail = out
+      .split("\n")
+      .map((line) => line.trim())
+      .filter((line) => line && !line.includes("v3."))
+      .join("\n");
+    return { name, ok: detail === "", detail: detail || "schema-qualified" };
   } catch (error) {
     const failed = error as { status?: number; stdout?: string; message?: string };
-    if (failed.status === 1) return { name: "app code does not read v3", ok: true, detail: "no matches" };
-    return { name: "app code does not read v3", ok: false, detail: failed.stdout?.trim() || failed.message || "rg failed" };
+    if (failed.status === 1) return { name, ok: true, detail: "schema-qualified" };
+    return { name, ok: false, detail: failed.stdout?.trim() || failed.message || "rg failed" };
   }
 }
 
@@ -782,24 +787,23 @@ export async function verifyV3(pool: Pool): Promise<VerifyReport> {
       [displays, chainIds],
     );
     await add(
-      "batch items have no contract and are pending",
-      `SELECT (SELECT COUNT(*) FROM v3.alpha_batch_item WHERE asset_contract_id IS NOT NULL) = 0
-              AND (SELECT COUNT(*) FROM v3.alpha_batch_item WHERE decision::text <> 'pending') = 0 AS ok,
+      "unfrozen batch items have no contract and are pending",
+      `SELECT (SELECT COUNT(*) FROM v3.alpha_batch_item WHERE frozen_at IS NULL AND asset_contract_id IS NOT NULL) = 0
+              AND (SELECT COUNT(*) FROM v3.alpha_batch_item WHERE frozen_at IS NULL AND decision::text <> 'pending') = 0 AS ok,
               (SELECT COUNT(*) FROM v3.alpha_batch_item)::text AS detail`,
     );
     await add(
-      "every selection was copied and is still a draft",
+      "every selection was copied, and a non-draft batch is an export",
       `SELECT (SELECT COUNT(*) FROM public.selections s WHERE NOT EXISTS (SELECT 1 FROM v3.alpha_batch n WHERE n.id = s.id)) = 0
-              AND (SELECT COUNT(*) FROM v3.alpha_batch WHERE status::text <> 'draft') = 0
-              AND (SELECT COUNT(*) FROM v3.alpha_batch WHERE exported_at IS NOT NULL) = 0 AS ok,
+              AND (SELECT COUNT(*) FROM v3.alpha_batch WHERE status::text <> 'draft' AND exported_at IS NULL) = 0 AS ok,
               (SELECT COUNT(*) FROM v3.alpha_batch)::text AS detail`,
     );
     await add(
-      "no frozen export columns",
+      "unfrozen batch items have no export columns",
       `SELECT COUNT(*) = 0 AS ok, COUNT(*)::text AS detail
        FROM v3.alpha_batch_item
-       WHERE frozen_at IS NOT NULL OR x_chain_id IS NOT NULL OR x_symbol IS NOT NULL
-          OR x_fa_name IS NOT NULL OR x_logo_png_file_id IS NOT NULL`,
+       WHERE frozen_at IS NULL
+         AND (x_chain_id IS NOT NULL OR x_symbol IS NOT NULL OR x_fa_name IS NOT NULL OR x_logo_png_file_id IS NOT NULL)`,
     );
     checks.push(appReaders());
     const tickerNameFallbacks = await countTickerNameFallbacks(client);

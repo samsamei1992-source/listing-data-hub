@@ -2,6 +2,7 @@ import { runAnnouncements } from "../lib/announcements/run";
 import { loadEnv } from "../lib/collector/env";
 import { migrate } from "../lib/collector/store";
 import { closePool, getPool } from "../lib/db";
+import { refreshV3AfterWrite } from "../lib/v3/refresh";
 
 loadEnv();
 
@@ -35,6 +36,9 @@ async function main() {
      ORDER BY 1, 2`,
   );
   console.log(`[counts] ${JSON.stringify(counts.rows)}`);
+  if (process.exitCode) return;
+  const refresh = await refreshV3AfterWrite(["announcements"]);
+  if (!refresh.ok) process.exitCode = 1;
 }
 
 main()

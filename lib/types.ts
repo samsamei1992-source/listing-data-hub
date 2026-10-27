@@ -36,9 +36,14 @@ export type TokenRow = {
 export type OverviewMarket = {
   exchange: string;
   market: string;
+  /** Distinct active assets. The large number on the overview and the desk. */
   listed: number;
+  /** Active pairs (quotes) on that exchange and market. Shown smaller and grayer. */
+  pairs: number;
   new7: number;
+  new7Pairs: number;
   new30: number;
+  new30Pairs: number;
 };
 
 export type OverviewSource = {
@@ -68,7 +73,9 @@ export type SourceStatus = {
 
 export type BoardResponse = {
   asOf: string | null;
+  /** Distinct assets with an active listing. */
   tokenCount: number;
+  /** Active pairs. The smaller market count beside the token count. */
   instrumentCount: number;
   rates: {
     rialPerUsdt: number | null;

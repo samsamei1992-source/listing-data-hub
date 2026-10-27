@@ -2,6 +2,7 @@ import { loadEnv } from "../lib/collector/env";
 import { runNetworks } from "../lib/collector/networks";
 import { migrate } from "../lib/collector/store";
 import { closePool } from "../lib/db";
+import { refreshV3AfterWrite } from "../lib/v3/refresh";
 
 loadEnv();
 
@@ -11,7 +12,12 @@ async function main() {
   }
   await migrate();
   const summary = await runNetworks();
-  if (summary.okSources === 0) process.exitCode = 1;
+  if (summary.okSources === 0) {
+    process.exitCode = 1;
+    return;
+  }
+  const refresh = await refreshV3AfterWrite(["networks", "decimals"]);
+  if (!refresh.ok) process.exitCode = 1;
 }
 
 main()

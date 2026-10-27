@@ -1,7 +1,14 @@
 import { cellKey } from "./columns";
 import { getPool } from "./db";
 import { presentNetworks } from "./networks-view";
+import { readSchema } from "./read-schema";
 import type { BoardResponse, Cell, ListingSource, TokenNetwork, TokenRow } from "./types";
+
+function settingText(value: unknown): string {
+  if (typeof value === "number" && Number.isFinite(value)) return String(value);
+  if (typeof value === "string") return value;
+  return "";
+}
 
 function isoDate(value: unknown): string | null {
   if (!value) return null;
@@ -33,45 +40,92 @@ export async function loadBoard(canonical?: string): Promise<BoardResponse> {
   const pool = getPool();
   const client = await pool.connect();
   try {
+    const schema = await readSchema();
     const params = canonical ? [canonical] : [];
-    const tokenFilter = canonical ? "AND i.canonical = $1" : "";
     const grouped = await client.query<Grouped>(
-      `
-        WITH fresh AS (
-          SELECT exchange, market, MAX(last_seen) AS last_seen
-          FROM instruments
-          GROUP BY exchange, market
-        )
-        SELECT
-          i.canonical AS token,
-          i.exchange,
-          i.market,
-          MIN(p.exchange_listing_date)::text AS exchange_listing_date,
-          MIN(p.first_seen)::text AS first_seen,
-          SUM(i.volume_usd) AS volume_usd,
-          MAX(i.max_leverage) AS max_leverage,
-          ARRAY_AGG(DISTINCT i.base) AS bases,
-          ARRAY_AGG(DISTINCT i.symbol) AS symbols,
-          (ARRAY_AGG(i.quote ORDER BY i.volume_usd DESC NULLS LAST))[1] AS quote
-        FROM instruments i
-        JOIN fresh f
-          ON f.exchange = i.exchange
-         AND f.market = i.market
-         AND f.last_seen = i.last_seen
-        JOIN presence p
-          ON p.exchange = i.exchange
-         AND p.market = i.market
-         AND p.base = i.base
-        WHERE TRUE ${tokenFilter}
-        GROUP BY i.canonical, i.exchange, i.market
-      `,
+      schema === "v3"
+        ? `
+          SELECT
+            a.symbol AS token,
+            e.name AS exchange,
+            m.type::text AS market,
+            MIN(l.listed_on) FILTER (WHERE l.listed_on_origin IN ('exchange', 'exchange_api'))::text AS exchange_listing_date,
+            MIN(l.first_seen_on)::text AS first_seen,
+            SUM(d.volume_usd) AS volume_usd,
+            MAX(l.max_leverage) AS max_leverage,
+            ARRAY_AGG(DISTINCT t.ticker) AS bases,
+            ARRAY_AGG(DISTINCT l.symbol) AS symbols,
+            (ARRAY_AGG(l.quote_ticker ORDER BY d.volume_usd DESC NULLS LAST))[1] AS quote
+          FROM v3.listing l
+          JOIN v3.market m ON m.id = l.market_id
+          JOIN v3.exchange e ON e.id = l.exchange_id
+          JOIN v3.exchange_ticker t ON t.id = l.exchange_ticker_id
+          JOIN v3.asset a ON a.id = t.asset_id
+          LEFT JOIN (
+            SELECT DISTINCT ON (listing_id) listing_id, volume_usd
+            FROM v3.listing_daily
+            ORDER BY listing_id, day DESC
+          ) d ON d.listing_id = l.id
+          WHERE l.status = 'active'
+            ${canonical ? "AND a.symbol = $1" : ""}
+          GROUP BY a.symbol, e.name, m.type
+        `
+        : `
+          WITH fresh AS (
+            SELECT exchange, market, MAX(last_seen) AS last_seen
+            FROM instruments
+            GROUP BY exchange, market
+          )
+          SELECT
+            i.canonical AS token,
+            i.exchange,
+            i.market,
+            MIN(p.exchange_listing_date)::text AS exchange_listing_date,
+            MIN(p.first_seen)::text AS first_seen,
+            SUM(i.volume_usd) AS volume_usd,
+            MAX(i.max_leverage) AS max_leverage,
+            ARRAY_AGG(DISTINCT i.base) AS bases,
+            ARRAY_AGG(DISTINCT i.symbol) AS symbols,
+            (ARRAY_AGG(i.quote ORDER BY i.volume_usd DESC NULLS LAST))[1] AS quote
+          FROM instruments i
+          JOIN fresh f
+            ON f.exchange = i.exchange
+           AND f.market = i.market
+           AND f.last_seen = i.last_seen
+          JOIN presence p
+            ON p.exchange = i.exchange
+           AND p.market = i.market
+           AND p.base = i.base
+          WHERE TRUE ${canonical ? "AND i.canonical = $1" : ""}
+          GROUP BY i.canonical, i.exchange, i.market
+        `,
       params,
     );
 
-    const asOfResult = await client.query<{ as_of: Date | string | null; instruments: string }>(`
-      SELECT MAX(last_seen)::text AS as_of, COUNT(*)::text AS instruments FROM instruments
-    `);
-    const meta = await client.query<{ key: string; value: string }>(`SELECT key, value FROM meta`);
+    const asOfResult = await client.query<{ as_of: Date | string | null; instruments: string }>(
+      schema === "v3"
+        ? `
+          SELECT MAX(last_seen_on)::text AS as_of,
+                 COUNT(*) FILTER (WHERE status = 'active')::text AS instruments
+          FROM v3.listing
+        `
+        : `
+          WITH fresh AS (
+            SELECT exchange, market, MAX(last_seen) AS last_seen
+            FROM instruments
+            GROUP BY exchange, market
+          )
+          SELECT MAX(i.last_seen)::text AS as_of, COUNT(*)::text AS instruments
+          FROM instruments i
+          JOIN fresh f
+            ON f.exchange = i.exchange
+           AND f.market = i.market
+           AND f.last_seen = i.last_seen
+        `,
+    );
+    const meta = await client.query<{ key: string; value: unknown }>(
+      schema === "v3" ? `SELECT key, value FROM v3.app_setting` : `SELECT key, value FROM meta`,
+    );
     const runResult = await client.query<{
       id: string;
       kind: string;
@@ -94,13 +148,34 @@ export async function loadBoard(canonical?: string): Promise<BoardResponse> {
       decimals: number | null;
       decimals_note: string;
     }>(
-      canonical
-        ? `SELECT canonical, chain, contract_address, source, ambiguous, decimals, decimals_note
-           FROM token_contracts WHERE canonical = $1
-           ORDER BY chain, source`
-        : `SELECT canonical, chain, contract_address, source, ambiguous, decimals, decimals_note
-           FROM token_contracts
-           ORDER BY canonical, chain, source`,
+      schema === "v3"
+        ? canonical
+          ? `SELECT a.symbol AS canonical, c.name AS chain, COALESCE(ac.address, '') AS contract_address,
+                    COALESCE(ds.code, '') AS source, (ac.status = 'ambiguous') AS ambiguous,
+                    ac.decimals, COALESCE(ac.status_note, '') AS decimals_note
+             FROM v3.asset_contract ac
+             JOIN v3.asset a ON a.id = ac.asset_id
+             JOIN v3.chain c ON c.id = ac.chain_id
+             LEFT JOIN v3.asset_contract_source acs ON acs.asset_contract_id = ac.id
+             LEFT JOIN v3.data_source ds ON ds.id = acs.data_source_id
+             WHERE a.symbol = $1
+             ORDER BY c.name, ds.code`
+          : `SELECT a.symbol AS canonical, c.name AS chain, COALESCE(ac.address, '') AS contract_address,
+                    COALESCE(ds.code, '') AS source, (ac.status = 'ambiguous') AS ambiguous,
+                    ac.decimals, COALESCE(ac.status_note, '') AS decimals_note
+             FROM v3.asset_contract ac
+             JOIN v3.asset a ON a.id = ac.asset_id
+             JOIN v3.chain c ON c.id = ac.chain_id
+             LEFT JOIN v3.asset_contract_source acs ON acs.asset_contract_id = ac.id
+             LEFT JOIN v3.data_source ds ON ds.id = acs.data_source_id
+             ORDER BY a.symbol, c.name, ds.code`
+        : canonical
+          ? `SELECT canonical, chain, contract_address, source, ambiguous, decimals, decimals_note
+             FROM token_contracts WHERE canonical = $1
+             ORDER BY chain, source`
+          : `SELECT canonical, chain, contract_address, source, ambiguous, decimals, decimals_note
+             FROM token_contracts
+             ORDER BY canonical, chain, source`,
       params,
     );
 
@@ -118,7 +193,7 @@ export async function loadBoard(canonical?: string): Promise<BoardResponse> {
       networks.set(row.canonical, list);
     }
 
-    const metaMap = new Map(meta.rows.map((row) => [row.key, row.value]));
+    const metaMap = new Map(meta.rows.map((row) => [row.key, settingText(row.value)]));
     const catalogReg = await client.query<{ name: string | null }>(
       "SELECT to_regclass('public.nobitex_content')::text AS name",
     );

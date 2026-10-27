@@ -291,9 +291,13 @@ export function Board() {
         </div>
         <div className="text-sm text-muted-foreground sm:text-right">
           <div>Snapshot {board?.asOf ? formatDate(board.asOf) : "—"}</div>
-          <div>
-            {board ? `${board.tokenCount.toLocaleString("en-US")} tokens` : "—"} ·{" "}
-            {board ? `${board.instrumentCount.toLocaleString("en-US")} markets` : "—"}
+          <div className="flex items-baseline gap-2 sm:justify-end" data-testid="desk-counts">
+            <span className="text-base text-foreground">
+              {board ? `${board.tokenCount.toLocaleString("en-US")} tokens` : "—"}
+            </span>
+            <span className="text-xs text-muted-foreground">
+              {board ? `${board.instrumentCount.toLocaleString("en-US")} markets` : "—"}
+            </span>
           </div>
           <div>Toman / USDT {formatRate(board?.rates.tomanPerUsdt ?? null)}</div>
         </div>
