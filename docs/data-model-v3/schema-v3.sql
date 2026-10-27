@@ -7,10 +7,14 @@
 CREATE TYPE exchange_tier      AS ENUM ('tier1','tier2','local');
 CREATE TYPE market_type        AS ENUM ('spot','futures','margin','alpha','convert');
 CREATE TYPE listing_status     AS ENUM ('active','suspended','delisted');
+CREATE TYPE delist_origin      AS ENUM ('disappeared','announcement','exchange_api','manual');
 CREATE TYPE date_origin        AS ENUM ('exchange','first_seen');
 CREATE TYPE contract_status    AS ENUM ('unverified','verified','ambiguous','symbol_mismatch','invalid');
 CREATE TYPE value_origin       AS ENUM ('exchange','generated','manual');
 CREATE TYPE logo_variant       AS ENUM ('png','svg','png_black');
+CREATE TYPE logo_status        AS ENUM ('found','missing','ambiguous');
+CREATE TYPE contract_kind      AS ENUM ('native','token');
+CREATE TYPE review_status     AS ENUM ('open','resolved','ignored');
 CREATE TYPE ann_category       AS ENUM ('delisting','rebrand','market_condition','listing','other');
 CREATE TYPE match_confidence   AS ENUM ('high','medium','low');
 CREATE TYPE run_status         AS ENUM ('running','ok','partial','failed');
@@ -74,7 +78,8 @@ CREATE TABLE asset_contract (
   id              bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   asset_id        bigint NOT NULL REFERENCES asset(id),
   chain_id        text   NOT NULL REFERENCES chain(id),
-  address         text   NOT NULL,                                    -- EVM stored lowercase; others as-is
+  kind            contract_kind NOT NULL DEFAULT 'token',             -- native = ETH on ethereum, BTC on bitcoin
+  address         text,                                               -- NULL only for native; EVM stored lowercase
   decimals        smallint CHECK (decimals BETWEEN 0 AND 36),
   onchain_name    text,
   onchain_symbol  text,
@@ -83,8 +88,11 @@ CREATE TABLE asset_contract (
   verified_at     timestamptz,
   created_at      timestamptz NOT NULL DEFAULT now(),
   updated_at      timestamptz NOT NULL DEFAULT now(),
-  UNIQUE (chain_id, address)
+  UNIQUE (chain_id, address),
+  UNIQUE (id, asset_id),                                              -- target for selection_item's same-asset check
+  CHECK ((kind = 'native') = (address IS NULL))
 );
+CREATE UNIQUE INDEX asset_contract_one_native_per_chain ON asset_contract (chain_id) WHERE kind = 'native';
 CREATE INDEX asset_contract_asset_idx ON asset_contract (asset_id);
 
 CREATE TABLE asset_contract_source (                                  -- who reported this contract (provenance)
@@ -93,6 +101,37 @@ CREATE TABLE asset_contract_source (                                  -- who rep
   first_seen_at     timestamptz NOT NULL DEFAULT now(),
   last_seen_at      timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (asset_contract_id, data_source_id)
+);
+
+-- Logos belong to the token: logo_file = immutable versions, logo = current pointer + status.
+CREATE TABLE logo_file (                                               -- immutable logo versions
+  id              bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  asset_id        bigint       NOT NULL REFERENCES asset(id),
+  variant         logo_variant NOT NULL,
+  sha256          text NOT NULL CHECK (sha256 ~ '^[0-9a-f]{64}$'),
+  content         bytea,                                               -- file kept in DB for now
+  storage_url     text,                                                -- later: object storage
+  width_px        smallint,
+  height_px       smallint,
+  data_source_id  smallint REFERENCES data_source(id),
+  source_url      text,
+  fetched_at      timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (asset_id, variant, sha256),
+  UNIQUE (id, asset_id),
+  CHECK (content IS NOT NULL OR storage_url IS NOT NULL)
+);
+
+CREATE TABLE logo (                                                    -- current logo per asset/variant (pointer + status)
+  asset_id      bigint       NOT NULL REFERENCES asset(id),
+  variant       logo_variant NOT NULL,
+  status        logo_status  NOT NULL,                                 -- missing = we looked and found nothing
+  logo_file_id  bigint,
+  cdn_path      text,                                                  -- 'crypto/pepe.png' if already on the CDN
+  on_cdn        boolean NOT NULL DEFAULT false,
+  checked_at    timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (asset_id, variant),
+  FOREIGN KEY (logo_file_id, asset_id) REFERENCES logo_file (id, asset_id),
+  CHECK (status <> 'found' OR logo_file_id IS NOT NULL OR on_cdn)
 );
 
 -- ===== Per-exchange view of a token =====
@@ -132,6 +171,8 @@ CREATE TABLE listing (
   last_seen_on        date    NOT NULL,
   status              listing_status NOT NULL DEFAULT 'active',
   delisted_on         date,
+  delisted_origin     delist_origin,                                 -- how we got the date
+  delist_announcement_id bigint,                                     -- FK added below; set when origin = announcement
   max_leverage        numeric CHECK (max_leverage > 0),
   created_at          timestamptz NOT NULL DEFAULT now(),
   updated_at          timestamptz NOT NULL DEFAULT now(),
@@ -140,7 +181,9 @@ CREATE TABLE listing (
   FOREIGN KEY (exchange_ticker_id, exchange_id) REFERENCES exchange_ticker (id, exchange_id),  -- ticker must belong to the same exchange
   CHECK (last_seen_on >= first_seen_on),
   CHECK ((listed_on IS NULL) = (listed_on_origin IS NULL)),
-  CHECK ((status = 'delisted') = (delisted_on IS NOT NULL))
+  CHECK ((status = 'delisted') = (delisted_on IS NOT NULL)),
+  CHECK ((delisted_on IS NULL) = (delisted_origin IS NULL)),
+  CHECK (delisted_origin IS DISTINCT FROM 'announcement' OR delist_announcement_id IS NOT NULL)
 );
 CREATE INDEX listing_ticker_idx ON listing (exchange_ticker_id);
 
@@ -180,33 +223,30 @@ CREATE TABLE announcement_asset (
 CREATE INDEX announcement_asset_asset_idx ON announcement_asset (asset_id);
 
 -- ===== Nobitex Alpha workflow =====
-CREATE TABLE selection (
-  id          text PRIMARY KEY,
+-- Live data (logo, names, contracts, dex checks) keeps changing. A batch is the working list;
+-- an export freezes exactly what was sent to Nobitex, so every export can be reproduced and audited.
+
+CREATE TYPE batch_status   AS ENUM ('draft','checking','ready','exported','listed','cancelled');
+CREATE TYPE item_decision  AS ENUM ('pending','include','exclude');
+
+CREATE TABLE alpha_batch (                                             -- working list of tokens to add (was selection)
+  id          text PRIMARY KEY,                                        -- short id used in ?sel= URLs
   name        text NOT NULL DEFAULT '',
+  status      batch_status NOT NULL DEFAULT 'draft',
   created_at  timestamptz NOT NULL DEFAULT now(),
   updated_at  timestamptz NOT NULL DEFAULT now()
 );
 
-CREATE TABLE selection_item (                                          -- a token on a specific network
-  selection_id       text   NOT NULL REFERENCES selection(id) ON DELETE CASCADE,
-  asset_contract_id  bigint NOT NULL REFERENCES asset_contract(id),
+CREATE TABLE alpha_batch_item (                                        -- a token, optionally on one network
+  id                 bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  alpha_batch_id     text   NOT NULL REFERENCES alpha_batch(id) ON DELETE CASCADE,
+  asset_id           bigint NOT NULL REFERENCES asset(id),
+  asset_contract_id  bigint,                                           -- NULL = no network/contract known yet
+  decision           item_decision NOT NULL DEFAULT 'pending',
+  decision_note      text,
   added_at           timestamptz NOT NULL DEFAULT now(),
-  PRIMARY KEY (selection_id, asset_contract_id)
-);
-
-CREATE TABLE logo (
-  asset_id        bigint       NOT NULL REFERENCES asset(id),
-  variant         logo_variant NOT NULL,
-  cdn_path        text NOT NULL,                                       -- 'crypto/pepe.png'
-  storage_url     text,                                                -- object storage (Vercel Blob), not DB bytes
-  sha256          text CHECK (sha256 ~ '^[0-9a-f]{64}$'),
-  width_px        smallint,
-  height_px       smallint,
-  data_source_id  smallint REFERENCES data_source(id),
-  source_url      text,
-  on_cdn          boolean NOT NULL DEFAULT false,
-  fetched_at      timestamptz,
-  PRIMARY KEY (asset_id, variant)
+  UNIQUE NULLS NOT DISTINCT (alpha_batch_id, asset_id, asset_contract_id),
+  FOREIGN KEY (asset_contract_id, asset_id) REFERENCES asset_contract (id, asset_id)
 );
 
 CREATE TABLE dex_check (                                               -- append-only history
@@ -228,6 +268,43 @@ CREATE TABLE dex_check (                                               -- append
 );
 CREATE INDEX dex_check_latest_idx ON dex_check (asset_contract_id, data_source_id, checked_at DESC);
 
+CREATE TABLE alpha_export (                                            -- one row each time a batch is exported
+  id              bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  alpha_batch_id  text NOT NULL REFERENCES alpha_batch(id),
+  exported_at     timestamptz NOT NULL DEFAULT now(),
+  item_count      integer NOT NULL CHECK (item_count >= 0),
+  csv_sha256      text,
+  zip_sha256      text,
+  note            text
+);
+CREATE INDEX alpha_export_batch_idx ON alpha_export (alpha_batch_id, exported_at DESC);
+
+CREATE TABLE alpha_export_item (                                       -- frozen copy of exactly what was exported
+  alpha_export_id      bigint NOT NULL REFERENCES alpha_export(id) ON DELETE CASCADE,
+  alpha_batch_item_id  bigint NOT NULL REFERENCES alpha_batch_item(id),
+  asset_contract_id    bigint REFERENCES asset_contract(id),           -- live link, for reference only
+  -- token info as exported
+  chain_id             text NOT NULL REFERENCES chain(id),
+  contract_kind        contract_kind NOT NULL,
+  address              text,
+  decimals             smallint NOT NULL CHECK (decimals BETWEEN 0 AND 36),
+  symbol               text NOT NULL,
+  en_name              text NOT NULL,
+  fa_name              text NOT NULL,
+  fa_symbol            text NOT NULL,
+  fa_origin            value_origin NOT NULL,                          -- exchange | generated | manual
+  -- logo as exported (exact file versions)
+  logo_png_file_id     bigint REFERENCES logo_file(id),
+  logo_svg_file_id     bigint REFERENCES logo_file(id),
+  logo_cdn_path        text,
+  -- evidence used for the decision (exact check rows)
+  kyber_check_id       bigint REFERENCES dex_check(id),
+  rango_check_id       bigint REFERENCES dex_check(id),
+  dexscreener_check_id bigint REFERENCES dex_check(id),
+  PRIMARY KEY (alpha_export_id, alpha_batch_item_id),
+  CHECK ((contract_kind = 'native') = (address IS NULL))
+);
+
 -- ===== Jobs & ops =====
 CREATE TABLE run (
   id           bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -247,6 +324,7 @@ CREATE TABLE run_source (
   PRIMARY KEY (run_id, data_source_id)
 );
 
+ALTER TABLE listing ADD CONSTRAINT listing_delist_ann_fk FOREIGN KEY (delist_announcement_id) REFERENCES announcement(id);
 ALTER TABLE listing_daily ADD CONSTRAINT listing_daily_run_fk FOREIGN KEY (run_id) REFERENCES run(id);
 
 CREATE TABLE source_cursor (                                           -- resumable paging (announcements backfill etc.)
@@ -257,6 +335,22 @@ CREATE TABLE source_cursor (                                           -- resuma
   updated_at      timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (data_source_id, job)
 );
+
+CREATE TABLE review_item (                                             -- rows that could not be mapped automatically
+  id            bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  kind          text NOT NULL,                                         -- 'shared_contract','unknown_multiplier','unknown_chain',…
+  subject_table text,                                                  -- table the row was meant for
+  subject_id    bigint,                                                -- set if a row exists
+  payload       jsonb NOT NULL,                                        -- the raw source data
+  detail        text,
+  status        review_status NOT NULL DEFAULT 'open',
+  resolution    text,
+  run_id        bigint REFERENCES run(id),
+  created_at    timestamptz NOT NULL DEFAULT now(),
+  resolved_at   timestamptz,
+  CHECK ((status = 'open') = (resolved_at IS NULL))
+);
+CREATE INDEX review_item_open_idx ON review_item (kind) WHERE status = 'open';
 
 CREATE TABLE app_setting (
   key         text PRIMARY KEY,
