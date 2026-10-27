@@ -1,6 +1,16 @@
 # Migration plan for data model v3.2
 
-Design only. This file does not create tables and does not change `lib/collector/schema.ts`. `scripts/migrate.ts` and `ensureSchema` keep applying `SCHEMA_SQL` until the writer cutover at the end of this plan. [`README.md`](README.md) is the column map. This is the order of work.
+[`README.md`](README.md) is the column map. This is the order of work. `scripts/migrate.ts` and `ensureSchema` keep applying `SCHEMA_SQL` until the writer cutover at the end of this plan. Phase 1 does not change `lib/collector/schema.ts`.
+
+## Phase 1
+
+Phase 1 is `npm run db:migrate-v3` (`scripts/migrate-v3/run.ts`). It creates every object from [`schema-v3.sql`](schema-v3.sql) in a schema named `v3` in the same database, then backfills that schema from `public`.
+
+- The create step sets `search_path` to `v3` and runs the DDL once. It does not alter, rename, drop, or write a `public` table. A later create is a no-op once `v3.asset` exists. `--reset` drops schema `v3` only.
+- The backfill is one transaction. It truncates schema `v3` and loads it again, so it can be re-run. If any `public` `COUNT(*)` changes, the transaction rolls back.
+- Pages, API routes, crons, and `lib/collector/schema.ts` still read and write the 17 `public` tables. `--verify-only` reruns the checks in this file with names qualified as `v3` or `public`.
+
+`canonical_base_clash` does not insert a listing. `exchange_ticker` is unique on `(exchange_id, ticker)`, so two canonicals cannot both stay listed on that one ticker without choosing an asset. The load records the clash and holds those instruments out. The pair-count check uses `unknown_multiplier`, `unknown_exchange`, `unknown_market`, and `empty_quote`. A `canonical_base_clash` group would fail that check until the kind is added to it. Case-variant tickers are inserted when the multiplier is known, and each of those instruments is also kind `ticker_case_variant`. They are not folded.
 
 The approved DDL is [`schema-v3.sql`](schema-v3.sql) (24 tables, 2 views, PostgreSQL 16). It uses `CREATE TYPE` and `CREATE TABLE` with no `IF NOT EXISTS`, so it runs once. It is not pasted into `SCHEMA_SQL`. A second boot would fail, and `ensureSchema` would not backfill anything.
 
