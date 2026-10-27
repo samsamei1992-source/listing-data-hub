@@ -48,8 +48,9 @@ export function matchesConditions(row: TokenRow, conditions: Condition[], now = 
       return (row.networks ?? []).some((network) => network.chain.toLowerCase() === chain);
     }
     const cells = matchingCells(row, condition.exchange, condition.market);
-    if (condition.type === "listed") return cells.length > 0;
-    if (condition.type === "not_listed") return cells.length === 0;
+    const catalog = condition.exchange === "Nobitex" && condition.market === "" ? row.nobitexListed : null;
+    if (condition.type === "listed") return catalog == null ? cells.length > 0 : catalog;
+    if (condition.type === "not_listed") return catalog == null ? cells.length === 0 : !catalog;
     if (condition.type === "listed_within") {
       const cutoff = cutoffDay(now, condition.days ?? 0);
       return cells.some(([, cell]) => !!cell.listingDate && cell.listingDate >= cutoff);

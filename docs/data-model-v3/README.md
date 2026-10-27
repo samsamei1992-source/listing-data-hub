@@ -69,7 +69,7 @@ The header of `schema-v3.sql` is the rule list. Applied to this model:
 | `market_type` | `spot`, `futures`, `margin`, `alpha`, `convert` |
 | `listing_status` | `active`, `suspended`, `delisted` |
 | `delist_origin` | `disappeared`, `announcement`, `exchange_api`, `manual` |
-| `date_origin` | `exchange`, `first_seen` |
+| `date_origin` | `exchange`, `first_seen`, `exchange_api` |
 | `contract_status` | `unverified`, `verified`, `ambiguous`, `symbol_mismatch`, `invalid` |
 | `contract_kind` | `native`, `token` |
 | `value_origin` | `exchange`, `generated`, `manual` |
@@ -118,7 +118,7 @@ Lookup tables: `exchange`, `market`, `chain`, `data_source`. `chain_source_ref` 
 | `instruments` | `base` | `exchange_ticker.ticker`, then `listing.exchange_ticker_id` | The exchange spelling, including `1000PEPE`. |
 | `instruments` | `canonical` | `asset.symbol`, then `exchange_ticker.asset_id` | One asset per distinct canonical string. The column is already folded by `canonicalBase` when the collector writes it. |
 | `instruments` | `quote` | `listing.quote_ticker` | Copy. An empty quote skips the listing. |
-| `instruments` | `exchange_listing_date` | `listing.listed_on`, `listing.listed_on_origin` | A date → `listed_on` and origin `exchange`. Null → `listed_on` = `first_seen_on` and origin `first_seen` (the display rule in `lib/desk.ts` and `lib/overview.ts`). |
+| `instruments` | `exchange_listing_date` | `listing.listed_on`, `listing.listed_on_origin` | A date → `listed_on` and origin `exchange`. Null → `listed_on` = `first_seen_on` and origin `first_seen` (the display rule in `lib/desk.ts` and `lib/overview.ts`). A Nobitex content `listingDate` that is earlier than that date, or that replaces a `first_seen` date, sets origin `exchange_api`. The calendar day is `Asia/Tehran`. |
 | `instruments` | `first_seen` | `listing.first_seen_on` | See the presence rule. The instrument date is the base. |
 | `instruments` | `last_seen` | `listing.last_seen_on`, and the delist columns | See the presence rule. A pair whose `last_seen_on` is behind the latest collect day of that exchange and market is `status = delisted`. `delisted_on` is the earliest later `last_seen` on that market (the first collect day the pair was absent; `seenOn` is the collect's UTC day). If no later day exists, `delisted_on` is the day after `last_seen_on`. `delisted_origin` is `disappeared` until a matching delisting announcement upgrades it. |
 | `instruments` | `volume_quote` | `listing_daily.volume_quote` | Only for the `last_seen` day when that day has no snapshot row. `float8` cast to `numeric`. |
@@ -298,6 +298,7 @@ Seed these from code, not from a guess about venue metadata.
 | --- | --- | --- |
 | one row per exchange code above | `exchange` | that exchange |
 | `binance-alpha` | `exchange` | `binance` |
+| `nobitex-content-api` | `exchange` | `nobitex` |
 | `gate`, `bitget` | `aggregator` | null |
 | `coingecko` | `reference` | null |
 | `kyberswap`, `rango`, `dexscreener` | `dex_data` | null |
@@ -387,7 +388,7 @@ These two tables are Token identity. They need `asset` from step 2 and nothing f
 
 One `listing` per `instruments` row that has an exchange, a market, a quote, a symbol, and an `exchange_ticker` (so a flagged multiplier blocks that pair).
 
-Dates: start from the instrument. Blend presence only when the canonicals agree, using the earlier `first_seen`, the later `last_seen`, and the earlier non-null `exchange_listing_date`. That is the same LEAST / GREATEST the upserts already apply. `listed_on_origin` is `exchange` when an exchange date was stored, and `first_seen` when `listed_on` was filled from `first_seen_on`.
+Dates: start from the instrument. Blend presence only when the canonicals agree, using the earlier `first_seen`, the later `last_seen`, and the earlier non-null `exchange_listing_date`. That is the same LEAST / GREATEST the upserts already apply. `listed_on_origin` is `exchange` when an exchange date was stored, and `first_seen` when `listed_on` was filled from `first_seen_on`. A Nobitex content `listingDate`, read as an `Asia/Tehran` calendar day, replaces that date when it is earlier, and replaces a `first_seen` origin when it falls on or before `first_seen_on`. The origin is then `exchange_api`.
 
 `status` is `active` when `last_seen_on` equals the maximum `last_seen_on` of that exchange and market, which is the desk's "fresh" rule (`lib/desk.ts`, `lib/overview.ts`). `delisted_on` and `delisted_origin` stay null on those rows.
 
@@ -415,7 +416,7 @@ Insert `announcement` with the category rename `market_change` → `market_condi
 
 From `fa_catalog` first, origin `exchange`. Skip a row whose `fa_name`, `fa_symbol`, and `en_name` are all empty. A symbol that does not fold onto an asset already created in step 2 becomes its own asset on the first exchange that lists it: one `exchange_ticker` and one `exchange_asset_name` (`origin = exchange`), and no contract. The same symbol on another exchange is an open `symbol_only_match`. `(chain, address)` stays the only identity key, so a symbol is not enough to merge those assets. Kind `fa_catalog_unmatched` is not written.
 
-The primary key is `(exchange_id, asset_id)`. One Persian name per token per exchange is the decision, and the key stays as approved. `PEPE` and `1000PEPE` on one venue are one row. When the non-empty names agree, insert that name. When they differ, insert nothing for that pair. Both source rows go to `review_item` kind `fa_name_clash` so a person can pick the one name. The backfill does not pick it. A Nobitex clash does not also get a generated row.
+The primary key is `(exchange_id, asset_id)`. One Persian name per token per exchange is the decision, and the key stays as approved. `PEPE` and `1000PEPE` on one venue are one row. Nobitex content names are that row for Nobitex: `en_name` is `name`, `fa_name` is `faName` with the multiplier prefix removed (`1k_شیبا` is stored as `شیبا`), and `fa_symbol` is null. The factor is `exchange_ticker.multiplier`. When the non-empty names agree, insert that name. When they differ, insert nothing for that pair. Both source rows go to `review_item` kind `fa_name_clash` so a person can pick the one name. The backfill does not pick it. A Nobitex clash does not also get a generated row.
 
 After the catalog rows, each asset that already had a contract or a listing, has no Nobitex `exchange_asset_name`, and is not a Nobitex `fa_name_clash` gets one Nobitex row from `lib/alpha/fa-generate.ts`, the same function the checklist uses. An exchange-only asset does not get that row. A ticker that contains CJK is not translated. `fa_name` is generated only from an English name already stored in the catalog, the reference file, or one on-chain name. `fa_symbol` stays blank for that ticker. When no English name is stored, both columns stay blank, no row is written, and `generated_empty` is not opened. A Latin ticker that still generates nothing is `generated_empty`. A Nobitex row with `origin = exchange` is not replaced. A later manual edit replaces the row, catalog or generated, and sets `origin = manual`. Generated does not replace `manual` either. `data/fa_names_reference.csv` is the generator's training set. It is not loaded as catalog rows, except that the generator may read an English name it already collected there.
 
@@ -443,6 +444,7 @@ After the catalog rows, each asset that already had a contract or a listing, has
 | `Ourbit` | `ourbit` |
 | `Bitunix` | `bitunix` |
 | `Nobitex spot`, `Nobitex margin`, `Nobitex convert` | `nobitex` |
+| `Nobitex content` | `nobitex-content-api` |
 | `Wallex spot`, `Wallex margin`, `Wallex convert` | `wallex` |
 | `Bitpin spot`, `Bitpin margin`, `Bitpin convert` | `bitpin` |
 | `Tabdeal spot`, `Tabdeal futures`, `Tabdeal alpha`, `Tabdeal convert` | `tabdeal` |

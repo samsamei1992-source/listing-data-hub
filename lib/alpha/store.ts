@@ -19,12 +19,12 @@ import {
   buildFlags,
   chooseFa,
   parseBitpinCurrencies,
-  parseNobitexCurrencies,
   parseTabdealCurrencies,
   parseWallexCurrencies,
   verdicts,
   type FaHit,
 } from "./text";
+import { ingestNobitexContent, primeNobitexLexicon } from "../collector/nobitex-content";
 import { resolveFa, withReference } from "./fa-generate";
 import type { Checklist, ChecklistRow } from "./types";
 
@@ -192,6 +192,11 @@ async function loadSide(rows: ContractRow[]) {
     ),
     pool.query<{ n: string }>("SELECT COUNT(*)::text AS n FROM fa_catalog"),
   ]);
+  try {
+    await primeNobitexLexicon();
+  } catch {
+    // The generator still has the reference file when the content table is not there yet.
+  }
   return { decimals, checks, logos, fa, catalogLoaded: Number(catalogCount.rows[0]?.n ?? 0) > 0 };
 }
 
@@ -357,12 +362,19 @@ async function refreshCatalogs(deadline: number): Promise<void> {
   const recent = await metaValue("fa_catalog_error");
   if (!at && recent && Date.now() - recent.at < 10 * 60 * 1000) return;
   const sources: { exchange: string; url: string; parse: (payload: unknown) => FaHit[] }[] = [
-    { exchange: "nobitex", url: "https://content.nobitex.ir/api/currencies?pagination[pageSize]=500", parse: parseNobitexCurrencies },
     { exchange: "wallex", url: "https://api.wallex.ir/v1/currencies", parse: parseWallexCurrencies },
     { exchange: "bitpin", url: "https://api.bitpin.ir/v4/mkt/currencies/", parse: parseBitpinCurrencies },
     { exchange: "tabdeal", url: "https://api-web.tabdeal.org/treasury/currencies/static/", parse: parseTabdealCurrencies },
   ];
   const errors: string[] = [];
+  if (Date.now() <= deadline) {
+    try {
+      const rows = await ingestNobitexContent();
+      if (!rows.length) errors.push("nobitex: empty catalog");
+    } catch (error) {
+      errors.push(`nobitex: ${error instanceof Error ? error.message : "failed"}`.slice(0, 160));
+    }
+  }
   for (const source of sources) {
     if (Date.now() > deadline) break;
     try {

@@ -1,6 +1,19 @@
 import { getPool } from "../db";
 import { PAGE_SIZE, type AnnouncementFilter } from "./filter";
 
+/** Official Nobitex token list. Null when the table is missing or still empty, so the check stays on market snapshots. */
+async function nobitexCatalogCanonicals(): Promise<string[] | null> {
+  const pool = getPool();
+  const reg = await pool.query<{ name: string | null }>("SELECT to_regclass('public.nobitex_content')::text AS name");
+  if (!reg.rows[0]?.name) return null;
+  const count = await pool.query<{ n: string }>("SELECT COUNT(*)::text AS n FROM nobitex_content");
+  if (Number(count.rows[0]?.n ?? 0) === 0) return null;
+  const rows = await pool.query<{ canonical: string }>(
+    "SELECT DISTINCT canonical FROM nobitex_content WHERE symbol <> 'rls'",
+  );
+  return rows.rows.map((row) => row.canonical);
+}
+
 export type AnnouncementTokenView = {
   canonical: string;
   symbolAsWritten: string;
@@ -53,26 +66,35 @@ export async function loadAnnouncements(filter: AnnouncementFilter): Promise<{
     where.push(`(a.published_at AT TIME ZONE 'Asia/Tehran')::date <= ${add(filter.to)}::date`);
   }
   if (filter.listedExchange && !filter.all) {
-    const exchange = add(filter.listedExchange);
-    const marketClause = filter.listedMarket ? `AND i.market = ${add(filter.listedMarket)}` : "";
-    where.push(`EXISTS (
-      SELECT 1 FROM announcement_tokens t
-      WHERE t.announcement_id = a.id
-        AND t.canonical IN (
-          SELECT DISTINCT i.canonical
-          FROM instruments i
-          JOIN (
-            SELECT exchange, market, MAX(last_seen) AS last_seen
-            FROM instruments
-            GROUP BY exchange, market
-          ) fresh
-            ON fresh.exchange = i.exchange
-           AND fresh.market = i.market
-           AND fresh.last_seen = i.last_seen
-          WHERE i.exchange = ${exchange}
-          ${marketClause}
-        )
-    )`);
+    const catalog = filter.listedExchange === "Nobitex" && !filter.listedMarket ? await nobitexCatalogCanonicals() : null;
+    if (catalog) {
+      where.push(`EXISTS (
+        SELECT 1 FROM announcement_tokens t
+        WHERE t.announcement_id = a.id
+          AND t.canonical = ANY(${add(catalog)}::text[])
+      )`);
+    } else {
+      const exchange = add(filter.listedExchange);
+      const marketClause = filter.listedMarket ? `AND i.market = ${add(filter.listedMarket)}` : "";
+      where.push(`EXISTS (
+        SELECT 1 FROM announcement_tokens t
+        WHERE t.announcement_id = a.id
+          AND t.canonical IN (
+            SELECT DISTINCT i.canonical
+            FROM instruments i
+            JOIN (
+              SELECT exchange, market, MAX(last_seen) AS last_seen
+              FROM instruments
+              GROUP BY exchange, market
+            ) fresh
+              ON fresh.exchange = i.exchange
+             AND fresh.market = i.market
+             AND fresh.last_seen = i.last_seen
+            WHERE i.exchange = ${exchange}
+            ${marketClause}
+          )
+      )`);
+    }
   }
 
   const clause = where.length ? `WHERE ${where.join(" AND ")}` : "";

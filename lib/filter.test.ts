@@ -62,6 +62,22 @@ test("not listed fails when the market exists", () => {
   assert.equal(matchesConditions(sample, conditions), false);
 });
 
+test("Nobitex catalog decides the exchange-level listed check", () => {
+  const listed = row({ token: "MKR", nobitexListed: true, cells: sample.cells });
+  const absent = row({
+    token: "GALA",
+    nobitexListed: false,
+    cells: {
+      "Nobitex|spot": { volumeUsd: 10, listingDate: "2024-01-01", symbols: ["gala-usdt"], bases: ["GALA"] },
+    },
+  });
+  assert.equal(matchesConditions(listed, parseConditions("not:Nobitex:")), false);
+  assert.equal(matchesConditions(listed, parseConditions("listed:Nobitex:")), true);
+  assert.equal(matchesConditions(listed, parseConditions("not:Nobitex:spot")), true);
+  assert.equal(matchesConditions(absent, parseConditions("not:Nobitex:")), true);
+  assert.equal(matchesConditions(absent, parseConditions("listed:Nobitex:spot")), true);
+});
+
 test("on chain and listed within round-trip", () => {
   const now = new Date("2026-10-18T12:00:00Z");
   const withNetworks = row({

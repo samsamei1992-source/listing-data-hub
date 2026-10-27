@@ -165,6 +165,21 @@ CREATE TABLE IF NOT EXISTS logo_assets (
   fetched_at TIMESTAMPTZ NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS nobitex_content (
+  symbol TEXT PRIMARY KEY,
+  canonical TEXT NOT NULL,
+  name TEXT NOT NULL,
+  alt_symbol TEXT,
+  fa_name TEXT NOT NULL,
+  listing_at TIMESTAMPTZ,
+  keywords TEXT,
+  to_be_listed BOOLEAN NOT NULL,
+  categories JSONB NOT NULL DEFAULT '[]',
+  fetched_at TIMESTAMPTZ NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS nobitex_content_canonical_idx ON nobitex_content (canonical);
+
 CREATE TABLE IF NOT EXISTS fa_catalog (
   exchange TEXT NOT NULL,
   symbol TEXT NOT NULL,

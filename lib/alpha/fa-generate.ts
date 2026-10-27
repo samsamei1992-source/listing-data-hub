@@ -428,6 +428,18 @@ let cachedRows: FaRef[] | null = null;
 let cachedLexicon: Map<string, string> | null = null;
 let cachedBySymbol: Map<string, FaRef> | null = null;
 let cachedByName: Map<string, string> | null = null;
+let nobitexFirst: Array<{ symbol: string; enName: string; faName: string }> = [];
+
+/** Live Nobitex faName pairs. They win over the reference file, then the file fills the gaps. */
+export function useNobitexNames(rows: Array<{ symbol: string; enName: string; faName: string }>): void {
+  const prefixed = (symbol: string) => /^\d+[kKmMbB]_/i.test(symbol);
+  nobitexFirst = rows
+    .map((row) => ({ symbol: row.symbol.trim(), enName: row.enName.trim(), faName: row.faName.trim() }))
+    .filter((row) => row.symbol && hasPersian(row.faName))
+    .sort((left, right) => Number(prefixed(right.symbol)) - Number(prefixed(left.symbol)));
+  cachedLexicon = null;
+  cachedByName = null;
+}
 
 export function referencePath(): string {
   return join(process.cwd(), "data", "fa_names_reference.csv");
@@ -439,7 +451,14 @@ export function loadReference(): FaRef[] {
 }
 
 function learnedLexicon(): Map<string, string> {
-  if (!cachedLexicon) cachedLexicon = learnLexicon(priorityRows(loadReference()));
+  if (!cachedLexicon) {
+    const csv = learnLexicon(priorityRows(loadReference()));
+    const nobitex = learnLexicon(
+      nobitexFirst.map((row) => ({ symbol: row.symbol.toUpperCase(), enName: row.enName, faName: row.faName })),
+    );
+    cachedLexicon = new Map(csv);
+    for (const [word, fa] of nobitex) cachedLexicon.set(word, fa);
+  }
   return cachedLexicon;
 }
 
@@ -454,6 +473,11 @@ function byName(): Map<string, string> {
     for (const row of priorityRows(loadReference())) {
       const key = normEn(row.enName);
       if (key && !cachedByName.has(key)) cachedByName.set(key, row.faName);
+    }
+    for (const row of nobitexFirst) {
+      const key = normEn(row.enName);
+      const fa = row.faName.replace(/^\d+[kKmMbB]_/, "").trim();
+      if (key && fa) cachedByName.set(key, fa);
     }
   }
   return cachedByName;

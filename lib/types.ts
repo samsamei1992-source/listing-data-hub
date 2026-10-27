@@ -26,6 +26,11 @@ export type TokenRow = {
   totalVolumeUsd: number;
   cells: Record<string, Cell>;
   networks?: TokenNetwork[];
+  /**
+   * Official Nobitex content list, when that table has rows.
+   * Null means the list has not been fetched, and Nobitex checks fall back to market cells.
+   */
+  nobitexListed?: boolean | null;
 };
 
 export type OverviewMarket = {

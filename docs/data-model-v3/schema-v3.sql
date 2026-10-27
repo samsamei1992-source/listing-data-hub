@@ -8,7 +8,7 @@ CREATE TYPE exchange_tier      AS ENUM ('tier1','tier2','local');
 CREATE TYPE market_type        AS ENUM ('spot','futures','margin','alpha','convert');
 CREATE TYPE listing_status     AS ENUM ('active','suspended','delisted');
 CREATE TYPE delist_origin      AS ENUM ('disappeared','announcement','exchange_api','manual');
-CREATE TYPE date_origin        AS ENUM ('exchange','first_seen');
+CREATE TYPE date_origin        AS ENUM ('exchange','first_seen','exchange_api');
 CREATE TYPE contract_status    AS ENUM ('unverified','verified','ambiguous','symbol_mismatch','invalid');
 CREATE TYPE value_origin       AS ENUM ('exchange','generated','manual');
 CREATE TYPE logo_variant       AS ENUM ('png','svg','png_black');
@@ -168,7 +168,7 @@ CREATE TABLE listing (
   quote_ticker        text    NOT NULL,
   symbol              text    NOT NULL,                                  -- exchange pair id, 'PEPEUSDT'
   listed_on           date,
-  listed_on_origin    date_origin,
+  listed_on_origin    date_origin,                                 -- exchange_api = Nobitex content listingDate
   first_seen_on       date    NOT NULL,
   last_seen_on        date    NOT NULL,
   status              listing_status NOT NULL DEFAULT 'active',

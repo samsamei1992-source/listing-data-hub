@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 
 import { CollectError, Unavailable, messageOf, num, parseDay } from "./http";
 import { PriceBook } from "./pricing";
+import { collectNobitexContent } from "./nobitex-content";
 import { SOURCES, buildPriceBook } from "./sources";
 import { storeRun } from "./store";
 import type { CollectSummary, Listing, SourceResult } from "./types";
@@ -160,7 +161,10 @@ async function priceBook(): Promise<PriceBook> {
 
 export async function runCollect(): Promise<CollectSummary> {
   const when = new Date();
-  const [book, collected] = await Promise.all([priceBook(), collectAll(when)]);
+  const [book, collected, content] = await Promise.all([priceBook(), collectAll(when), collectNobitexContent()]);
+  collected.results.push(content);
+  const contentMark = content.status === "ok" ? "ok" : "fail";
+  console.log(`[${contentMark}]   ${content.source.padEnd(22)} ${String(content.rowCount ?? "").padStart(6)} rows`);
   for (const note of book.notes) console.log(`[fx]   ${note}`);
   reportUnpriced(collected.rows, book);
   const stored = await storeRun(collected.rows, book, "collect", collected.results);

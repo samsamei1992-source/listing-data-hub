@@ -1,8 +1,9 @@
 import type { Pool, PoolClient } from "pg";
 import { symbolsMatch } from "../../lib/alpha/text";
-import { englishText, isNonLatinTicker, resolveFa } from "../../lib/alpha/fa-generate";
+import { englishText, isNonLatinTicker, normFa, resolveFa, useNobitexNames } from "../../lib/alpha/fa-generate";
 import { planIdentity, type IdentityPlan } from "./identity";
 import { canonicalBase } from "../../lib/collector/aliases";
+import { classifyNobitexSymbol, nobitexCanonical, nobitexDisplayFaName } from "../../lib/collector/nobitex-content";
 import { isNativeAsset } from "../../lib/collector/chains";
 import { cdnInventory } from "../../lib/logos/inventory";
 import { insertReviews, type Review } from "./reviews";
@@ -115,6 +116,7 @@ async function seedReference(client: PoolClient, reviews: Review[]): Promise<Map
   const sourceRows: Array<{ code: string; kind: string; exchange: string | null }> = [
     ...exchanges.map((row) => ({ code: row.code, kind: "exchange", exchange: row.code })),
     { code: "binance-alpha", kind: "exchange", exchange: "binance" },
+    { code: "nobitex-content-api", kind: "exchange", exchange: "nobitex" },
     { code: "gate", kind: "aggregator", exchange: null },
     { code: "bitget", kind: "aggregator", exchange: null },
     { code: "coingecko", kind: "reference", exchange: null },
@@ -1626,6 +1628,50 @@ async function loadListings(client: PoolClient): Promise<void> {
       WHERE i.exchange = p.exchange AND i.market = p.market AND i.base = p.base
     )
   `);
+  await applyNobitexListingDates(client);
+}
+
+async function applyNobitexListingDates(client: PoolClient): Promise<void> {
+  const reg = await client.query<{ name: string | null }>("SELECT to_regclass('public.nobitex_content')::text AS name");
+  if (!reg.rows[0]?.name) return;
+  const count = await client.query<{ n: string }>("SELECT COUNT(*)::text AS n FROM public.nobitex_content");
+  if (Number(count.rows[0]?.n ?? 0) === 0) return;
+  const updated = await client.query(
+    `WITH content AS (
+       SELECT upper(symbol) AS ticker,
+         (listing_at AT TIME ZONE 'Asia/Tehran')::date AS listed_on
+       FROM public.nobitex_content
+       WHERE listing_at IS NOT NULL AND lower(symbol) <> 'rls'
+     )
+     UPDATE v3.listing l
+     SET listed_on = content.listed_on,
+         listed_on_origin = 'exchange_api',
+         updated_at = now()
+     FROM content, v3.exchange e, v3.exchange_ticker t
+     WHERE e.code = 'nobitex'
+       AND l.exchange_id = e.id
+       AND t.id = l.exchange_ticker_id
+       AND t.exchange_id = e.id
+       AND content.ticker = upper(t.ticker)
+       AND (
+         l.listed_on IS NULL
+         OR content.listed_on < l.listed_on
+         OR (l.listed_on_origin = 'first_seen' AND content.listed_on <= l.first_seen_on)
+       )`,
+  );
+  const later = await client.query<{ n: string }>(
+    `SELECT COUNT(*)::text AS n
+     FROM v3.listing l
+     JOIN v3.exchange e ON e.id = l.exchange_id AND e.code = 'nobitex'
+     JOIN v3.exchange_ticker t ON t.id = l.exchange_ticker_id
+     JOIN public.nobitex_content c ON upper(c.symbol) = upper(t.ticker)
+     WHERE c.listing_at IS NOT NULL
+       AND (c.listing_at AT TIME ZONE 'Asia/Tehran')::date > l.first_seen_on
+       AND l.listed_on_origin IS DISTINCT FROM 'exchange_api'`,
+  );
+  console.log(
+    `[v3] nobitex listing dates from content: ${updated.rowCount ?? 0}; later than first-seen, left unchanged: ${later.rows[0]?.n ?? "0"}`,
+  );
 }
 
 async function loadAnnouncements(client: PoolClient): Promise<void> {
@@ -1753,6 +1799,297 @@ async function preferDelistings(client: PoolClient): Promise<void> {
   `);
 }
 
+type NobitexNameBatch = {
+  exchangeIds: number[];
+  assetIds: string[];
+  enNames: Array<string | null>;
+  faNames: Array<string | null>;
+  faSymbols: Array<string | null>;
+  origins: string[];
+  updated: Date[];
+};
+
+async function applyNobitexContent(
+  client: PoolClient,
+  assets: Map<string, AssetRef>,
+  reviews: Review[],
+  names: NobitexNameBatch,
+  clashAssets: Set<string>,
+  exchangeOnly: Set<string>,
+  nobitexId: number,
+): Promise<void> {
+  const loaded = await client.query<{
+    symbol: string;
+    canonical: string;
+    name: string;
+    alt_symbol: string | null;
+    fa_name: string;
+    listing_at: Date | null;
+    keywords: string | null;
+    to_be_listed: boolean;
+  }>(
+    `SELECT symbol, canonical, name, alt_symbol, fa_name, listing_at, keywords, to_be_listed
+     FROM public.nobitex_content`,
+  );
+  useNobitexNames(loaded.rows.map((row) => ({ symbol: row.symbol, enName: row.name, faName: row.fa_name })));
+  console.log("[v3] nobitex fa_name stores the base project name; the 1k_/100k_/1m_/1b_ prefix stays on the ticker");
+
+  type Ready = (typeof loaded.rows)[number] & { canonical: string };
+  const ready: Ready[] = [];
+  const quotes: string[] = [];
+  const mismatches: string[] = [];
+  const canonicalDrift: string[] = [];
+  for (const row of loaded.rows) {
+    const classified = classifyNobitexSymbol(row.symbol, row.alt_symbol);
+    const canonical = nobitexCanonical(row.symbol, row.alt_symbol);
+    if (canonical !== row.canonical) canonicalDrift.push(`${row.symbol}:${row.canonical}->${canonical}`);
+    if (classified.kind === "quote") {
+      quotes.push(`${row.symbol}->${classified.alt}`);
+      continue;
+    }
+    if (classified.kind === "mismatch") mismatches.push(`${row.symbol} alt ${row.alt_symbol ?? ""}`);
+    ready.push({ ...row, canonical });
+  }
+
+  const byCanonical = new Map<string, Ready[]>();
+  for (const row of ready) {
+    const list = byCanonical.get(row.canonical) ?? [];
+    list.push(row);
+    byCanonical.set(row.canonical, list);
+  }
+
+  const held = await client.query<{ id: string; ticker: string; asset_id: string; multiplier: string }>(
+    `SELECT id::text, ticker, asset_id::text, multiplier::text
+     FROM v3.exchange_ticker WHERE exchange_id = $1`,
+    [nobitexId],
+  );
+  const tickers = new Map(held.rows.map((row) => [row.ticker.toUpperCase(), row]));
+  let matched = 0;
+  let created = 0;
+  const createdSymbols: string[] = [];
+  const multiplierUpdates: string[] = [];
+  const nameByAsset = new Map<string, { signature: string; faName: string | null; enName: string | null }>();
+
+  for (const canonical of [...byCanonical.keys()].sort()) {
+    const list = byCanonical.get(canonical) ?? [];
+    list.sort((left, right) => left.symbol.localeCompare(right.symbol));
+    let asset = assets.get(canonical);
+    if (asset) {
+      matched += list.length;
+    } else {
+      const blocked = list.find((row) => {
+        const heldTicker = tickers.get(row.symbol.toUpperCase());
+        return heldTicker != null;
+      });
+      if (blocked) {
+        for (const row of list) {
+          reviews.push({
+            kind: "symbol_only_match",
+            subjectTable: "exchange_ticker",
+            payload: row,
+            detail: "Nobitex content ticker already belongs to another asset",
+          });
+        }
+        continue;
+      }
+      const sample = list[0];
+      if (!sample) continue;
+      const english = list.map((row) => englishText(row.name)).find(Boolean) ?? "";
+      const name = english || canonical;
+      const inserted = await client.query<{ id: string }>(
+        "INSERT INTO v3.asset (symbol, name) VALUES ($1, $2) RETURNING id::text",
+        [canonical, name],
+      );
+      const id = inserted.rows[0]?.id;
+      if (!id) continue;
+      created += 1;
+      for (const row of list) createdSymbols.push(row.symbol);
+      asset = { id, name, symbol: canonical };
+      assets.set(canonical, asset);
+      exchangeOnly.add(id);
+      await client.query(
+        `INSERT INTO symbol_asset (symbol, asset_id, asset_symbol) VALUES ($1, $2, $3) ON CONFLICT (symbol) DO NOTHING`,
+        [canonical, id, canonical],
+      );
+    }
+    if (!asset) continue;
+
+    const signatures = new Set(list.map((row) => JSON.stringify([normFa(nobitexDisplayFaName(row.fa_name)), row.name.trim()])));
+    if (signatures.size > 1) {
+      clashAssets.add(asset.id);
+      nameByAsset.delete(asset.id);
+      for (const row of list) {
+        reviews.push({
+          kind: "fa_name_clash",
+          subjectTable: "exchange_asset_name",
+          payload: row,
+          detail: "Nobitex content names that fold onto one asset disagree",
+        });
+      }
+    } else {
+      const sample = list[0];
+      const faName = sample ? textOrNull(nobitexDisplayFaName(sample.fa_name)) : null;
+      const enName = sample ? textOrNull(sample.name) : null;
+      const signature = [...signatures][0] ?? "";
+      const previous = nameByAsset.get(asset.id);
+      if (previous && previous.signature !== signature) {
+        clashAssets.add(asset.id);
+        nameByAsset.delete(asset.id);
+        for (const row of list) {
+          reviews.push({
+            kind: "fa_name_clash",
+            subjectTable: "exchange_asset_name",
+            payload: row,
+            detail: "Nobitex content names that fold onto one asset disagree",
+          });
+        }
+      } else if (faName || enName) {
+        nameByAsset.set(asset.id, { signature, faName, enName });
+      }
+    }
+
+    for (const row of list) {
+      const ticker = row.symbol.toUpperCase();
+      const classified = classifyNobitexSymbol(row.symbol, row.alt_symbol);
+      const factor = classified.kind === "multiplier"
+        ? classified.factor
+        : ticker === canonical.toUpperCase()
+          ? 1
+          : multiplierFor(ticker, canonical);
+      const existing = tickers.get(ticker);
+      if (existing && existing.asset_id !== asset.id) {
+        reviews.push({
+          kind: "symbol_only_match",
+          subjectTable: "exchange_ticker",
+          subjectId: existing.id,
+          payload: row,
+          detail: "Nobitex content ticker already belongs to another asset",
+        });
+        continue;
+      }
+      if (!existing) {
+        if (factor == null) {
+          reviews.push({
+            kind: "symbol_only_match",
+            subjectTable: "exchange_ticker",
+            payload: row,
+            detail: "no multiplier for a Nobitex content ticker",
+          });
+          continue;
+        }
+        const inserted = await client.query<{ id: string }>(
+          `INSERT INTO v3.exchange_ticker (exchange_id, ticker, asset_id, multiplier)
+           VALUES ($1, $2, $3, $4) RETURNING id::text`,
+          [nobitexId, ticker, asset.id, factor],
+        );
+        const id = inserted.rows[0]?.id;
+        if (id) tickers.set(ticker, { id, ticker, asset_id: asset.id, multiplier: String(factor) });
+        continue;
+      }
+      if (classified.kind === "multiplier" && Number(existing.multiplier) !== classified.factor) {
+        await client.query("UPDATE v3.exchange_ticker SET multiplier = $2 WHERE id = $1", [existing.id, classified.factor]);
+        multiplierUpdates.push(`${existing.ticker} ${existing.multiplier} -> ${classified.factor}`);
+        existing.multiplier = String(classified.factor);
+      }
+    }
+  }
+
+  const stamped = new Date();
+  for (const [assetId, row] of nameByAsset) {
+    if (clashAssets.has(assetId)) continue;
+    names.exchangeIds.push(nobitexId);
+    names.assetIds.push(assetId);
+    names.enNames.push(row.enName);
+    names.faNames.push(row.faName);
+    names.faSymbols.push(null);
+    names.origins.push("exchange");
+    names.updated.push(stamped);
+  }
+
+  const gaps = await client.query<{
+    symbol: string;
+    canonical: string;
+    name: string;
+    fa_name: string;
+    to_be_listed: boolean;
+    listing_at: Date | null;
+    ticker_id: string | null;
+  }>(
+    `SELECT c.symbol, c.canonical, c.name, c.fa_name, c.to_be_listed, c.listing_at, t.id::text AS ticker_id
+     FROM public.nobitex_content c
+     LEFT JOIN v3.exchange_ticker t ON t.exchange_id = $1 AND upper(t.ticker) = upper(c.symbol)
+     WHERE lower(c.symbol) <> 'rls'
+       AND NOT EXISTS (SELECT 1 FROM v3.listing l WHERE l.exchange_ticker_id = t.id)`,
+    [nobitexId],
+  );
+  let toBeListed = 0;
+  let convertOnly = 0;
+  for (const row of gaps.rows) {
+    if (row.to_be_listed) toBeListed += 1;
+    else convertOnly += 1;
+    reviews.push({
+      kind: row.to_be_listed ? "to_be_listed" : "convert_only",
+      subjectTable: "exchange_ticker",
+      subjectId: row.ticker_id,
+      payload: {
+        symbol: row.symbol,
+        canonical: row.canonical,
+        name: row.name,
+        fa_name: row.fa_name,
+        to_be_listed: row.to_be_listed,
+        listing_at: row.listing_at,
+      },
+      detail: row.to_be_listed
+        ? "on the Nobitex content list, flagged toBeListed, with no Nobitex market"
+        : "on the Nobitex content list with no Nobitex market",
+    });
+  }
+
+  const keywordNotes: string[] = [];
+  for (const row of ready) {
+    if (!row.keywords) continue;
+    const asset = assets.get(row.canonical);
+    for (const part of row.keywords.split(",")) {
+      const token = part.trim();
+      if (!/^[A-Za-z0-9]{2,15}$/.test(token)) continue;
+      const key = token.toUpperCase();
+      if (key === row.canonical) continue;
+      const other = assets.get(key);
+      if (!other) continue;
+      const same = asset != null && other.id === asset.id;
+      keywordNotes.push(`${row.symbol}:${key}${same ? "=same asset" : ""}`);
+    }
+  }
+  const faSeen = new Map<string, string[]>();
+  for (const row of ready) {
+    const fa = normFa(nobitexDisplayFaName(row.fa_name));
+    if (!fa) continue;
+    const list = faSeen.get(fa) ?? [];
+    list.push(row.symbol);
+    faSeen.set(fa, list);
+  }
+  const duplicateFa = [...faSeen.entries()].filter(([, symbols]) => symbols.length > 1).map(([fa, symbols]) => `${symbols.join("+")}=${fa}`);
+  const absent = await client.query<{ base: string }>(
+    `SELECT DISTINCT i.base
+     FROM public.instruments i
+     WHERE i.exchange = 'Nobitex'
+       AND NOT EXISTS (SELECT 1 FROM public.nobitex_content c WHERE upper(c.symbol) = upper(i.base))
+     ORDER BY 1`,
+  );
+
+  console.log(
+    `[v3] nobitex content: ${loaded.rows.length} rows, ${matched} matched, ${created} new assets (${createdSymbols.join(", ") || "none"})`,
+  );
+  console.log(`[v3] nobitex no market: to_be_listed ${toBeListed}, convert_only ${convertOnly}`);
+  console.log(`[v3] nobitex quote alias skipped: ${quotes.join(", ") || "none"}`);
+  if (mismatches.length) console.log(`[v3] nobitex altSymbol mismatch: ${mismatches.join(", ")}`);
+  if (canonicalDrift.length) console.log(`[v3] nobitex stored canonical differed: ${canonicalDrift.join(", ")}`);
+  if (multiplierUpdates.length) console.log(`[v3] nobitex multiplier updated: ${multiplierUpdates.join(", ")}`);
+  if (keywordNotes.length) console.log(`[v3] nobitex keyword aliases, not merged: ${keywordNotes.join(", ")}`);
+  if (duplicateFa.length) console.log(`[v3] nobitex same fa_name on different symbols: ${duplicateFa.join("; ")}`);
+  console.log(`[v3] nobitex markets missing from the content list: ${absent.rows.map((row) => row.base).join(", ") || "none"}`);
+}
+
 async function loadNames(
   client: PoolClient,
   assets: Map<string, AssetRef>,
@@ -1768,6 +2105,12 @@ async function loadNames(
     en_name: string;
     checked_at: Date;
   }>("SELECT exchange, symbol, fa_name, fa_symbol, en_name, checked_at FROM public.fa_catalog");
+  const contentReg = await client.query<{ name: string | null }>("SELECT to_regclass('public.nobitex_content')::text AS name");
+  let contentActive = false;
+  if (contentReg.rows[0]?.name) {
+    const contentCount = await client.query<{ n: string }>("SELECT COUNT(*)::text AS n FROM public.nobitex_content");
+    contentActive = Number(contentCount.rows[0]?.n ?? 0) > 0;
+  }
 
   type NameBits = { faName: string | null; faSymbol: string | null; enName: string | null; checkedAt: Date; raw: unknown };
   type Group = { exchangeId: number; assetId: string; rows: NameBits[] };
@@ -1780,6 +2123,7 @@ async function loadNames(
     const enName = textOrNull(row.en_name);
     if (!faName && !faSymbol && !enName) continue;
     const code = row.exchange.trim().toLowerCase();
+    if (contentActive && code === "nobitex") continue;
     const exchangeId = byCode.get(code);
     if (!exchangeId) {
       reviews.push({ kind: "fa_catalog_unknown_exchange", subjectTable: "exchange_asset_name", payload: row, detail: "exchange code not seeded" });
@@ -1939,6 +2283,18 @@ async function loadNames(
     }
   }
   console.log(`[v3] exchange-only assets: ${exchangeOnlyAssets}`);
+
+  if (contentActive && nobitexId) {
+    await applyNobitexContent(
+      client,
+      assets,
+      reviews,
+      { exchangeIds, assetIds, enNames, faNames, faSymbols, origins, updated },
+      clashAssets,
+      exchangeOnly,
+      nobitexId,
+    );
+  }
 
   const covered = new Set(assetIds.map((id, index) => `${exchangeIds[index]}\0${id}`));
   const onchainEn = new Map<string, string>();

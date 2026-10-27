@@ -577,6 +577,87 @@ export async function verifyV3(pool: Pool): Promise<VerifyReport> {
        WHERE origin::text = 'generated' AND fa_name IS NULL AND fa_symbol IS NULL`,
     );
     await add(
+      "nobitex-content-api is an exchange source",
+      `SELECT COUNT(*) = 1 AS ok, COUNT(*)::text AS detail
+       FROM v3.data_source s
+       JOIN v3.exchange e ON e.id = s.exchange_id
+       WHERE s.code = 'nobitex-content-api' AND s.kind = 'exchange' AND e.code = 'nobitex'`,
+    );
+    const contentTable = await client.query<{ name: string | null }>(
+      "SELECT to_regclass('public.nobitex_content')::text AS name",
+    );
+    const contentRows = contentTable.rows[0]?.name
+      ? Number((await client.query<{ n: string }>("SELECT COUNT(*)::text AS n FROM public.nobitex_content")).rows[0]?.n ?? 0)
+      : 0;
+    if (contentRows > 0) {
+      await add(
+        "Nobitex content names are exchange origin with no fa_symbol",
+        `SELECT COUNT(*) = 0 AS ok, COUNT(*)::text AS detail
+         FROM public.nobitex_content c
+         JOIN v3.asset a ON a.symbol = c.canonical
+         LEFT JOIN v3.exchange_asset_name n
+           ON n.asset_id = a.id
+          AND n.exchange_id = (SELECT id FROM v3.exchange WHERE code = 'nobitex')
+         WHERE c.symbol <> 'rls'
+           AND (
+             n.asset_id IS NULL
+             OR n.origin::text <> 'exchange'
+             OR n.fa_symbol IS NOT NULL
+             OR n.en_name IS DISTINCT FROM c.name
+           )`,
+      );
+      await add(
+        "Nobitex content fa_name drops the multiplier prefix",
+        `SELECT COUNT(*) = 0 AS ok, COUNT(*)::text AS detail
+         FROM public.nobitex_content c
+         JOIN v3.asset a ON a.symbol = c.canonical
+         JOIN v3.exchange_asset_name n
+           ON n.asset_id = a.id
+          AND n.exchange_id = (SELECT id FROM v3.exchange WHERE code = 'nobitex')
+         WHERE c.symbol ~* '^(1k_|100k_|1m_|1b_)'
+           AND n.fa_name ~* '^(1k_|100k_|1m_|1b_)'`,
+      );
+      await add(
+        "content tokens with no Nobitex market are to_be_listed or convert_only",
+        `WITH gap AS (
+           SELECT c.to_be_listed
+           FROM public.nobitex_content c
+           LEFT JOIN v3.exchange e ON e.code = 'nobitex'
+           LEFT JOIN v3.exchange_ticker t ON t.exchange_id = e.id AND upper(t.ticker) = upper(c.symbol)
+           WHERE c.symbol <> 'rls'
+             AND NOT EXISTS (SELECT 1 FROM v3.listing l WHERE l.exchange_ticker_id = t.id)
+         )
+         SELECT (SELECT COUNT(*) FROM gap WHERE to_be_listed)
+                  = (SELECT COUNT(*) FROM v3.review_item WHERE kind = 'to_be_listed')
+                AND (SELECT COUNT(*) FROM gap WHERE NOT to_be_listed)
+                  = (SELECT COUNT(*) FROM v3.review_item WHERE kind = 'convert_only') AS ok,
+                (SELECT COUNT(*) FROM gap WHERE to_be_listed)::text || ' to_be_listed / '
+                  || (SELECT COUNT(*) FROM gap WHERE NOT to_be_listed)::text || ' convert_only' AS detail`,
+      );
+      await add(
+        "Nobitex listingDate earlier than first-seen uses exchange_api",
+        `SELECT COUNT(*) = 0 AS ok, COUNT(*)::text AS detail
+         FROM v3.listing l
+         JOIN v3.exchange e ON e.id = l.exchange_id AND e.code = 'nobitex'
+         JOIN v3.exchange_ticker t ON t.id = l.exchange_ticker_id
+         JOIN public.nobitex_content c ON upper(c.symbol) = upper(t.ticker)
+         WHERE c.listing_at IS NOT NULL
+           AND (c.listing_at AT TIME ZONE 'Asia/Tehran')::date <= l.first_seen_on
+           AND NOT (
+             (l.listed_on_origin = 'exchange_api' AND l.listed_on = (c.listing_at AT TIME ZONE 'Asia/Tehran')::date)
+             OR (l.listed_on IS NOT NULL AND l.listed_on < (c.listing_at AT TIME ZONE 'Asia/Tehran')::date)
+             OR (l.listed_on = (c.listing_at AT TIME ZONE 'Asia/Tehran')::date AND l.listed_on_origin = 'exchange')
+           )`,
+      );
+    }
+    await add(
+      "exchange_api dates are Nobitex only",
+      `SELECT COUNT(*) = 0 AS ok, COUNT(*)::text AS detail
+       FROM v3.listing l
+       JOIN v3.exchange e ON e.id = l.exchange_id
+       WHERE l.listed_on_origin = 'exchange_api' AND e.code <> 'nobitex'`,
+    );
+    await add(
       "no all-null name rows",
       `SELECT COUNT(*) = 0 AS ok, COUNT(*)::text AS detail
        FROM v3.exchange_asset_name

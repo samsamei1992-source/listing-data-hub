@@ -119,6 +119,20 @@ export async function loadBoard(canonical?: string): Promise<BoardResponse> {
     }
 
     const metaMap = new Map(meta.rows.map((row) => [row.key, row.value]));
+    const catalogReg = await client.query<{ name: string | null }>(
+      "SELECT to_regclass('public.nobitex_content')::text AS name",
+    );
+    let nobitexCatalog: Set<string> | null = null;
+    if (catalogReg.rows[0]?.name) {
+      const catalogRows = await client.query<{ canonical: string }>(
+        "SELECT canonical FROM nobitex_content WHERE symbol <> 'rls'",
+      );
+      const any = await client.query<{ n: string }>("SELECT COUNT(*)::text AS n FROM nobitex_content");
+      if (Number(any.rows[0]?.n ?? 0) > 0) {
+        nobitexCatalog = new Set(catalogRows.rows.map((row) => row.canonical));
+      }
+    }
+
     const tokens = new Map<string, TokenRow>();
     for (const row of grouped.rows) {
       let token = tokens.get(row.token);
@@ -130,6 +144,7 @@ export async function loadBoard(canonical?: string): Promise<BoardResponse> {
           totalVolumeUsd: 0,
           cells: {},
           networks: presentNetworks(networks.get(row.token) ?? []),
+          nobitexListed: nobitexCatalog ? nobitexCatalog.has(row.token) : null,
         };
         tokens.set(row.token, token);
       }

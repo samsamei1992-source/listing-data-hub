@@ -252,6 +252,7 @@ const LABEL_SOURCE: Record<string, string> = {
   "Nobitex spot": "nobitex",
   "Nobitex margin": "nobitex",
   "Nobitex convert": "nobitex",
+  "Nobitex content": "nobitex-content-api",
   "Wallex spot": "wallex",
   "Wallex margin": "wallex",
   "Wallex convert": "wallex",

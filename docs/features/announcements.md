@@ -9,7 +9,7 @@ As the PM of Alpha, I want a feed of exchange announcements about delistings, ti
 - `GET /api/cron/announcements` collects public announcements for every tracked exchange, deduped by exchange + URL, and stays inside a 60 second run by paging a slice of each source.
 - The first runs walk backward about 90 days. A cursor remembers the next page when the time budget runs out, and later runs continue. Once a source is caught up, a run only reads new pages until it hits a URL already stored.
 - Each row has a `source_url` that opens the original announcement. Tokens are matched against canonicals already in `instruments`. Keyword rules for English and Persian live in `lib/announcements/rules.ts`.
-- `/announcements` is newest first. The default filter, written into the URL as `exclude=Nobitex&listed=Nobitex`, is every exchange except Nobitex, limited to tokens currently listed on Nobitex in any market. Reset restores that URL. `all=1` clears it.
+- `/announcements` is newest first. The default filter, written into the URL as `exclude=Nobitex&listed=Nobitex`, is every exchange except Nobitex, limited to tokens on the Nobitex content list. Until that list has been fetched, the filter uses tokens with a fresh Nobitex market snapshot. `listed=Nobitex:spot` stays on the snapshot. Reset restores the default URL. `all=1` clears it.
 - A token page links to `?token=`. `/overview` shows an Announcements (7d) count per exchange.
 - The schema is created by the same migration as the rest of the desk.
 
