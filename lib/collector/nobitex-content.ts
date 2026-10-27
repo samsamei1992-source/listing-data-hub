@@ -164,9 +164,9 @@ export async function saveNobitexContent(rows: NobitexContentRow[]): Promise<voi
   const client = await getPool().connect();
   try {
     await client.query("BEGIN");
-    await client.query("DELETE FROM nobitex_content");
+    await client.query("DELETE FROM v3.nobitex_content");
     await client.query(
-      `INSERT INTO nobitex_content (
+      `INSERT INTO v3.nobitex_content (
          symbol, canonical, name, alt_symbol, fa_name, listing_at, keywords, to_be_listed, categories, fetched_at
        )
        SELECT symbol, canonical, name, NULLIF(alt_symbol, ''), fa_name, listing_at, NULLIF(keywords, ''),
@@ -186,12 +186,18 @@ export async function saveNobitexContent(rows: NobitexContentRow[]): Promise<voi
         rows.map((row) => JSON.stringify(row.categories)),
       ],
     );
-    await client.query("DELETE FROM fa_catalog WHERE exchange = 'nobitex'");
     await client.query(
-      `INSERT INTO fa_catalog (exchange, symbol, fa_name, fa_symbol, en_name, checked_at)
-       SELECT 'nobitex', symbol, fa_name, '', en_name, NOW()
-       FROM unnest($1::text[], $2::text[], $3::text[]) AS t(symbol, fa_name, en_name)`,
-      [rows.map((row) => row.symbol), rows.map((row) => row.faName), rows.map((row) => row.name)],
+      `INSERT INTO v3.exchange_asset_name (exchange_id, asset_id, en_name, fa_name, fa_symbol, origin, updated_at)
+       SELECT e.id, a.id, NULLIF(row.en_name, ''), NULLIF(row.fa_name, ''), NULL, 'exchange', NOW()
+       FROM unnest($1::text[], $2::text[], $3::text[]) AS row(symbol, fa_name, en_name)
+       JOIN v3.exchange e ON e.code = 'nobitex'
+       JOIN v3.asset a ON a.symbol = upper(row.symbol)
+       ON CONFLICT (exchange_id, asset_id) DO UPDATE SET
+         en_name = COALESCE(EXCLUDED.en_name, v3.exchange_asset_name.en_name),
+         fa_name = COALESCE(EXCLUDED.fa_name, v3.exchange_asset_name.fa_name),
+         origin = 'exchange',
+         updated_at = NOW()`,
+      [rows.map((row) => row.canonical), rows.map((row) => row.faName), rows.map((row) => row.name)],
     );
     await client.query("COMMIT");
   } catch (error) {
@@ -206,7 +212,7 @@ export function rememberNobitexNames(rows: Array<{ symbol: string; name: string;
   useNobitexNames(rows.map((row) => ({ symbol: row.symbol, enName: row.name, faName: row.faName })));
 }
 
-/** Fetch, replace `nobitex_content` and the Nobitex `fa_catalog` rows, and teach the Persian generator. */
+/** Fetch, replace `v3.nobitex_content` and the Nobitex Persian names, and teach the generator. */
 export async function ingestNobitexContent(): Promise<NobitexContentRow[]> {
   const rows = await fetchNobitexContent();
   if (!rows.length) return [];
@@ -217,10 +223,10 @@ export async function ingestNobitexContent(): Promise<NobitexContentRow[]> {
 
 export async function primeNobitexLexicon(): Promise<void> {
   const pool = getPool();
-  const reg = await pool.query<{ name: string | null }>("SELECT to_regclass('public.nobitex_content')::text AS name");
+  const reg = await pool.query<{ name: string | null }>("SELECT to_regclass('v3.nobitex_content')::text AS name");
   if (!reg.rows[0]?.name) return;
   const rows = await pool.query<{ symbol: string; name: string; fa_name: string }>(
-    "SELECT symbol, name, fa_name FROM nobitex_content",
+    "SELECT symbol, name, fa_name FROM v3.nobitex_content",
   );
   if (!rows.rows.length) return;
   rememberNobitexNames(rows.rows.map((row) => ({ symbol: row.symbol, name: row.name, faName: row.fa_name })));

@@ -1,6 +1,6 @@
 # Listing Desk data model v3.2
 
-[`schema-v3.sql`](schema-v3.sql) is the approved DDL (PostgreSQL 16, 24 tables, 2 views). The picture of that DDL is [`data-model-v3.svg`](data-model-v3.svg) and [`data-model-v3.png`](data-model-v3.png): primary keys in bold, foreign keys in italic, `*` = NOT NULL, `U` = unique. That drawing does not yet show `asset_contract.tried_at` or `dex_check.dex_names`; both columns are in the DDL. The cutover steps are in [`MIGRATION.md`](MIGRATION.md).
+[`schema-v3.sql`](schema-v3.sql) is the DDL (PostgreSQL 16, 26 tables, 2 views). The picture of that DDL is [`data-model-v3.svg`](data-model-v3.svg) and [`data-model-v3.png`](data-model-v3.png): primary keys in bold, foreign keys in italic, `*` = NOT NULL, `U` = unique. That drawing does not yet show `asset_contract.tried_at`, `dex_check.dex_names`, `nobitex_content`, or `rango_token`; those objects are in the DDL. The app writes and reads schema `v3` only. [`MIGRATION.md`](MIGRATION.md) is the cutover: how the old public tables move to `archive_public`, and which environment variables can be removed.
 
 v3.2 freezes an Alpha batch in place. There is one export per batch. `alpha_batch.exported_at` is set once, and `status` becomes `exported`. Each included item stores the values that were sent in `x_*` columns and `frozen_at`. A later edit to the live logo or the live Persian name does not rewrite that batch. Sending the same tokens again starts a new batch. A DEX check is not part of that freeze.
 
@@ -8,11 +8,11 @@ v3.2 freezes an Alpha batch in place. There is one export per batch. `alpha_batc
 
 `dex_check` is the DEX markets group. DEX is its own market. The desk does not track every DEX token. A check runs on demand for any `asset_contract` already stored, and records whether that contract exists on a DEX plus liquidity, volume, and slippage (`price_impact_1k_pct`). One row is one contract, one provider, one check. `run_id` references `run`, and that job is `dex_checks` (`listings`, `networks`, `announcements`, and `logos` are the other legal jobs). The diagram draws `dex_check` in its own cluster, with a foreign key from `run`. The checklist can read `dex_check_latest` while it is open. The export does not store those rows.
 
-Phase 1 is loaded in schema `v3` by `scripts/migrate-v3` (`npm run db:migrate-v3`). The app reads v3 by default (`READ_SCHEMA=public` falls back to the 17-table `public` schema). Collectors still write public through `lib/collector/schema.ts`, then the cron refreshes that day's rows into v3. `npm run db:migrate-v3` is the full rebuild. Public tables are not dropped. The cutover steps are in [`MIGRATION.md`](MIGRATION.md).
+Schema `v3` is the app's schema. Collectors write it directly. There is no `READ_SCHEMA` switch and no `db:migrate-v3` rebuild from `public`. `ensureV3` creates the schema when it is missing and seeds reference data. It does not replay listings. The 18 old public tables are moved aside with `npm run db:archive-public`, described in [`MIGRATION.md`](MIGRATION.md).
 
 Every open question on this model is resolved. Questions 2 and 17 were decided by Meisam. The rest use the defaults at the end of this file.
 
-The current column list below is `SCHEMA_SQL` in `lib/collector/schema.ts`. Where a value's meaning depends on the writer, the rule cites that writer.
+The column list below is the old `public` schema those tables came from. It is the map of what was loaded. The live tables are in [`schema-v3.sql`](schema-v3.sql). `nobitex_content` and `rango_token` were added there so the Nobitex catalog and the Rango token cache have a home in v3.
 
 ## Why replace the 17-table schema
 
@@ -455,11 +455,11 @@ After the catalog rows, each asset that already had a contract or a listing, has
 
 A collect run records several Binance labels. Those rows are one `run_source` for `binance`. `detail` lists each label with its status, its row count, and its old `detail` text. The row's `status` is `failed` when any folded label failed, and `ok` when every folded label is `ok`. `row_count` is the sum when every folded label has a non-null count, and null when any count is null. The same fold applies to every exchange that has more than one market label, and to announcement feeds that share an exchange. `CoinEx`, `LBank`, `Ourbit`, and `Bitunix` have one label each. A networks run has one label each for `binance-alpha`, `gate`, `bitget`, and `coingecko`. `Contract decimals` and `seed csv` are not external systems. They are counted in the migration log and are not kind `run_source_unknown_label`. Announcement page cursors are `source_cursor` rows, one per feed.
 
-`runs.kind` maps `collect` → `listings`, `networks` → `networks`, `announcements` → `announcements`. Seed runs are not migrated. Logo fetch and DEX checks do not write `runs` today. `run.job` is `listings`, `networks`, `announcements`, `logos`, or `dex_checks`. No history rows are created for logos or DEX checks, so a backfilled `dex_check.run_id` stays null.
+`runs.kind` maps `collect` → `listings`, `networks` → `networks`, `announcements` → `announcements`. `run.job` is `listings`, `networks`, `announcements`, `logos`, or `dex_checks`. A DEX check inserts `job = dex_checks` and sets `dex_check.run_id`. Logo fetch writes `logo` and `logo_file` and does not insert a `run`. `seed csv` is not a `run_source`.
 
-## What has to switch later
+## Where the app writes now
 
-Readers and writers of the 17 tables. Pages do not query Postgres. They call the API routes, which call these modules. [`MIGRATION.md`](MIGRATION.md) is the order those routes flip, the dual-read check for each one, and the rollback.
+The switch off the old tables is done. Pages still call the API routes, and those routes query schema `v3` only. The table below is the historical map of which module used to touch each public table. [`MIGRATION.md`](MIGRATION.md) is the archive and the rollback. The sentence under the table is historical and is not how `ensureSchema` works now.
 
 | Old table | Reads | Writes | Routes and pages |
 | --- | --- | --- | --- |
@@ -481,9 +481,9 @@ Readers and writers of the 17 tables. Pages do not query Postgres. They call the
 | `rango_tokens` | `lib/alpha/store.ts` | `lib/alpha/store.ts` (replace the whole cache) | `POST /api/alpha/check` refreshes it. The checklist read uses it while building rows. |
 | `alpha_checks` | `lib/alpha/store.ts` (checklist shows the latest result) | `lib/alpha/store.ts` (`saveCheck` overwrites; reset sets `checked_at` null). `POST /api/alpha/check` today requires `selectionId` and only checks that selection. | Page `/alpha` and `GET /api/alpha/checklist` read the latest check. The writer becomes a DEX check for any `asset_contract`, appended to `dex_check` under `run.job = dex_checks`. The export writes `x_*` on the batch item and does not store check ids. |
 
-`scripts/migrate.ts` and `ensureSchema` apply `SCHEMA_SQL`. Pointing them at `schema-v3.sql` is a cutover, not something this directory does.
+`npm run db:migrate` and `ensureSchema` call `ensureV3`. That applies [`schema-v3.sql`](schema-v3.sql) when schema `v3` is missing, then adds `nobitex_content` and `rango_token` if they are not there. It does not apply the old public DDL.
 
-Switching the desk query is part of the work. `loadBoard` groups by canonical and sums `volume_usd` across quotes, and it reads dates from `presence`. `loadOverview` counts distinct canonicals per exchange and market. `listing_current` is one row per pair. Those pages keep their meaning only if the new queries aggregate on purpose. The main count is distinct active assets. The pair count sits beside it in a smaller, grayer font. The desk shows the same two numbers. The rule is under question 17, and the dual-read is in [`MIGRATION.md`](MIGRATION.md).
+`loadBoard` groups by asset and sums `volume_usd` across quotes. `loadOverview` counts distinct active assets per exchange and market, and the pair count beside that. `listing_current` is one row per pair. The main count is distinct active assets. The pair count sits beside it in a smaller, grayer font. The desk shows the same two numbers. The rule is under question 17.
 
 ## Decisions recorded in v3.1 and v3.2
 

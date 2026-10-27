@@ -367,46 +367,34 @@ export async function saveDecimalReadings(readings: DecimalReading[]): Promise<v
   try {
     await client.query("BEGIN");
     await client.query(
-      `INSERT INTO contract_decimals (chain, contract_address, decimals, note, origin, checked_at, tried_at)
-       SELECT chain, contract_address, decimals, note, origin,
-              CASE WHEN final THEN NOW() ELSE NULL END,
-              NOW()
-       FROM UNNEST($1::text[], $2::text[], $3::int[], $4::text[], $5::text[], $6::boolean[])
-         AS t(chain, contract_address, decimals, note, origin, final)
-       ON CONFLICT (chain, contract_address) DO UPDATE SET
-         decimals = EXCLUDED.decimals,
-         note = EXCLUDED.note,
-         origin = EXCLUDED.origin,
-         checked_at = EXCLUDED.checked_at,
-         tried_at = EXCLUDED.tried_at
-       WHERE contract_decimals.checked_at IS NULL
-          OR (
-            contract_decimals.origin LIKE 'exchange:%'
-            AND EXCLUDED.origin NOT LIKE 'exchange:%'
-            AND EXCLUDED.checked_at IS NOT NULL
-          )`,
+      `UPDATE v3.asset_contract c
+       SET tried_at = NOW(),
+           status_note = COALESCE(row.note, c.status_note),
+           decimals = CASE
+             WHEN c.verified_at IS NULL AND row.final AND row.decimals BETWEEN 0 AND 36 THEN row.decimals
+             ELSE c.decimals
+           END,
+           verified_at = CASE
+             WHEN c.verified_at IS NULL AND row.final AND row.decimals BETWEEN 0 AND 36 THEN NOW()
+             ELSE c.verified_at
+           END,
+           updated_at = now()
+       FROM unnest($1::text[], $2::text[], $3::int[], $4::text[], $5::boolean[])
+         AS row(chain, address, decimals, note, final)
+       JOIN v3.chain ch ON ch.name = row.chain
+       WHERE c.chain_id = ch.id
+         AND c.address IS NOT DISTINCT FROM NULLIF(row.address, '')
+         AND (
+           c.tried_at IS DISTINCT FROM NOW()
+           OR (c.verified_at IS NULL AND row.final AND row.decimals BETWEEN 0 AND 36 AND c.decimals IS DISTINCT FROM row.decimals)
+         )`,
       [
         readings.map((row) => row.chain),
         readings.map((row) => row.contractAddress),
         readings.map((row) => row.decimals),
         readings.map((row) => row.note),
-        readings.map((row) => row.origin),
         readings.map((row) => row.final),
       ],
-    );
-    await client.query(
-      `UPDATE token_contracts AS t
-       SET decimals = d.decimals, decimals_note = d.note
-       FROM contract_decimals AS d
-       JOIN (
-         SELECT chain, contract_address
-         FROM UNNEST($1::text[], $2::text[]) AS u(chain, contract_address)
-       ) AS u
-         ON u.chain = d.chain AND u.contract_address = d.contract_address
-       WHERE t.chain = d.chain
-         AND t.contract_address = d.contract_address
-         AND d.checked_at IS NOT NULL`,
-      [readings.map((row) => row.chain), readings.map((row) => row.contractAddress)],
     );
     await client.query("COMMIT");
   } catch (error) {
@@ -419,16 +407,15 @@ export async function saveDecimalReadings(readings: DecimalReading[]): Promise<v
 
 async function pendingPairs(limit: number): Promise<{ chain: string; contractAddress: string }[]> {
   const result = await getPool().query<{ chain: string; contract_address: string }>(
-    `SELECT t.chain, t.contract_address
-     FROM token_contracts t
-     LEFT JOIN contract_decimals d
-       ON d.chain = t.chain AND d.contract_address = t.contract_address
-     WHERE t.contract_address <> ''
-       AND t.chain = ANY($1::text[])
-       AND (d.checked_at IS NULL)
-       AND (d.tried_at IS NULL OR d.tried_at < NOW() - INTERVAL '6 hours')
-     GROUP BY t.chain, t.contract_address
-     ORDER BY t.chain, t.contract_address
+    `SELECT ch.name AS chain, c.address AS contract_address
+     FROM v3.asset_contract c
+     JOIN v3.chain ch ON ch.id = c.chain_id
+     WHERE c.address IS NOT NULL
+       AND c.address <> ''
+       AND ch.name = ANY($1::text[])
+       AND c.verified_at IS NULL
+       AND (c.tried_at IS NULL OR c.tried_at < NOW() - INTERVAL '6 hours')
+     ORDER BY ch.name, c.address
      LIMIT $2`,
     [supportedDecimalChains(), limit],
   );
@@ -437,17 +424,14 @@ async function pendingPairs(limit: number): Promise<{ chain: string; contractAdd
 
 async function markUnreadable(hints: Map<string, DecimalHint>): Promise<void> {
   const result = await getPool().query<{ chain: string; contract_address: string }>(
-    `SELECT DISTINCT t.chain, t.contract_address
-     FROM token_contracts t
-     WHERE NOT EXISTS (
-       SELECT 1 FROM contract_decimals d
-       WHERE d.chain = t.chain
-         AND d.contract_address = t.contract_address
-         AND d.checked_at IS NOT NULL
-     )
+    `SELECT ch.name AS chain, COALESCE(c.address, '') AS contract_address
+     FROM v3.asset_contract c
+     JOIN v3.chain ch ON ch.id = c.chain_id
+     WHERE c.verified_at IS NULL
        AND (
-         t.contract_address = ''
-         OR t.chain <> ALL($1::text[])
+         c.address IS NULL
+         OR c.address = ''
+         OR ch.name <> ALL($1::text[])
        )`,
     [supportedDecimalChains()],
   );
@@ -483,9 +467,11 @@ export async function ensureDecimals(
   if (!wanted.size || Date.now() >= deadline) return;
   const keys = [...wanted.values()];
   const existing = await getPool().query<{ chain: string; contract_address: string }>(
-    `SELECT chain, contract_address FROM contract_decimals
-     WHERE checked_at IS NOT NULL
-       AND (chain, contract_address) IN (
+    `SELECT ch.name AS chain, COALESCE(c.address, '') AS contract_address
+     FROM v3.asset_contract c
+     JOIN v3.chain ch ON ch.id = c.chain_id
+     WHERE (c.verified_at IS NOT NULL OR c.tried_at IS NOT NULL)
+       AND (ch.name, COALESCE(c.address, '')) IN (
          SELECT chain, contract_address FROM UNNEST($1::text[], $2::text[]) AS u(chain, contract_address)
        )`,
     [keys.map((row) => row.chain), keys.map((row) => row.contractAddress)],
@@ -536,14 +522,11 @@ export async function backfillDecimals(
   }
   const counts = await getPool().query<{ filled: string; blank: string; pending: string }>(
     `SELECT
-       COUNT(*) FILTER (WHERE d.decimals IS NOT NULL)::text AS filled,
-       COUNT(*) FILTER (WHERE d.checked_at IS NOT NULL AND d.decimals IS NULL)::text AS blank,
-       COUNT(*) FILTER (WHERE d.checked_at IS NULL OR d.chain IS NULL)::text AS pending
-     FROM (
-       SELECT DISTINCT chain, contract_address FROM token_contracts
-     ) AS t
-     LEFT JOIN contract_decimals d
-       ON d.chain = t.chain AND d.contract_address = t.contract_address`,
+       COUNT(*) FILTER (WHERE c.decimals IS NOT NULL)::text AS filled,
+       COUNT(*) FILTER (WHERE c.verified_at IS NOT NULL AND c.decimals IS NULL)::text AS blank,
+       COUNT(*) FILTER (WHERE c.verified_at IS NULL)::text AS pending
+     FROM v3.asset_contract c
+     WHERE c.kind = 'token'`,
   );
   const row = counts.rows[0];
   return {

@@ -1,7 +1,6 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 
 import { getPool } from "../db";
-import { readSchema } from "../read-schema";
 import { ensureDecimals } from "../collector/decimals";
 import { chooseContracts, type LogoContract } from "./contracts";
 import { lookupCdn } from "./inventory";
@@ -34,9 +33,7 @@ function cleanCanonicals(values: unknown): string[] {
 async function knownCanonicals(canonicals: string[]): Promise<string[]> {
   if (!canonicals.length) return [];
   const result = await getPool().query<{ canonical: string }>(
-    (await readSchema()) === "v3"
-      ? "SELECT DISTINCT symbol AS canonical FROM v3.asset WHERE symbol = ANY($1::text[])"
-      : "SELECT DISTINCT canonical FROM instruments WHERE canonical = ANY($1::text[])",
+    "SELECT DISTINCT symbol AS canonical FROM v3.asset WHERE symbol = ANY($1::text[])",
     [canonicals],
   );
   const allowed = new Set(result.rows.map((row) => row.canonical));
@@ -51,13 +48,16 @@ export async function createSelection(input: { name?: string; canonicals?: unkno
   try {
     await client.query("BEGIN");
     await client.query(
-      `INSERT INTO selections (id, name, created_at, updated_at) VALUES ($1, $2, NOW(), NOW())`,
+      `INSERT INTO v3.alpha_batch (id, name, created_at, updated_at) VALUES ($1, $2, NOW(), NOW())`,
       [id, name],
     );
     if (canonicals.length) {
       await client.query(
-        `INSERT INTO selection_tokens (selection_id, canonical)
-         SELECT $1, canonical FROM UNNEST($2::text[]) AS t(canonical)`,
+        `INSERT INTO v3.alpha_batch_item (alpha_batch_id, asset_id)
+         SELECT $1, a.id
+         FROM v3.asset a
+         WHERE a.symbol = ANY($2::text[])
+           AND a.id = (SELECT MIN(other.id) FROM v3.asset other WHERE other.symbol = a.symbol)`,
         [id, canonicals],
       );
     }
@@ -82,12 +82,16 @@ export async function updateSelection(
   const client = await getPool().connect();
   try {
     await client.query("BEGIN");
-    await client.query(`UPDATE selections SET name = $2, updated_at = NOW() WHERE id = $1`, [id, name]);
-    await client.query(`DELETE FROM selection_tokens WHERE selection_id = $1`, [id]);
+    await client.query(`UPDATE v3.alpha_batch SET name = $2, updated_at = NOW() WHERE id = $1`, [id, name]);
+    await client.query(`DELETE FROM v3.alpha_batch_item WHERE alpha_batch_id = $1 AND frozen_at IS NULL`, [id]);
     if (canonicals.length) {
       await client.query(
-        `INSERT INTO selection_tokens (selection_id, canonical)
-         SELECT $1, canonical FROM UNNEST($2::text[]) AS t(canonical)`,
+        `INSERT INTO v3.alpha_batch_item (alpha_batch_id, asset_id)
+         SELECT $1, a.id
+         FROM v3.asset a
+         WHERE a.symbol = ANY($2::text[])
+           AND a.id = (SELECT MIN(other.id) FROM v3.asset other WHERE other.symbol = a.symbol)
+         ON CONFLICT (alpha_batch_id, asset_id, asset_contract_id) DO NOTHING`,
         [id, canonicals],
       );
     }
@@ -104,13 +108,17 @@ export async function updateSelection(
 export async function getSelection(id: string): Promise<Selection | null> {
   const pool = getPool();
   const header = await pool.query<{ id: string; name: string }>(
-    "SELECT id, name FROM selections WHERE id = $1",
+    "SELECT id, name FROM v3.alpha_batch WHERE id = $1",
     [id],
   );
   const row = header.rows[0];
   if (!row) return null;
   const tokens = await pool.query<{ canonical: string }>(
-    "SELECT canonical FROM selection_tokens WHERE selection_id = $1 ORDER BY canonical",
+    `SELECT a.symbol AS canonical
+     FROM v3.alpha_batch_item i
+     JOIN v3.asset a ON a.id = i.asset_id
+     WHERE i.alpha_batch_id = $1
+     ORDER BY a.symbol`,
     [id],
   );
   return { id: row.id, name: row.name, canonicals: tokens.rows.map((item) => item.canonical) };
@@ -125,16 +133,12 @@ async function contractsFor(canonicals: string[]): Promise<Map<string, LogoContr
     contract_address: string;
     ambiguous: boolean;
   }>(
-    (await readSchema()) === "v3"
-      ? `SELECT a.symbol AS canonical, c.name AS chain, COALESCE(ac.address, '') AS contract_address,
-                (ac.status = 'ambiguous') AS ambiguous
-         FROM v3.asset_contract ac
-         JOIN v3.asset a ON a.id = ac.asset_id
-         JOIN v3.chain c ON c.id = ac.chain_id
-         WHERE a.symbol = ANY($1::text[])`
-      : `SELECT canonical, chain, contract_address, ambiguous
-         FROM token_contracts
-         WHERE canonical = ANY($1::text[])`,
+    `SELECT a.symbol AS canonical, c.name AS chain, COALESCE(ac.address, '') AS contract_address,
+            (ac.status = 'ambiguous') AS ambiguous
+     FROM v3.asset_contract ac
+     JOIN v3.asset a ON a.id = ac.asset_id
+     JOIN v3.chain c ON c.id = ac.chain_id
+     WHERE a.symbol = ANY($1::text[])`,
     [canonicals],
   );
   for (const row of result.rows) {
@@ -174,11 +178,12 @@ async function decimalsFor(pairs: { chain: string; address: string }[]): Promise
   const map = new Map<string, string>();
   if (!usable.length) return map;
   const result = await getPool().query<{ chain: string; contract_address: string; decimals: number | null }>(
-    `SELECT chain, contract_address, decimals
-     FROM contract_decimals
-     WHERE checked_at IS NOT NULL
-       AND decimals IS NOT NULL
-       AND (chain, contract_address) IN (
+    `SELECT ch.name AS chain, c.address AS contract_address, c.decimals
+     FROM v3.asset_contract c
+     JOIN v3.chain ch ON ch.id = c.chain_id
+     WHERE c.verified_at IS NOT NULL
+       AND c.decimals IS NOT NULL
+       AND (ch.name, c.address) IN (
          SELECT chain, contract_address FROM UNNEST($1::text[], $2::text[]) AS u(chain, contract_address)
        )`,
     [usable.map((pair) => pair.chain), usable.map((pair) => pair.address)],
@@ -304,32 +309,7 @@ export async function fetchLogos(canonicals: string[]): Promise<{ results: LogoS
         continue;
       }
       if (resolved.status === "found" || resolved.status === "missing") {
-        await getPool().query(
-          `INSERT INTO logo_assets (
-             canonical, symbol, status, name, png, svg, source_url, contract_address, chain, fetched_at
-           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NOW())
-           ON CONFLICT (canonical) DO UPDATE SET
-             symbol = EXCLUDED.symbol,
-             status = EXCLUDED.status,
-             name = EXCLUDED.name,
-             png = EXCLUDED.png,
-             svg = EXCLUDED.svg,
-             source_url = EXCLUDED.source_url,
-             contract_address = EXCLUDED.contract_address,
-             chain = EXCLUDED.chain,
-             fetched_at = EXCLUDED.fetched_at`,
-          [
-            resolved.canonical,
-            resolved.symbol,
-            resolved.status,
-            resolved.name,
-            resolved.png,
-            resolved.svg,
-            resolved.sourceUrl,
-            resolved.contractAddress,
-            resolved.chain,
-          ],
-        );
+        await saveResolvedLogo(resolved);
       }
       results.push(statusFromResolved(resolved));
     }
@@ -384,16 +364,8 @@ type StoredLogo = {
 };
 
 async function storedLogoRows(tokens: string[]): Promise<{ rows: StoredLogo[] }> {
-  const pool = getPool();
-  if ((await readSchema()) === "public" || !tokens.length) {
-    return pool.query<StoredLogo>(
-      `SELECT canonical, symbol, status, name, source_url, contract_address, chain,
-              png IS NOT NULL AS has_png, svg IS NOT NULL AND svg <> '' AS has_svg
-       FROM logo_assets WHERE canonical = ANY($1::text[])`,
-      [tokens],
-    );
-  }
-  const v3 = await pool.query<StoredLogo>(
+  if (!tokens.length) return { rows: [] };
+  return getPool().query<StoredLogo>(
     `SELECT a.symbol AS canonical,
             lower(a.symbol) AS symbol,
             CASE
@@ -415,41 +387,78 @@ async function storedLogoRows(tokens: string[]): Promise<{ rows: StoredLogo[] }>
      GROUP BY a.symbol, a.name`,
     [tokens],
   );
-  const have = new Set(v3.rows.map((row) => row.canonical));
-  const missing = tokens.filter((token) => !have.has(token));
-  if (!missing.length) return v3;
-  const pub = await pool.query<StoredLogo>(
-    `SELECT canonical, symbol, status, name, source_url, contract_address, chain,
-            png IS NOT NULL AS has_png, svg IS NOT NULL AND svg <> '' AS has_svg
-     FROM logo_assets WHERE canonical = ANY($1::text[])`,
-    [missing],
-  );
-  return { rows: [...v3.rows, ...pub.rows] };
+}
+
+async function saveResolvedLogo(resolved: {
+  canonical: string;
+  status: string;
+  png: Buffer | null;
+  svg: string | null;
+  sourceUrl: string;
+  chain: string;
+  contractAddress: string;
+}): Promise<void> {
+  const client = await getPool().connect();
+  try {
+    await client.query("BEGIN");
+    const asset = await client.query<{ id: string }>(
+      "SELECT id::text FROM v3.asset WHERE symbol = $1 ORDER BY id LIMIT 1",
+      [resolved.canonical],
+    );
+    const assetId = asset.rows[0]?.id;
+    if (!assetId) {
+      await client.query("COMMIT");
+      return;
+    }
+    for (const variant of ["png", "svg"] as const) {
+      const content = variant === "png" ? resolved.png : resolved.svg ? Buffer.from(resolved.svg) : null;
+      let fileId: string | null = null;
+      if (content && content.length) {
+        const sha = createHash("sha256").update(content).digest("hex");
+        const file = await client.query<{ id: string }>(
+          `INSERT INTO v3.logo_file (asset_id, variant, sha256, content, source_url, source, fetched_at)
+           VALUES ($1, $2::v3.logo_variant, $3, $4, $5, $6, NOW())
+           ON CONFLICT (asset_id, variant, sha256) DO UPDATE SET source_url = EXCLUDED.source_url
+           RETURNING id::text`,
+          [assetId, variant, sha, content, resolved.sourceUrl, `${resolved.chain}:${resolved.contractAddress}`],
+        );
+        fileId = file.rows[0]?.id ?? null;
+      }
+      const status = resolved.status === "found" && (fileId || variant === "svg" && !resolved.svg) ? (fileId ? "found" : "missing") : resolved.status === "missing" ? "missing" : fileId ? "found" : "missing";
+      if (resolved.status === "found" && variant === "png" && !fileId) continue;
+      if (resolved.status === "found" && variant === "svg" && !fileId) continue;
+      await client.query(
+        `INSERT INTO v3.logo (asset_id, variant, status, logo_file_id, checked_at)
+         VALUES ($1, $2::v3.logo_variant, $3::v3.logo_status, $4, NOW())
+         ON CONFLICT (asset_id, variant) DO UPDATE SET
+           status = EXCLUDED.status,
+           logo_file_id = COALESCE(EXCLUDED.logo_file_id, v3.logo.logo_file_id),
+           checked_at = NOW()`,
+        [assetId, variant, status === "found" ? "found" : "missing", fileId],
+      );
+    }
+    await client.query("COMMIT");
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
 }
 
 export async function logoAsset(canonical: string, part: "png" | "svg"): Promise<{ body: Buffer; type: string } | null> {
   const token = cleanCanonicals([canonical])[0];
   if (!token) return null;
-  if ((await readSchema()) === "v3") {
-    const file = await getPool().query<{ content: Buffer | null }>(
-      `SELECT f.content
-       FROM v3.logo l
-       JOIN v3.logo_file f ON f.id = l.logo_file_id
-       JOIN v3.asset a ON a.id = l.asset_id
-       WHERE a.symbol = $1 AND l.variant = $2::v3.logo_variant
-       LIMIT 1`,
-      [token, part],
-    );
-    const body = file.rows[0]?.content;
-    if (body) return { body, type: part === "png" ? "image/png" : "image/svg+xml" };
-  }
-  const result = await getPool().query<{ png: Buffer | null; svg: string | null }>(
-    `SELECT png, svg FROM logo_assets WHERE canonical = $1`,
-    [token],
+  const file = await getPool().query<{ content: Buffer | null }>(
+    `SELECT f.content
+     FROM v3.logo l
+     JOIN v3.logo_file f ON f.id = l.logo_file_id
+     JOIN v3.asset a ON a.id = l.asset_id
+     WHERE a.symbol = $1 AND l.variant = $2::v3.logo_variant
+     LIMIT 1`,
+    [token, part],
   );
-  const row = result.rows[0];
-  if (!row) return null;
-  if (part === "png" && row.png) return { body: row.png, type: "image/png" };
-  if (part === "svg" && row.svg) return { body: Buffer.from(row.svg), type: "image/svg+xml" };
-  return null;
+  const body = file.rows[0]?.content;
+  if (!body) return null;
+  return { body, type: part === "png" ? "image/png" : "image/svg+xml" };
 }

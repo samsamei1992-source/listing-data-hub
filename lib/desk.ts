@@ -1,8 +1,7 @@
 import { cellKey } from "./columns";
 import { getPool } from "./db";
 import { presentNetworks } from "./networks-view";
-import { readSchema } from "./read-schema";
-import type { BoardResponse, Cell, ListingSource, TokenNetwork, TokenRow } from "./types";
+import type { BoardResponse, Cell, ListingSource, SourceStatus, TokenNetwork, TokenRow } from "./types";
 
 function settingText(value: unknown): string {
   if (typeof value === "number" && Number.isFinite(value)) return String(value);
@@ -23,6 +22,22 @@ function asNumber(value: unknown): number | null {
   return Number.isFinite(number) ? number : null;
 }
 
+function parseRunDetail(detail: string | null): SourceStatus[] {
+  if (!detail) return [];
+  const parsed: SourceStatus[] = [];
+  for (const line of detail.split("\n")) {
+    const match = /^(.*) status=(ok|failed) row_count=(\d+|null) detail=(.*)$/.exec(line);
+    if (!match) continue;
+    parsed.push({
+      source: match[1] ?? "",
+      status: match[2] === "failed" ? "fail" : "ok",
+      rowCount: match[3] === "null" ? null : Number(match[3]),
+      detail: match[4] ? match[4] : null,
+    });
+  }
+  return parsed;
+}
+
 type Grouped = {
   token: string;
   exchange: string;
@@ -40,11 +55,9 @@ export async function loadBoard(canonical?: string): Promise<BoardResponse> {
   const pool = getPool();
   const client = await pool.connect();
   try {
-    const schema = await readSchema();
     const params = canonical ? [canonical] : [];
     const grouped = await client.query<Grouped>(
-      schema === "v3"
-        ? `
+      `
           SELECT
             a.symbol AS token,
             e.name AS exchange,
@@ -69,73 +82,24 @@ export async function loadBoard(canonical?: string): Promise<BoardResponse> {
           WHERE l.status = 'active'
             ${canonical ? "AND a.symbol = $1" : ""}
           GROUP BY a.symbol, e.name, m.type
-        `
-        : `
-          WITH fresh AS (
-            SELECT exchange, market, MAX(last_seen) AS last_seen
-            FROM instruments
-            GROUP BY exchange, market
-          )
-          SELECT
-            i.canonical AS token,
-            i.exchange,
-            i.market,
-            MIN(p.exchange_listing_date)::text AS exchange_listing_date,
-            MIN(p.first_seen)::text AS first_seen,
-            SUM(i.volume_usd) AS volume_usd,
-            MAX(i.max_leverage) AS max_leverage,
-            ARRAY_AGG(DISTINCT i.base) AS bases,
-            ARRAY_AGG(DISTINCT i.symbol) AS symbols,
-            (ARRAY_AGG(i.quote ORDER BY i.volume_usd DESC NULLS LAST))[1] AS quote
-          FROM instruments i
-          JOIN fresh f
-            ON f.exchange = i.exchange
-           AND f.market = i.market
-           AND f.last_seen = i.last_seen
-          JOIN presence p
-            ON p.exchange = i.exchange
-           AND p.market = i.market
-           AND p.base = i.base
-          WHERE TRUE ${canonical ? "AND i.canonical = $1" : ""}
-          GROUP BY i.canonical, i.exchange, i.market
-        `,
+      `,
       params,
     );
 
-    const asOfResult = await client.query<{ as_of: Date | string | null; instruments: string }>(
-      schema === "v3"
-        ? `
-          SELECT MAX(last_seen_on)::text AS as_of,
-                 COUNT(*) FILTER (WHERE status = 'active')::text AS instruments
-          FROM v3.listing
-        `
-        : `
-          WITH fresh AS (
-            SELECT exchange, market, MAX(last_seen) AS last_seen
-            FROM instruments
-            GROUP BY exchange, market
-          )
-          SELECT MAX(i.last_seen)::text AS as_of, COUNT(*)::text AS instruments
-          FROM instruments i
-          JOIN fresh f
-            ON f.exchange = i.exchange
-           AND f.market = i.market
-           AND f.last_seen = i.last_seen
-        `,
-    );
-    const meta = await client.query<{ key: string; value: unknown }>(
-      schema === "v3" ? `SELECT key, value FROM v3.app_setting` : `SELECT key, value FROM meta`,
-    );
+    const asOfResult = await client.query<{ as_of: Date | string | null; instruments: string }>(`
+      SELECT MAX(last_seen_on)::text AS as_of,
+             COUNT(*) FILTER (WHERE status = 'active')::text AS instruments
+      FROM v3.listing
+    `);
+    const meta = await client.query<{ key: string; value: unknown }>(`SELECT key, value FROM v3.app_setting`);
     const runResult = await client.query<{
       id: string;
       kind: string;
       finished_at: Date | null;
-      ok_sources: number;
-      failed_sources: number;
     }>(`
-      SELECT id, kind, finished_at, ok_sources, failed_sources
-      FROM runs
-      WHERE kind IN ('collect', 'seed')
+      SELECT id::text, job AS kind, finished_at
+      FROM v3.run
+      WHERE job = 'listings'
       ORDER BY id DESC
       LIMIT 1
     `);
@@ -148,34 +112,26 @@ export async function loadBoard(canonical?: string): Promise<BoardResponse> {
       decimals: number | null;
       decimals_note: string;
     }>(
-      schema === "v3"
-        ? canonical
-          ? `SELECT a.symbol AS canonical, c.name AS chain, COALESCE(ac.address, '') AS contract_address,
-                    COALESCE(ds.code, '') AS source, (ac.status = 'ambiguous') AS ambiguous,
-                    ac.decimals, COALESCE(ac.status_note, '') AS decimals_note
-             FROM v3.asset_contract ac
-             JOIN v3.asset a ON a.id = ac.asset_id
-             JOIN v3.chain c ON c.id = ac.chain_id
-             LEFT JOIN v3.asset_contract_source acs ON acs.asset_contract_id = ac.id
-             LEFT JOIN v3.data_source ds ON ds.id = acs.data_source_id
-             WHERE a.symbol = $1
-             ORDER BY c.name, ds.code`
-          : `SELECT a.symbol AS canonical, c.name AS chain, COALESCE(ac.address, '') AS contract_address,
-                    COALESCE(ds.code, '') AS source, (ac.status = 'ambiguous') AS ambiguous,
-                    ac.decimals, COALESCE(ac.status_note, '') AS decimals_note
-             FROM v3.asset_contract ac
-             JOIN v3.asset a ON a.id = ac.asset_id
-             JOIN v3.chain c ON c.id = ac.chain_id
-             LEFT JOIN v3.asset_contract_source acs ON acs.asset_contract_id = ac.id
-             LEFT JOIN v3.data_source ds ON ds.id = acs.data_source_id
-             ORDER BY a.symbol, c.name, ds.code`
-        : canonical
-          ? `SELECT canonical, chain, contract_address, source, ambiguous, decimals, decimals_note
-             FROM token_contracts WHERE canonical = $1
-             ORDER BY chain, source`
-          : `SELECT canonical, chain, contract_address, source, ambiguous, decimals, decimals_note
-             FROM token_contracts
-             ORDER BY canonical, chain, source`,
+      canonical
+        ? `SELECT a.symbol AS canonical, c.name AS chain, COALESCE(ac.address, '') AS contract_address,
+                  COALESCE(ds.code, '') AS source, (ac.status = 'ambiguous') AS ambiguous,
+                  ac.decimals, COALESCE(ac.status_note, '') AS decimals_note
+           FROM v3.asset_contract ac
+           JOIN v3.asset a ON a.id = ac.asset_id
+           JOIN v3.chain c ON c.id = ac.chain_id
+           LEFT JOIN v3.asset_contract_source acs ON acs.asset_contract_id = ac.id
+           LEFT JOIN v3.data_source ds ON ds.id = acs.data_source_id
+           WHERE a.symbol = $1
+           ORDER BY c.name, ds.code`
+        : `SELECT a.symbol AS canonical, c.name AS chain, COALESCE(ac.address, '') AS contract_address,
+                  COALESCE(ds.code, '') AS source, (ac.status = 'ambiguous') AS ambiguous,
+                  ac.decimals, COALESCE(ac.status_note, '') AS decimals_note
+           FROM v3.asset_contract ac
+           JOIN v3.asset a ON a.id = ac.asset_id
+           JOIN v3.chain c ON c.id = ac.chain_id
+           LEFT JOIN v3.asset_contract_source acs ON acs.asset_contract_id = ac.id
+           LEFT JOIN v3.data_source ds ON ds.id = acs.data_source_id
+           ORDER BY a.symbol, c.name, ds.code`,
       params,
     );
 
@@ -194,19 +150,10 @@ export async function loadBoard(canonical?: string): Promise<BoardResponse> {
     }
 
     const metaMap = new Map(meta.rows.map((row) => [row.key, settingText(row.value)]));
-    const catalogReg = await client.query<{ name: string | null }>(
-      "SELECT to_regclass('public.nobitex_content')::text AS name",
+    const catalogRows = await client.query<{ canonical: string }>(
+      "SELECT canonical FROM v3.nobitex_content WHERE symbol <> 'rls'",
     );
-    let nobitexCatalog: Set<string> | null = null;
-    if (catalogReg.rows[0]?.name) {
-      const catalogRows = await client.query<{ canonical: string }>(
-        "SELECT canonical FROM nobitex_content WHERE symbol <> 'rls'",
-      );
-      const any = await client.query<{ n: string }>("SELECT COUNT(*)::text AS n FROM nobitex_content");
-      if (Number(any.rows[0]?.n ?? 0) > 0) {
-        nobitexCatalog = new Set(catalogRows.rows.map((row) => row.canonical));
-      }
-    }
+    const nobitexCatalog = catalogRows.rows.length ? new Set(catalogRows.rows.map((row) => row.canonical)) : null;
 
     const tokens = new Map<string, TokenRow>();
     for (const row of grouped.rows) {
@@ -248,26 +195,17 @@ export async function loadBoard(canonical?: string): Promise<BoardResponse> {
     let run: BoardResponse["run"] = null;
     const latest = runResult.rows[0];
     if (latest) {
-      const results = await client.query<{
-        source: string;
-        status: "ok" | "fail";
-        row_count: number | null;
-        detail: string | null;
-      }>(
-        `SELECT source, status, row_count, detail FROM source_results WHERE run_id = $1 ORDER BY source`,
+      const results = await client.query<{ detail: string | null }>(
+        `SELECT detail FROM v3.run_source WHERE run_id = $1 ORDER BY data_source_id`,
         [latest.id],
       );
+      const parsed = results.rows.flatMap((row) => parseRunDetail(row.detail));
       run = {
         kind: latest.kind,
         finishedAt: latest.finished_at ? latest.finished_at.toISOString() : null,
-        ok: latest.ok_sources,
-        failed: latest.failed_sources,
-        results: results.rows.map((row) => ({
-          source: row.source,
-          status: row.status,
-          rowCount: row.row_count,
-          detail: row.detail,
-        })),
+        ok: parsed.filter((row) => row.status === "ok").length,
+        failed: parsed.filter((row) => row.status === "fail").length,
+        results: parsed,
       };
     }
 

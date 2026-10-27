@@ -1,8 +1,8 @@
+import { applyContracts, knownTickers, recordJob } from "../v3/contracts";
 import { canonicalBase } from "./aliases";
 import { isNativeAsset, normalizeChain, normalizeContract } from "./chains";
 import { backfillDecimals, parseDecimalNumber, type DecimalHint } from "./decimals";
 import { CollectError, arr, getJson, messageOf, obj, text } from "./http";
-import { getPool } from "../db";
 import type { SourceResult } from "./types";
 
 const BUDGET_MS = 50_000;
@@ -222,87 +222,7 @@ async function fetchCoinGecko(): Promise<Observation[]> {
 }
 
 async function knownCanonicals(): Promise<Set<string>> {
-  const result = await getPool().query<{ canonical: string }>(
-    "SELECT DISTINCT canonical FROM instruments",
-  );
-  return new Set(result.rows.map((row) => row.canonical));
-}
-
-async function replaceSource(source: string, rows: ContractRow[]): Promise<number> {
-  const client = await getPool().connect();
-  try {
-    await client.query("BEGIN");
-    await client.query("DELETE FROM token_contracts WHERE source = $1", [source]);
-    if (rows.length) {
-      await client.query(
-        `INSERT INTO token_contracts (canonical, chain, contract_address, source, ambiguous, updated_at)
-         SELECT canonical, chain, contract_address, source, ambiguous, NOW()
-         FROM UNNEST($1::text[], $2::text[], $3::text[], $4::text[], $5::boolean[])
-           AS t(canonical, chain, contract_address, source, ambiguous)`,
-        [
-          rows.map((row) => row.canonical),
-          rows.map((row) => row.chain),
-          rows.map((row) => row.contractAddress),
-          rows.map((row) => row.source),
-          rows.map((row) => row.ambiguous),
-        ],
-      );
-    }
-    await client.query(
-      `UPDATE token_contracts AS t
-       SET decimals = d.decimals, decimals_note = d.note
-       FROM contract_decimals AS d
-       WHERE t.source = $1
-         AND t.chain = d.chain
-         AND t.contract_address = d.contract_address
-         AND d.checked_at IS NOT NULL`,
-      [source],
-    );
-    await client.query("COMMIT");
-    return rows.length;
-  } catch (error) {
-    await client.query("ROLLBACK");
-    throw error;
-  } finally {
-    client.release();
-  }
-}
-
-async function recordRun(results: SourceResult[]): Promise<void> {
-  const ok = results.filter((item) => item.status === "ok").length;
-  const failed = results.filter((item) => item.status === "fail").length;
-  const client = await getPool().connect();
-  try {
-    await client.query("BEGIN");
-    const inserted = await client.query<{ id: string }>(
-      `INSERT INTO runs (started_at, finished_at, kind, ok_sources, failed_sources)
-       VALUES ($1, $2, 'networks', $3, $4)
-       RETURNING id`,
-      [new Date(), new Date(), ok, failed],
-    );
-    const runId = inserted.rows[0]?.id;
-    if (runId && results.length) {
-      await client.query(
-        `INSERT INTO source_results (run_id, source, status, row_count, detail)
-         SELECT $1, source, status, row_count, detail
-         FROM UNNEST($2::text[], $3::text[], $4::int[], $5::text[])
-           AS t(source, status, row_count, detail)`,
-        [
-          runId,
-          results.map((item) => item.source),
-          results.map((item) => item.status),
-          results.map((item) => item.rowCount),
-          results.map((item) => item.detail),
-        ],
-      );
-    }
-    await client.query("COMMIT");
-  } catch (error) {
-    await client.query("ROLLBACK");
-    throw error;
-  } finally {
-    client.release();
-  }
+  return knownTickers();
 }
 
 const JOBS: Array<{ name: string; source: string; run: () => Promise<Observation[]> }> = [
@@ -319,10 +239,10 @@ export async function runNetworks(now = Date.now()): Promise<NetworkSummary> {
         source: "networks",
         status: "ok",
         rowCount: 0,
-        detail: "no canonicals in instruments; network mapping skipped",
+        detail: "no assets in v3; network mapping skipped",
       },
     ];
-    await recordRun(results);
+    await recordJob("networks", results);
     return { kind: "networks", stored: 0, okSources: 1, failedSources: 0, results };
   }
 
@@ -381,18 +301,8 @@ export async function runNetworks(now = Date.now()): Promise<NetworkSummary> {
       continue;
     }
     const rows = built.filter((row) => row.source === item.job.source);
-    try {
-      const count = await replaceSource(item.job.source, rows);
-      stored += count;
-      results.push({ source: item.job.name, status: "ok", rowCount: count, detail: null });
-    } catch (error) {
-      results.push({
-        source: item.job.name,
-        status: "fail",
-        rowCount: null,
-        detail: messageOf(error).slice(0, 500),
-      });
-    }
+    stored += rows.length;
+    results.push({ source: item.job.name, status: "ok", rowCount: rows.length, detail: null });
   }
 
   if (gecko.error && gecko.error.startsWith("skipped")) {
@@ -401,17 +311,17 @@ export async function runNetworks(now = Date.now()): Promise<NetworkSummary> {
     results.push({ source: "CoinGecko platforms", status: "fail", rowCount: null, detail: gecko.error });
   } else {
     const rows = built.filter((row) => row.source === "coingecko");
+    stored += rows.length;
+    results.push({ source: "CoinGecko platforms", status: "ok", rowCount: rows.length, detail: null });
+  }
+
+  if (built.length) {
     try {
-      const count = await replaceSource("coingecko", rows);
-      stored += count;
-      results.push({ source: "CoinGecko platforms", status: "ok", rowCount: count, detail: null });
+      const inserted = await applyContracts(built);
+      console.log(`[v3] contracts inserted ${inserted}`);
     } catch (error) {
-      results.push({
-        source: "CoinGecko platforms",
-        status: "fail",
-        rowCount: null,
-        detail: messageOf(error).slice(0, 500),
-      });
+      const detail = messageOf(error).slice(0, 500);
+      results.push({ source: "v3 contracts", status: "fail", rowCount: null, detail });
     }
   }
 
@@ -443,7 +353,7 @@ export async function runNetworks(now = Date.now()): Promise<NetworkSummary> {
     results.push({ source: "Contract decimals", status: "fail", rowCount: null, detail });
   }
 
-  await recordRun(results);
+  await recordJob("networks", results);
   const summary: NetworkSummary = {
     kind: "networks",
     stored,
