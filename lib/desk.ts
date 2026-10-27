@@ -22,6 +22,15 @@ function asNumber(value: unknown): number | null {
   return Number.isFinite(number) ? number : null;
 }
 
+/** Newest finished listings run. Same order as the overview's per-source times. */
+export const latestListingsRunSql = `
+  SELECT id::text, job AS kind, finished_at
+  FROM v3.run
+  WHERE job = 'listings'
+  ORDER BY finished_at DESC NULLS LAST, id DESC
+  LIMIT 1
+`;
+
 function parseRunDetail(detail: string | null): SourceStatus[] {
   if (!detail) return [];
   const parsed: SourceStatus[] = [];
@@ -96,13 +105,7 @@ export async function loadBoard(canonical?: string): Promise<BoardResponse> {
       id: string;
       kind: string;
       finished_at: Date | null;
-    }>(`
-      SELECT id::text, job AS kind, finished_at
-      FROM v3.run
-      WHERE job = 'listings'
-      ORDER BY id DESC
-      LIMIT 1
-    `);
+    }>(latestListingsRunSql);
     const contracts = await client.query<{
       canonical: string;
       chain: string;
