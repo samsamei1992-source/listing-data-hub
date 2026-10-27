@@ -523,7 +523,7 @@ async function bitunix(when: Date): Promise<Listing[]> {
   for (const item of payloadList(futures)) {
     const row = obj(item);
     const symbol = text(row.symbol);
-    const [base, quote] = splitSuffix(symbol, ["USDT", "USDC"]);
+    const [base, quote] = splitSuffix(symbol, ["USDT", "USDC", "USD"]);
     rows.push(
       listing({
         exchange: "Bitunix",

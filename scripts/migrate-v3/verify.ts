@@ -172,9 +172,10 @@ export async function verifyV3(pool: Pool): Promise<VerifyReport> {
               (SELECT COUNT(*) FROM v3.run)::text || ' v3 / ' || (SELECT COUNT(*) FROM public.runs WHERE kind IN ('collect', 'networks', 'announcements'))::text || ' public' AS detail`,
     );
     await add(
-      "run_seed equals seed runs",
-      `SELECT (SELECT COUNT(*) FROM v3.review_item WHERE kind = 'run_seed') = (SELECT COUNT(*) FROM public.runs WHERE kind = 'seed') AS ok,
-              (SELECT COUNT(*) FROM v3.review_item WHERE kind = 'run_seed')::text AS detail`,
+      "seed runs are not review items",
+      `SELECT (SELECT COUNT(*) FROM v3.review_item WHERE kind = 'run_seed') = 0
+              AND (SELECT COUNT(*) FROM v3.run r JOIN public.runs p ON p.id = r.id WHERE p.kind = 'seed') = 0 AS ok,
+              (SELECT COUNT(*) FROM public.runs WHERE kind = 'seed')::text || ' seed runs left out' AS detail`,
     );
     await add(
       "app_setting equals meta",
@@ -188,13 +189,11 @@ export async function verifyV3(pool: Pool): Promise<VerifyReport> {
        FROM v3.app_setting WHERE key IN ('rial_per_usdt', 'toman_per_usdt')`,
     );
     await add(
-      "source_cursor is empty",
-      `SELECT COUNT(*) = 0 AS ok, COUNT(*)::text AS detail FROM v3.source_cursor`,
-    );
-    await add(
-      "cursor_grain equals announcement_cursors",
-      `SELECT (SELECT COUNT(*) FROM v3.review_item WHERE kind = 'cursor_grain') = (SELECT COUNT(*) FROM public.announcement_cursors) AS ok,
-              (SELECT COUNT(*) FROM v3.review_item WHERE kind = 'cursor_grain')::text AS detail`,
+      "source_cursor has one row per announcement feed",
+      `SELECT (SELECT COUNT(*) FROM v3.source_cursor) = (SELECT COUNT(*) FROM public.announcement_cursors)
+              AND (SELECT COUNT(*) FROM v3.review_item WHERE kind = 'cursor_grain') = 0
+              AND (SELECT COUNT(*) FROM v3.source_cursor WHERE job <> 'announcements' OR btrim(feed) = '') = 0 AS ok,
+              (SELECT COUNT(*) FROM v3.source_cursor)::text || ' cursors' AS detail`,
     );
     await add(
       "asset count equals canonicals minus merged aliases plus exchange-only assets",
@@ -327,39 +326,35 @@ export async function verifyV3(pool: Pool): Promise<VerifyReport> {
       [displays, chainIds],
     );
     await add(
-      "a final decimals reading is copied, and a null final reading is not replaced",
+      "a non-null decimals reading is copied, and a null note does not disagree",
       `WITH display AS (
          SELECT * FROM unnest($1::text[], $2::text[]) AS row(display, chain_id)
        ),
        agreed AS (
-         SELECT d.chain_id, NULLIF(cd.contract_address, '') AS address
+         SELECT d.chain_id,
+                NULLIF(cd.contract_address, '') AS address,
+                MIN(cd.decimals) FILTER (WHERE cd.decimals IS NOT NULL) AS reading,
+                MIN(cd.checked_at) FILTER (WHERE cd.decimals IS NOT NULL) AS checked_at
          FROM public.contract_decimals cd
          JOIN display d ON d.display = cd.chain
          GROUP BY d.chain_id, NULLIF(cd.contract_address, '')
-         HAVING
-           COUNT(DISTINCT cd.decimals) FILTER (WHERE cd.decimals IS NOT NULL)
-             + CASE WHEN BOOL_OR(cd.decimals IS NULL) THEN 1 ELSE 0 END <= 1
-           AND COUNT(DISTINCT cd.checked_at) FILTER (WHERE cd.checked_at IS NOT NULL)
-             + CASE WHEN BOOL_OR(cd.checked_at IS NULL) THEN 1 ELSE 0 END <= 1
+         HAVING COUNT(DISTINCT cd.decimals) FILTER (WHERE cd.decimals IS NOT NULL) <= 1
        ),
        joined AS (
-         SELECT c.decimals AS stored, c.verified_at, cd.decimals AS reading, cd.checked_at
-         FROM public.contract_decimals cd
-         JOIN display d ON d.display = cd.chain
-         JOIN agreed g ON g.chain_id = d.chain_id AND g.address IS NOT DISTINCT FROM NULLIF(cd.contract_address, '')
-         JOIN v3.asset_contract c ON c.chain_id = d.chain_id AND c.address IS NOT DISTINCT FROM NULLIF(cd.contract_address, '')
-         WHERE cd.checked_at IS NOT NULL
+         SELECT c.decimals AS stored, c.verified_at, g.reading, g.checked_at
+         FROM agreed g
+         JOIN v3.asset_contract c ON c.chain_id = g.chain_id AND c.address IS NOT DISTINCT FROM g.address
        )
        SELECT COUNT(*) FILTER (
-                WHERE reading BETWEEN 0 AND 36 AND (stored IS DISTINCT FROM reading OR verified_at IS DISTINCT FROM checked_at)
+                WHERE reading BETWEEN 0 AND 36 AND checked_at IS NOT NULL
+                  AND (stored IS DISTINCT FROM reading OR verified_at IS DISTINCT FROM checked_at)
               ) = 0
               AND COUNT(*) FILTER (
-                WHERE reading IS NULL AND (stored IS NOT NULL OR verified_at IS NOT NULL)
+                WHERE ((checked_at IS NULL AND reading IS NOT NULL) OR reading < 0 OR reading > 36)
+                  AND (stored IS NOT NULL OR verified_at IS NOT NULL)
               ) = 0
-              AND COUNT(*) FILTER (
-                WHERE reading IS NOT NULL AND (reading < 0 OR reading > 36) AND (stored IS NOT NULL OR verified_at IS NOT NULL)
-              ) = 0 AS ok,
-              COUNT(*)::text || ' final readings' AS detail
+              AND COUNT(*) FILTER (WHERE reading IS NULL AND verified_at IS NOT NULL) = 0 AS ok,
+              COUNT(*)::text || ' contracts with a decimals group' AS detail
        FROM joined`,
       [displays, chainIds],
     );
@@ -395,7 +390,11 @@ export async function verifyV3(pool: Pool): Promise<VerifyReport> {
       "absent review kinds",
       `SELECT COUNT(*) = 0 AS ok, COALESCE(string_agg(DISTINCT kind, ','), '') AS detail
        FROM v3.review_item
-       WHERE kind IN ('kyber_dex_list', 'rango_cache', 'run_source_collision', 'ticker_collision')`,
+       WHERE kind IN (
+         'kyber_dex_list', 'rango_cache', 'run_source_collision', 'cursor_grain', 'run_seed',
+         'run_source_unknown_label', 'logo_fetch_contract', 'cdn_multiplier_stem', 'name_clash',
+         'delist_announcement_before_last_seen', 'delist_announcement_unscoped'
+       )`,
     );
     await add(
       "kyber dex_names are set and top_dex is null on the latest check",
@@ -513,18 +512,31 @@ export async function verifyV3(pool: Pool): Promise<VerifyReport> {
        WHERE a.url IS DISTINCT FROM o.source_url OR a.title IS DISTINCT FROM o.title`,
     );
     await add(
-      "source_cursor and cursor_grain stay aligned with empty cursors",
-      `SELECT (SELECT COUNT(*) FROM v3.source_cursor) = 0
-              AND (SELECT COUNT(*) FROM v3.review_item WHERE kind = 'cursor_grain') = (SELECT COUNT(*) FROM public.announcement_cursors) AS ok,
-              (SELECT COUNT(*) FROM public.announcement_cursors)::text AS detail`,
+      "a case-only logo symbol is not a review",
+      `SELECT COUNT(*) = 0 AS ok, COUNT(*)::text AS detail
+       FROM v3.review_item
+       WHERE kind = 'logo_symbol' AND upper(payload->>'symbol') IS NOT DISTINCT FROM upper(payload->>'canonical')`,
     );
     await add(
-      "announcement delist origin points at a delisting on the same date",
+      "placeholder addresses are not contracts",
+      `SELECT COUNT(*) = 0 AS ok, COUNT(*)::text AS detail
+       FROM v3.asset_contract WHERE address ~* '^invalid-'`,
+    );
+    await add(
+      "announcement delist origin points at a delisting on or before the disappearance",
       `SELECT COUNT(*) = 0 AS ok, COUNT(*)::text AS detail
        FROM v3.listing l
        LEFT JOIN v3.announcement a ON a.id = l.delist_announcement_id
        WHERE l.delisted_origin = 'announcement'
-         AND (a.id IS NULL OR a.category::text <> 'delisting' OR a.published_at::date IS DISTINCT FROM l.delisted_on)`,
+         AND (a.id IS NULL OR a.category::text <> 'delisting' OR a.published_at::date > l.delisted_on)`,
+    );
+    await add(
+      "an active pending delist stays active",
+      `SELECT COUNT(*) = 0 AS ok, COUNT(*)::text AS detail
+       FROM v3.listing l
+       LEFT JOIN v3.announcement a ON a.id = l.delist_announcement_id
+       WHERE l.status = 'active' AND l.delist_announcement_id IS NOT NULL
+         AND (a.id IS NULL OR a.category::text <> 'delisting' OR l.delisted_on IS NOT NULL OR l.delisted_origin IS NOT NULL)`,
     );
     await add(
       "disappeared listings have no delist announcement",

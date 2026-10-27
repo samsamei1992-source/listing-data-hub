@@ -116,6 +116,7 @@ CREATE TABLE logo_file (                                               -- immuta
   height_px       smallint,
   data_source_id  smallint REFERENCES data_source(id),
   source_url      text,
+  source          text,                                                -- contract used to find the art; not a placeholder
   fetched_at      timestamptz NOT NULL DEFAULT now(),
   UNIQUE (asset_id, variant, sha256),
   UNIQUE (id, asset_id),
@@ -173,7 +174,7 @@ CREATE TABLE listing (
   status              listing_status NOT NULL DEFAULT 'active',
   delisted_on         date,
   delisted_origin     delist_origin,                                 -- how we got the date
-  delist_announcement_id bigint,                                     -- FK added below; set when origin = announcement
+  delist_announcement_id bigint,                                     -- pending while the pair is still listed; required when origin = announcement
   max_leverage        numeric CHECK (max_leverage > 0),
   created_at          timestamptz NOT NULL DEFAULT now(),
   updated_at          timestamptz NOT NULL DEFAULT now(),
@@ -316,13 +317,14 @@ ALTER TABLE listing ADD CONSTRAINT listing_delist_ann_fk FOREIGN KEY (delist_ann
 ALTER TABLE dex_check ADD CONSTRAINT dex_check_run_fk FOREIGN KEY (run_id) REFERENCES run(id);
 ALTER TABLE listing_daily ADD CONSTRAINT listing_daily_run_fk FOREIGN KEY (run_id) REFERENCES run(id);
 
-CREATE TABLE source_cursor (                                           -- resumable paging (announcements backfill etc.)
+CREATE TABLE source_cursor (                                           -- resumable paging, one row per announcement feed
   data_source_id  smallint NOT NULL REFERENCES data_source(id),
   job             text NOT NULL,
+  feed            text NOT NULL,                                       -- announcement source name; '' for a job with one feed
   cursor          text NOT NULL,
   backfill_done   boolean NOT NULL DEFAULT false,
   updated_at      timestamptz NOT NULL DEFAULT now(),
-  PRIMARY KEY (data_source_id, job)
+  PRIMARY KEY (data_source_id, job, feed)
 );
 
 CREATE TABLE review_item (                                             -- rows that could not be mapped automatically

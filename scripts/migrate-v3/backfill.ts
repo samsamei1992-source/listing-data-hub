@@ -16,6 +16,8 @@ import {
   labelSource,
   marketRows,
   multiplierFor,
+  placeholderAddress,
+  placeholderPattern,
   prefixBase,
 } from "./rules";
 
@@ -175,10 +177,8 @@ async function loadRuns(client: PoolClient, reviews: Review[], sourceByCode: Map
     )
   `);
 
-  const seedRuns = await client.query<Record<string, unknown>>("SELECT * FROM public.runs WHERE kind = 'seed'");
-  for (const row of seedRuns.rows) {
-    reviews.push({ kind: "run_seed", subjectTable: "run", payload: row, detail: "seed runs are not migrated" });
-  }
+  const seedRuns = await client.query<{ id: string }>("SELECT id::text FROM public.runs WHERE kind = 'seed'");
+  console.log(`[v3] seed runs not migrated: ${seedRuns.rows.length}${seedRuns.rows.length ? ` (ids ${seedRuns.rows.map((row) => row.id).join(", ")})` : ""}`);
   const otherRuns = await client.query<Record<string, unknown>>(
     "SELECT * FROM public.runs WHERE kind NOT IN ('collect', 'networks', 'announcements', 'seed')",
   );
@@ -203,30 +203,17 @@ async function loadRuns(client: PoolClient, reviews: Review[], sourceByCode: Map
     labels: Array<{ source: string; status: "ok" | "failed"; rowCount: number | null; detail: string | null }>;
   };
   const folds = new Map<string, Fold>();
+  const skippedLabels: string[] = [];
   for (const row of results.rows) {
     const known = labelSource(row.source);
     const mapped = row.status === "ok" ? "ok" : row.status === "fail" || row.status === "failed" ? "failed" : null;
-    if (!known || !mapped || row.source === "Contract decimals" || row.source === "seed csv") {
-      reviews.push({
-        kind: "run_source_unknown_label",
-        subjectTable: "run_source",
-        payload: row,
-        detail: "label is not a data source, or its status is not ok/fail",
-      });
-      continue;
-    }
-    if (!loaded.has(row.run_id)) {
-      reviews.push({
-        kind: "run_source_unknown_label",
-        subjectTable: "run_source",
-        payload: row,
-        detail: "parent run was not loaded",
-      });
+    if (!known || !mapped || row.source === "Contract decimals" || row.source === "seed csv" || !loaded.has(row.run_id)) {
+      skippedLabels.push(row.source);
       continue;
     }
     const sourceId = sourceByCode.get(known);
     if (!sourceId) {
-      reviews.push({ kind: "run_source_unknown_label", subjectTable: "run_source", payload: row, detail: "data source missing" });
+      skippedLabels.push(row.source);
       continue;
     }
     const key = `${row.run_id}\0${sourceId}`;
@@ -297,11 +284,44 @@ async function loadRuns(client: PoolClient, reviews: Review[], sourceByCode: Map
     );
   }
 
-  await client.query(`
-    INSERT INTO v3.review_item (kind, subject_table, payload, detail)
-    SELECT 'cursor_grain', 'source_cursor', to_jsonb(c), 'announcement feeds cannot share one source_cursor'
-    FROM public.announcement_cursors c
-  `);
+  const labelCounts = new Map<string, number>();
+  for (const label of skippedLabels) labelCounts.set(label, (labelCounts.get(label) ?? 0) + 1);
+  const labelSummary = [...labelCounts].map(([label, count]) => `${label} x${count}`).join(", ");
+  console.log(`[v3] run_source labels not loaded: ${skippedLabels.length}${labelSummary ? ` (${labelSummary})` : ""}`);
+
+  const cursors = await client.query<{ source: string; next_page: number; backfill_done: boolean; updated_at: Date }>(
+    "SELECT source, next_page, backfill_done, updated_at FROM public.announcement_cursors",
+  );
+  const feedIds: number[] = [];
+  const feeds: string[] = [];
+  const feedCursors: string[] = [];
+  const feedDone: boolean[] = [];
+  const feedUpdated: Date[] = [];
+  let unmappedFeeds = 0;
+  for (const row of cursors.rows) {
+    const code = labelSource(row.source);
+    const sourceId = code ? sourceByCode.get(code) : undefined;
+    if (!sourceId) {
+      unmappedFeeds += 1;
+      console.log(`[v3] announcement cursor has no data source: ${row.source}`);
+      continue;
+    }
+    feedIds.push(sourceId);
+    feeds.push(row.source);
+    feedCursors.push(String(row.next_page));
+    feedDone.push(row.backfill_done);
+    feedUpdated.push(row.updated_at);
+  }
+  if (feedIds.length) {
+    await client.query(
+      `INSERT INTO v3.source_cursor (data_source_id, job, feed, cursor, backfill_done, updated_at)
+       SELECT data_source_id, 'announcements', feed, cursor, backfill_done, updated_at
+       FROM unnest($1::int[], $2::text[], $3::text[], $4::boolean[], $5::timestamptz[])
+         AS row(data_source_id, feed, cursor, backfill_done, updated_at)`,
+      [feedIds, feeds, feedCursors, feedDone, feedUpdated],
+    );
+  }
+  console.log(`[v3] announcement cursors migrated: ${feedIds.length}; unmapped: ${unmappedFeeds}`);
 }
 
 export async function countTickerNameFallbacks(client: PoolClient): Promise<number> {
@@ -324,7 +344,7 @@ async function readIdentityPlan(client: PoolClient): Promise<IdentityPlan> {
   const rows = [];
   for (const row of contracts.rows) {
     const chain = chainByDisplay(row.chain);
-    if (!chain || !row.contract_address.trim()) continue;
+    if (!chain || !row.contract_address.trim() || placeholderAddress(row.contract_address)) continue;
     rows.push({
       canonical: row.canonical,
       chainId: chain.id,
@@ -338,11 +358,23 @@ async function readIdentityPlan(client: PoolClient): Promise<IdentityPlan> {
   return planIdentity(rows, weight);
 }
 
+type PlannedCollision = { symbol: string; names: string[] };
+export type NameCollision = PlannedCollision & { assetId: string };
+
+function nameKey(value: string): string {
+  return value.toLowerCase().replace(/[^a-z0-9]+/g, "");
+}
+
+function coinGeckoStyle(value: string): number {
+  const letters = value.replace(/[^A-Za-z]/g, "");
+  return /[a-z]/.test(letters) && /[A-Z]/.test(letters) ? 2 : 0;
+}
+
 async function planAssetNames(
   client: PoolClient,
   reviews: Review[] | null,
   aliases: Map<string, string>,
-): Promise<{ symbols: string[]; allSymbols: string[]; chosen: string[]; fallbacks: number }> {
+): Promise<{ symbols: string[]; allSymbols: string[]; chosen: string[]; fallbacks: number; collisions: PlannedCollision[] }> {
   const canonicals = await client.query<{ canonical: string }>(`
     SELECT canonical FROM (
       SELECT canonical FROM public.instruments
@@ -358,56 +390,87 @@ async function planAssetNames(
   const symbols = [...new Set(canonicals.rows.map((row) => row.canonical))];
   const symbolSet = new Set(symbols);
 
-  const names = new Map<string, Set<string>>();
+  type Spelling = { text: string; sources: Set<string> };
+  const names = new Map<string, Map<string, Spelling>>();
   const fold = (symbol: string) => aliases.get(symbol) ?? symbol;
-  const addName = (symbol: string, name: string) => {
+  const addName = (symbol: string, name: string, source: string) => {
     const trimmed = name.trim();
     if (!trimmed || !symbolSet.has(symbol)) return;
     const target = fold(symbol);
-    const set = names.get(target) ?? new Set<string>();
-    set.add(trimmed);
-    names.set(target, set);
+    const spellings = names.get(target) ?? new Map<string, Spelling>();
+    const spelling = spellings.get(trimmed) ?? { text: trimmed, sources: new Set<string>() };
+    spelling.sources.add(source);
+    spellings.set(trimmed, spelling);
+    names.set(target, spellings);
   };
-  const faNames = await client.query<{ symbol: string; en_name: string }>(
-    "SELECT symbol, en_name FROM public.fa_catalog WHERE btrim(en_name) <> ''",
+  const faNames = await client.query<{ exchange: string; symbol: string; en_name: string }>(
+    "SELECT exchange, symbol, en_name FROM public.fa_catalog WHERE btrim(en_name) <> ''",
   );
-  for (const row of faNames.rows) addName(canonicalBase(row.symbol), row.en_name);
+  for (const row of faNames.rows) {
+    const symbol = canonicalBase(row.symbol);
+    const target = (aliases.get(symbol) ?? symbol).toUpperCase();
+    if (prefixBase(row.en_name) === target) continue;
+    addName(symbol, row.en_name, row.exchange.trim().toLowerCase());
+  }
   const logoNames = await client.query<{ canonical: string; name: string }>(
     "SELECT canonical, name FROM public.logo_assets WHERE btrim(name) <> ''",
   );
-  for (const row of logoNames.rows) addName(row.canonical, row.name);
+  for (const row of logoNames.rows) addName(row.canonical, row.name, "logo");
 
   const chosen: string[] = [];
+  const collisions: PlannedCollision[] = [];
   let fallbacks = 0;
+  let folded = 0;
   const winners = [...new Set(symbols.map((symbol) => fold(symbol)))];
   for (const symbol of winners) {
-    const set = names.get(symbol);
-    if (!set || set.size === 0) {
+    const spellings = [...(names.get(symbol)?.values() ?? [])];
+    if (spellings.length === 0) {
       chosen.push(symbol);
       fallbacks += 1;
-    } else if (set.size > 1) {
-      chosen.push(symbol);
-      if (reviews) {
-        reviews.push({
-          kind: "name_clash",
-          subjectTable: "asset",
-          payload: { symbol, names: [...set] },
-          detail: "several English names",
-        });
-      }
-    } else {
-      chosen.push([...set][0] ?? symbol);
+      continue;
     }
+    const groups = new Map<string, Spelling[]>();
+    for (const spelling of spellings) {
+      const key = nameKey(spelling.text);
+      if (!key) continue;
+      const group = groups.get(key) ?? [];
+      group.push(spelling);
+      groups.set(key, group);
+    }
+    if (groups.size === 0) {
+      chosen.push(symbol);
+      fallbacks += 1;
+      continue;
+    }
+    const prefer = (left: Spelling, right: Spelling) => {
+      if (right.sources.size !== left.sources.size) return right.sources.size - left.sources.size;
+      if (coinGeckoStyle(right.text) !== coinGeckoStyle(left.text)) return coinGeckoStyle(right.text) - coinGeckoStyle(left.text);
+      if (right.text.length !== left.text.length) return right.text.length - left.text.length;
+      return left.text < right.text ? -1 : left.text > right.text ? 1 : 0;
+    };
+    if (groups.size === 1) {
+      const group = [...([...groups.values()][0] ?? [])].sort(prefer);
+      chosen.push(group[0]?.text ?? symbol);
+      if (group.length > 1) folded += 1;
+      continue;
+    }
+    chosen.push(symbol);
+    const representatives = [...groups.values()]
+      .map((group) => [...group].sort(prefer)[0]?.text)
+      .filter((text): text is string => Boolean(text))
+      .sort();
+    collisions.push({ symbol, names: representatives });
   }
+  if (reviews) console.log(`[v3] display names folded on case or punctuation: ${folded}; ticker collisions: ${collisions.length}`);
 
-  return { symbols: winners, chosen, fallbacks, allSymbols: symbols };
+  return { symbols: winners, chosen, fallbacks, allSymbols: symbols, collisions };
 }
 
 async function loadAssets(
   client: PoolClient,
   reviews: Review[],
   plan: IdentityPlan,
-): Promise<{ assets: Map<string, AssetRef>; tickerNameFallbacks: number }> {
+): Promise<{ assets: Map<string, AssetRef>; tickerNameFallbacks: number; collisions: NameCollision[] }> {
   const planned = await planAssetNames(client, reviews, plan.aliases);
   const inserted = await client.query<{ id: string; symbol: string; name: string }>(
     `INSERT INTO v3.asset (symbol, name)
@@ -459,7 +522,11 @@ async function loadAssets(
       [linkSymbols, linkIds, linkAssetSymbols],
     );
   }
-  return { assets, tickerNameFallbacks: planned.fallbacks };
+  const collisions = planned.collisions.flatMap((row) => {
+    const asset = assets.get(row.symbol);
+    return asset ? [{ symbol: row.symbol, assetId: asset.id, names: row.names }] : [];
+  });
+  return { assets, tickerNameFallbacks: planned.fallbacks, collisions };
 }
 
 async function loadTickers(
@@ -588,7 +655,12 @@ async function loadContracts(
   type Group = { chainId: string; display: string; address: string | null; rows: ContractRow[] };
   const tokenGroups = new Map<string, Group>();
   const nativeGroups = new Map<string, Group>();
+  const placeholders: ContractRow[] = [];
   for (const row of contracts) {
+    if (placeholderAddress(row.contract_address)) {
+      placeholders.push(row);
+      continue;
+    }
     const chain = chainByDisplay(row.chain);
     if (!chain) {
       reviews.push({ kind: "unknown_chain", subjectTable: "asset_contract", payload: row, detail: "no chain slug invented" });
@@ -726,35 +798,46 @@ async function loadContracts(
     let decimalsValue: number | null = null;
     let verified: Date | null = null;
     let tried: Date | null = null;
-    const sameDecimals = decimalRows.length <= 1 || decimalRows.every((row) => row.decimals === decimalRows[0]?.decimals && String(row.checked_at) === String(decimalRows[0]?.checked_at) && String(row.tried_at) === String(decimalRows[0]?.tried_at));
+    const realDecimals = [...new Set(decimalRows.map((row) => row.decimals).filter((value): value is number => value != null))];
+    const sameDecimals = realDecimals.length <= 1;
     if (!sameDecimals) {
       reviews.push({
         kind: "decimals_disagree",
         subjectTable: "asset_contract",
         payload: { chainId: group.chainId, address: group.address, rows: decimalRows },
-        detail: "more than one contract_decimals row",
+        detail: "two non-null decimals differ",
       });
-    } else if (decimalRows[0]) {
-      const reading = decimalRows[0];
-      tried = reading.tried_at;
-      if (textOrNull(reading.note)) noteParts.push(`contract_decimals.note: ${reading.note}`);
-      if (textOrNull(reading.origin)) noteParts.push(`contract_decimals.origin: ${reading.origin}`);
-      if (reading.checked_at) {
-        if (reading.decimals != null && reading.decimals >= 0 && reading.decimals <= 36) {
-          decimalsValue = reading.decimals;
-          verified = reading.checked_at;
-        } else if (reading.decimals != null) {
+    } else if (decimalRows.length) {
+      const reading = realDecimals[0] ?? null;
+      tried = decimalRows.reduce<Date | null>((latest, row) => {
+        if (!row.tried_at) return latest;
+        if (!latest || row.tried_at > latest) return row.tried_at;
+        return latest;
+      }, null);
+      for (const row of decimalRows) {
+        if (textOrNull(row.note)) noteParts.push(`contract_decimals.note: ${row.note}`);
+        if (textOrNull(row.origin)) noteParts.push(`contract_decimals.origin: ${row.origin}`);
+      }
+      const checked = decimalRows
+        .filter((row) => row.decimals === reading && row.checked_at)
+        .map((row) => row.checked_at)
+        .sort((left, right) => (left && right ? left.getTime() - right.getTime() : 0));
+      if (reading != null && checked.length) {
+        if (reading >= 0 && reading <= 36) {
+          decimalsValue = reading;
+          verified = checked[0] ?? null;
+        } else {
           reviews.push({
             kind: "decimals_out_of_range",
             subjectTable: "asset_contract",
-            payload: { chainId: group.chainId, address: group.address, decimals: reading.decimals, checked_at: reading.checked_at },
+            payload: { chainId: group.chainId, address: group.address, decimals: reading, checked_at: checked[0] },
             detail: "final reading outside 0..36",
           });
         }
       }
     }
-    const finalReading = sameDecimals && decimalRows[0]?.checked_at != null;
-    if (verified == null && sameDecimals && !finalReading) {
+    const finalReading = decimalsValue != null && verified != null;
+    if (sameDecimals && !finalReading && realDecimals.length === 0) {
       const votes = [...new Set(group.rows.map((row) => row.decimals).filter((value): value is number => value != null))];
       if (votes.length > 1) {
         reviews.push({
@@ -802,6 +885,26 @@ async function loadContracts(
     triedAt.push(tried);
     nextIndex += 1;
   }
+  const placeholdersByPattern = new Map<string, ContractRow[]>();
+  for (const row of placeholders) {
+    const pattern = placeholderPattern(row.contract_address);
+    const group = placeholdersByPattern.get(pattern) ?? [];
+    group.push(row);
+    placeholdersByPattern.set(pattern, group);
+  }
+  for (const [pattern, rows] of placeholdersByPattern) {
+    reviews.push({
+      kind: "placeholder_contract",
+      subjectTable: "asset_contract",
+      payload: {
+        pattern,
+        count: rows.length,
+        examples: rows.slice(0, 5).map((row) => ({ canonical: row.canonical, chain: row.chain, address: row.contract_address, source: row.source })),
+      },
+      detail: "placeholder addresses are not contracts",
+    });
+    console.log(`[v3] placeholder contracts skipped: ${rows.length} (${pattern})`);
+  }
 
   const inserted = await client.query<{ id: string; chain_id: string; address: string | null; asset_id: string; status: string }>(
     `INSERT INTO v3.asset_contract (
@@ -822,19 +925,13 @@ async function loadContracts(
      agreed AS (
        SELECT display.chain_id,
               NULLIF(cd.contract_address, '') AS address,
-              MIN(cd.decimals) AS decimals,
-              MIN(cd.checked_at) AS checked_at,
+              MIN(cd.decimals) FILTER (WHERE cd.decimals IS NOT NULL) AS decimals,
+              MIN(cd.checked_at) FILTER (WHERE cd.decimals IS NOT NULL) AS checked_at,
               MIN(cd.tried_at) AS tried_at
        FROM public.contract_decimals cd
        JOIN display ON display.name = cd.chain
        GROUP BY display.chain_id, NULLIF(cd.contract_address, '')
-       HAVING
-         COUNT(DISTINCT cd.decimals) FILTER (WHERE cd.decimals IS NOT NULL)
-           + CASE WHEN BOOL_OR(cd.decimals IS NULL) THEN 1 ELSE 0 END <= 1
-         AND COUNT(DISTINCT cd.checked_at) FILTER (WHERE cd.checked_at IS NOT NULL)
-           + CASE WHEN BOOL_OR(cd.checked_at IS NULL) THEN 1 ELSE 0 END <= 1
-         AND COUNT(DISTINCT cd.tried_at) FILTER (WHERE cd.tried_at IS NOT NULL)
-           + CASE WHEN BOOL_OR(cd.tried_at IS NULL) THEN 1 ELSE 0 END <= 1
+       HAVING COUNT(DISTINCT cd.decimals) FILTER (WHERE cd.decimals IS NOT NULL) <= 1
      )
      UPDATE v3.asset_contract c
      SET tried_at = agreed.tried_at,
@@ -927,6 +1024,8 @@ async function loadDex(
   const onchain = new Map<string, { names: Set<string>; symbols: Set<string>; notes: string[]; status: string; symbol: string }>();
 
   for (const check of checks) {
+    if (!check.chain.trim()) continue;
+    if (placeholderAddress(check.contract_address)) continue;
     const chain = chainByDisplay(check.chain);
     if (!chain) {
       reviews.push({ kind: "unknown_chain", subjectTable: "dex_check", payload: check, detail: "check chain has no slug" });
@@ -1127,14 +1226,7 @@ async function loadLogos(client: PoolClient, assets: Map<string, AssetRef>, revi
     SELECT 'logo_symbol', 'logo', jsonb_build_object('canonical', canonical, 'symbol', symbol),
            'logo symbol differs from the asset symbol'
     FROM public.logo_assets
-    WHERE symbol IS DISTINCT FROM canonical
-  `);
-  await client.query(`
-    INSERT INTO v3.review_item (kind, subject_table, payload, detail)
-    SELECT 'logo_fetch_contract', 'logo', jsonb_build_object('canonical', canonical, 'chain', chain, 'contract_address', contract_address),
-           'contract used to find the art'
-    FROM public.logo_assets
-    WHERE btrim(contract_address) <> '' OR btrim(chain) <> ''
+    WHERE upper(symbol) IS DISTINCT FROM upper(canonical)
   `);
   await client.query(`
     INSERT INTO v3.review_item (kind, subject_table, payload, detail)
@@ -1143,7 +1235,7 @@ async function loadLogos(client: PoolClient, assets: Map<string, AssetRef>, revi
     WHERE l.status NOT IN ('found', 'missing', 'ambiguous')
   `);
   await client.query(`
-    INSERT INTO v3.logo_file (asset_id, variant, sha256, content, data_source_id, source_url, fetched_at)
+    INSERT INTO v3.logo_file (asset_id, variant, sha256, content, data_source_id, source_url, source, fetched_at)
     SELECT DISTINCT ON (sa.asset_id, encode(sha256(l.png), 'hex'))
       sa.asset_id, 'png', encode(sha256(l.png), 'hex'), l.png,
       CASE
@@ -1152,6 +1244,11 @@ async function loadLogos(client: PoolClient, assets: Map<string, AssetRef>, revi
         ELSE NULL
       END,
       NULLIF(l.source_url, ''),
+      CASE
+        WHEN l.contract_address ~* '^invalid-' THEN NULL
+        WHEN btrim(l.contract_address) = '' AND btrim(l.chain) = '' THEN NULL
+        ELSE NULLIF(btrim(l.chain) || ':' || btrim(l.contract_address), ':')
+      END,
       l.fetched_at
     FROM public.logo_assets l
     JOIN symbol_asset sa ON sa.symbol = l.canonical
@@ -1159,7 +1256,7 @@ async function loadLogos(client: PoolClient, assets: Map<string, AssetRef>, revi
     ORDER BY sa.asset_id, encode(sha256(l.png), 'hex'), (l.canonical = sa.asset_symbol) DESC
   `);
   await client.query(`
-    INSERT INTO v3.logo_file (asset_id, variant, sha256, content, data_source_id, source_url, fetched_at)
+    INSERT INTO v3.logo_file (asset_id, variant, sha256, content, data_source_id, source_url, source, fetched_at)
     SELECT DISTINCT ON (sa.asset_id, encode(sha256(convert_to(l.svg, 'UTF8')), 'hex'))
       sa.asset_id, 'svg', encode(sha256(convert_to(l.svg, 'UTF8')), 'hex'), convert_to(l.svg, 'UTF8'),
       CASE
@@ -1168,6 +1265,11 @@ async function loadLogos(client: PoolClient, assets: Map<string, AssetRef>, revi
         ELSE NULL
       END,
       NULLIF(l.source_url, ''),
+      CASE
+        WHEN l.contract_address ~* '^invalid-' THEN NULL
+        WHEN btrim(l.contract_address) = '' AND btrim(l.chain) = '' THEN NULL
+        ELSE NULLIF(btrim(l.chain) || ':' || btrim(l.contract_address), ':')
+      END,
       l.fetched_at
     FROM public.logo_assets l
     JOIN symbol_asset sa ON sa.symbol = l.canonical
@@ -1211,6 +1313,7 @@ async function loadLogos(client: PoolClient, assets: Map<string, AssetRef>, revi
   const symbols = new Set(assets.keys());
   type CdnJob = { symbol: string; variant: "png" | "svg" | "png_black"; path: string; multiplier: boolean };
   const jobs: CdnJob[] = [];
+  let cdnUntracked = 0;
   for (const file of cdnInventory().values()) {
     const upper = file.symbol.trim().toUpperCase();
     const base = prefixBase(file.symbol);
@@ -1221,12 +1324,7 @@ async function loadLogos(client: PoolClient, assets: Map<string, AssetRef>, revi
       target = base;
       multiplier = true;
     } else {
-      reviews.push({
-        kind: "cdn_multiplier_stem",
-        subjectTable: "logo",
-        payload: file,
-        detail: "stem does not fold onto an asset",
-      });
+      cdnUntracked += 1;
       continue;
     }
     const paths: Array<{ variant: "png" | "svg" | "png_black"; path: string }> = [];
@@ -1245,7 +1343,7 @@ async function loadLogos(client: PoolClient, assets: Map<string, AssetRef>, revi
     const pointer = pointers.get(key);
     if (pointer) {
       if (job.multiplier && pointer.cdn) continue;
-      if (pointer.hasFile) {
+      if (pointer.hasFile && !job.multiplier) {
         reviews.push({
           kind: "logo_cdn_mismatch",
           subjectTable: "logo",
@@ -1277,6 +1375,7 @@ async function loadLogos(client: PoolClient, assets: Map<string, AssetRef>, revi
       [inserts.map((row) => row.assetId), inserts.map((row) => row.variant), inserts.map((row) => row.path)],
     );
   }
+  console.log(`[v3] cdn stems with no asset, skipped: ${cdnUntracked}`);
 }
 
 async function loadListings(client: PoolClient): Promise<void> {
@@ -1423,7 +1522,7 @@ async function loadListings(client: PoolClient): Promise<void> {
     WHERE s.volume_quote < 0 OR s.volume_usd < 0
   `);
   await client.query(`
-    INSERT INTO v3.review_item (kind, subject_table, subject_id, payload, detail)
+    INSERT INTO v3.review_item (kind, subject_table, subject_id, payload, detail, status, resolution, resolved_at)
     SELECT 'snapshot_disagrees', 'listing_daily', l.id,
       jsonb_build_object(
         'exchange', s.exchange, 'market', s.market, 'symbol', s.symbol, 'day', s.snapshot_date,
@@ -1431,7 +1530,14 @@ async function loadListings(client: PoolClient): Promise<void> {
         'snapshot_base', s.base, 'ticker', t.ticker,
         'snapshot_quote', s.quote, 'quote', l.quote_ticker
       ),
-      'canonical, base, or quote disagrees; listing_date is not compared'
+      CASE WHEN s.exchange = 'Bitunix' AND s.market = 'futures' AND s.snapshot_date = DATE '2026-10-09'
+        THEN '2026-10-09 Bitunix futures parse truncated the base and recorded USDC as USDT; the instrument parse is kept'
+        ELSE 'canonical, base, or quote disagrees; listing_date is not compared'
+      END,
+      CASE WHEN s.exchange = 'Bitunix' AND s.market = 'futures' AND s.snapshot_date = DATE '2026-10-09' THEN 'resolved' ELSE 'open' END::v3.review_status,
+      CASE WHEN s.exchange = 'Bitunix' AND s.market = 'futures' AND s.snapshot_date = DATE '2026-10-09'
+        THEN 'instrument parse kept over the truncated snapshot' ELSE NULL END,
+      CASE WHEN s.exchange = 'Bitunix' AND s.market = 'futures' AND s.snapshot_date = DATE '2026-10-09' THEN now() ELSE NULL END
     FROM public.snapshots s
     JOIN v3.exchange e ON e.name = s.exchange
     JOIN v3.market m ON m.exchange_id = e.id AND m.type::text = s.market
@@ -1443,9 +1549,77 @@ async function loadListings(client: PoolClient): Promise<void> {
        OR s.base IS DISTINCT FROM t.ticker
        OR s.quote IS DISTINCT FROM l.quote_ticker
   `);
+  const repaired = await client.query<{ n: string }>(`
+    WITH candidate AS (
+      SELECT s.exchange, s.market, s.symbol AS snapshot_symbol, s.snapshot_date, s.volume_quote, s.volume_usd, s.fetched_at,
+             s.canonical AS snapshot_canonical, s.base AS snapshot_base, s.quote AS snapshot_quote,
+             i.symbol AS repaired_symbol, i.base AS repaired_base, i.quote AS repaired_quote, i.canonical AS repaired_canonical
+      FROM public.snapshots s
+      JOIN public.instruments i
+        ON i.exchange = s.exchange AND i.market = s.market
+       AND i.symbol LIKE s.symbol || '%'
+       AND i.symbol <> s.symbol
+       AND length(s.symbol) BETWEEN 4 AND 12
+      WHERE s.exchange = 'Bitunix' AND s.market = 'futures' AND s.snapshot_date = DATE '2026-10-09'
+        AND NOT EXISTS (
+          SELECT 1 FROM v3.listing l
+          JOIN v3.market m ON m.id = l.market_id
+          JOIN v3.exchange e ON e.id = l.exchange_id
+          WHERE e.name = s.exchange AND m.type::text = s.market AND l.symbol = s.symbol
+        )
+    ),
+    unique_match AS (
+      SELECT DISTINCT ON (c.exchange, c.market, c.snapshot_symbol, c.snapshot_date) c.*
+      FROM candidate c
+      WHERE (
+        SELECT COUNT(DISTINCT other.repaired_symbol) FROM candidate other
+        WHERE other.exchange = c.exchange AND other.market = c.market AND other.snapshot_symbol = c.snapshot_symbol
+          AND other.snapshot_date = c.snapshot_date
+      ) = 1
+      ORDER BY c.exchange, c.market, c.snapshot_symbol, c.snapshot_date, c.repaired_symbol
+    ),
+    inserted AS (
+      INSERT INTO v3.listing_daily (listing_id, day, volume_quote, volume_usd, run_id)
+      SELECT l.id, u.snapshot_date,
+        CASE WHEN u.volume_quote IS NULL OR u.volume_quote < 0 THEN NULL ELSE u.volume_quote::numeric END,
+        CASE WHEN u.volume_usd IS NULL OR u.volume_usd < 0 THEN NULL ELSE u.volume_usd::numeric END,
+        (
+          SELECT r.id FROM v3.run r
+          WHERE r.job = 'listings' AND r.started_at = u.fetched_at
+            AND (SELECT COUNT(*) FROM v3.run same WHERE same.job = 'listings' AND same.started_at = u.fetched_at) = 1
+        )
+      FROM unique_match u
+      JOIN v3.exchange e ON e.name = u.exchange
+      JOIN v3.market m ON m.exchange_id = e.id AND m.type::text = u.market
+      JOIN v3.listing l ON l.market_id = m.id AND l.symbol = u.repaired_symbol
+      WHERE NOT EXISTS (
+        SELECT 1 FROM v3.listing_daily d WHERE d.listing_id = l.id AND d.day = u.snapshot_date
+      )
+      RETURNING 1
+    )
+    INSERT INTO v3.review_item (kind, subject_table, payload, detail, status, resolution, resolved_at)
+    SELECT 'snapshot_disagrees', 'listing_daily',
+      jsonb_build_object(
+        'exchange', u.exchange, 'market', u.market, 'symbol', u.snapshot_symbol, 'day', u.snapshot_date,
+        'repaired_symbol', u.repaired_symbol, 'snapshot_base', u.snapshot_base, 'repaired_base', u.repaired_base,
+        'snapshot_quote', u.snapshot_quote, 'repaired_quote', u.repaired_quote
+      ),
+      '2026-10-09 Bitunix futures parse truncated the symbol; volume kept on the instrument listing',
+      'resolved', 'instrument parse kept over the truncated snapshot', now()
+    FROM unique_match u
+    RETURNING 1
+  `);
+  console.log(`[v3] Bitunix 2026-10-09 snapshot rows repaired: ${repaired.rowCount ?? repaired.rows.length}`);
   await client.query(`
-    INSERT INTO v3.review_item (kind, subject_table, payload, detail)
-    SELECT 'orphan_presence', 'listing', to_jsonb(p), 'no instrument for this exchange, market, and base'
+    INSERT INTO v3.review_item (kind, subject_table, payload, detail, status, resolution, resolved_at)
+    SELECT 'orphan_presence', 'listing', to_jsonb(p),
+      CASE WHEN p.exchange = 'Bitunix' AND p.market = 'futures'
+        THEN '2026-10-09 Bitunix futures parse truncated the base; the instrument row is kept'
+        ELSE 'no instrument for this exchange, market, and base'
+      END,
+      CASE WHEN p.exchange = 'Bitunix' AND p.market = 'futures' THEN 'resolved' ELSE 'open' END::v3.review_status,
+      CASE WHEN p.exchange = 'Bitunix' AND p.market = 'futures' THEN 'instrument parse kept' ELSE NULL END,
+      CASE WHEN p.exchange = 'Bitunix' AND p.market = 'futures' THEN now() ELSE NULL END
     FROM public.presence p
     WHERE NOT EXISTS (
       SELECT 1 FROM public.instruments i
@@ -1549,66 +1723,33 @@ async function loadAnnouncements(client: PoolClient): Promise<void> {
 
 async function preferDelistings(client: PoolClient): Promise<void> {
   await client.query(`
-    WITH candidate AS (
-      SELECT l.id AS listing_id, a.id AS announcement_id, (a.published_at AT TIME ZONE 'UTC')::date AS delisted_on,
+    WITH scoped AS (
+      SELECT l.id AS listing_id, l.status, l.last_seen_on, a.id AS announcement_id, a.published_at,
         ROW_NUMBER() OVER (PARTITION BY l.id ORDER BY a.published_at, a.id) AS rn
       FROM v3.listing l
       JOIN v3.market m ON m.id = l.market_id
       JOIN v3.exchange_ticker t ON t.id = l.exchange_ticker_id
       JOIN v3.announcement a ON a.exchange_id = l.exchange_id AND a.category = 'delisting'
       JOIN v3.announcement_asset aa ON aa.announcement_id = a.id AND aa.asset_id = t.asset_id
-      WHERE l.delisted_origin = 'disappeared'
-        AND a.published_at IS NOT NULL
-        AND (a.published_at AT TIME ZONE 'UTC')::date >= l.last_seen_on
-        AND (
-          aa.market_type = m.type
-          OR (
-            aa.market_type IS NULL AND (
-              (m.type = 'spot' AND a.subcategory = 'spot_delisting')
-              OR (m.type = 'futures' AND a.subcategory = 'futures_delisting')
-            )
-          )
-        )
+      WHERE a.published_at IS NOT NULL
+        AND (aa.market_type = m.type OR aa.market_type IS NULL)
     )
     UPDATE v3.listing l
-    SET delisted_origin = 'announcement',
-        delist_announcement_id = c.announcement_id,
-        delisted_on = c.delisted_on,
+    SET delist_announcement_id = s.announcement_id,
+        delisted_origin = CASE WHEN l.status = 'delisted' THEN 'announcement' ELSE l.delisted_origin END,
         updated_at = now()
-    FROM candidate c
-    WHERE l.id = c.listing_id AND c.rn = 1
+    FROM scoped s
+    WHERE l.id = s.listing_id AND s.rn = 1
   `);
   await client.query(`
     INSERT INTO v3.review_item (kind, subject_table, subject_id, payload, detail)
-    SELECT
-      CASE
-        WHEN a.published_at IS NULL OR (a.published_at AT TIME ZONE 'UTC')::date < l.last_seen_on THEN 'delist_announcement_before_last_seen'
-        ELSE 'delist_announcement_unscoped'
-      END,
-      'listing',
-      l.id,
-      jsonb_build_object('listing_id', l.id, 'announcement_id', a.id, 'published_at', a.published_at, 'subcategory', a.subcategory, 'market_type', aa.market_type),
-      NULL
+    SELECT 'delist_still_trading', 'listing', l.id,
+      jsonb_build_object('listing_id', l.id, 'announcement_id', a.id, 'published_at', a.published_at, 'last_seen_on', l.last_seen_on),
+      'pair was still trading more than 14 days after the delisting announcement'
     FROM v3.listing l
-    JOIN v3.market m ON m.id = l.market_id
-    JOIN v3.exchange_ticker t ON t.id = l.exchange_ticker_id
-    JOIN v3.announcement a ON a.exchange_id = l.exchange_id AND a.category = 'delisting'
-    JOIN v3.announcement_asset aa ON aa.announcement_id = a.id AND aa.asset_id = t.asset_id
-    WHERE l.delisted_origin = 'disappeared'
-      AND l.delist_announcement_id IS DISTINCT FROM a.id
-      AND NOT (
-        a.published_at IS NOT NULL
-        AND (a.published_at AT TIME ZONE 'UTC')::date >= l.last_seen_on
-        AND (
-          aa.market_type = m.type
-          OR (
-            aa.market_type IS NULL AND (
-              (m.type = 'spot' AND a.subcategory = 'spot_delisting')
-              OR (m.type = 'futures' AND a.subcategory = 'futures_delisting')
-            )
-          )
-        )
-      )
+    JOIN v3.announcement a ON a.id = l.delist_announcement_id
+    WHERE l.status = 'active'
+      AND l.last_seen_on > (a.published_at AT TIME ZONE 'UTC')::date + 14
   `);
 }
 
@@ -1907,6 +2048,28 @@ async function loadBatches(client: PoolClient): Promise<void> {
   `);
 }
 
+async function insertTickerCollisions(client: PoolClient, collisions: NameCollision[]): Promise<void> {
+  for (const collision of collisions) {
+    const tickers = await client.query<{ id: string }>("SELECT id::text FROM v3.exchange_ticker WHERE asset_id = $1", [collision.assetId]);
+    const listings = await client.query<{ id: string }>(
+      `SELECT l.id::text FROM v3.listing l JOIN v3.exchange_ticker t ON t.id = l.exchange_ticker_id WHERE t.asset_id = $1`,
+      [collision.assetId],
+    );
+    const items = await client.query<{ id: string }>("SELECT id::text FROM v3.alpha_batch_item WHERE asset_id = $1", [collision.assetId]);
+    await client.query(
+      `INSERT INTO v3.review_item (kind, subject_table, payload, detail)
+       VALUES ('ticker_collision', 'asset', $1::jsonb, 'English names are different tokens')`,
+      [JSON.stringify({
+        symbol: collision.symbol,
+        names: collision.names,
+        exchange_ticker_ids: tickers.rows.map((row) => row.id),
+        listing_ids: listings.rows.map((row) => row.id),
+        alpha_batch_item_ids: items.rows.map((row) => row.id),
+      })],
+    );
+  }
+}
+
 export async function backfillV3(pool: Pool): Promise<number> {
   assertRules();
   const client = await pool.connect();
@@ -1930,7 +2093,7 @@ export async function backfillV3(pool: Pool): Promise<number> {
     await loadRuns(client, reviews, sourceByCode);
     console.log("[v3] assets");
     const identity = await readIdentityPlan(client);
-    const { assets, tickerNameFallbacks } = await loadAssets(client, reviews, identity);
+    const { assets, tickerNameFallbacks, collisions } = await loadAssets(client, reviews, identity);
     console.log("[v3] tickers");
     await loadTickers(client, assets);
     console.log("[v3] contracts");
@@ -1948,6 +2111,7 @@ export async function backfillV3(pool: Pool): Promise<number> {
     await loadNames(client, assets, reviews);
     console.log("[v3] batches");
     await loadBatches(client);
+    await insertTickerCollisions(client, collisions);
     await insertReviews(client, reviews);
     const after = await publicCounts(client);
     if (!sameCounts(before, after)) {

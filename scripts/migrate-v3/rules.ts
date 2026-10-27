@@ -16,13 +16,32 @@ const PREFIXES: Array<{ re: RegExp; factor: number }> = [
   { re: /^1B([A-Z][A-Z0-9]{2,})$/, factor: 1_000_000_000 },
 ];
 
+/** LBank writes BTT's 1000-contract as 1000BTTC. The prefix rule would leave the C on. */
+const EXPLICIT_MULTIPLIER: Array<{ base: string; canonical: string; factor: number }> = [
+  { base: "1000BTTC", canonical: "BTT", factor: 1000 },
+];
+
 export function multiplierFor(base: string, canonical: string): number | null {
   if (base === canonical) return 1;
+  const explicit = EXPLICIT_MULTIPLIER.find((row) => row.base === base && row.canonical === canonical);
+  if (explicit) return explicit.factor;
   for (const { re, factor } of PREFIXES) {
     const match = re.exec(base);
     if (match?.[1] === canonical) return factor;
   }
   return null;
+}
+
+/** Gate placeholder such as invalid-EWJ-8700335-380, including a CJK symbol or a short invalid-BIT. Not an address and not provenance. */
+const PLACEHOLDER_ADDRESS = /^invalid-/i;
+const PLACEHOLDER_NUMBERED = /^invalid-.+-\d+-\d+$/i;
+
+export function placeholderAddress(address: string): boolean {
+  return PLACEHOLDER_ADDRESS.test(address.trim());
+}
+
+export function placeholderPattern(address: string): string {
+  return PLACEHOLDER_NUMBERED.test(address.trim()) ? "invalid-<symbol>-<digits>-<digits>" : "invalid-<symbol>";
 }
 
 export function prefixBase(ticker: string): string | null {
@@ -270,8 +289,13 @@ export function assertRules(): void {
     if (actual !== expected) throw new Error(`${label}: ${String(actual)}`);
   };
   expect(multiplierFor("1000PEPE", "PEPE"), 1000, "1000PEPE");
-  expect(multiplierFor("1000BTTC", "BTT"), null, "1000BTTC");
+  expect(multiplierFor("1000BTTC", "BTT"), 1000, "1000BTTC");
   expect(multiplierFor("10001000SATS", "SATS"), null, "10001000SATS");
+  expect(placeholderAddress("invalid-EWJ-8700335-380"), true, "placeholder");
+  expect(placeholderAddress("invalid-BIT"), true, "placeholder short");
+  expect(placeholderAddress("invalid-币安人生-870823-380"), true, "placeholder cjk");
+  expect(placeholderPattern("invalid-EWJ-8700335-380"), "invalid-<symbol>-<digits>-<digits>", "placeholder pattern");
+  expect(placeholderPattern("invalid-BIT"), "invalid-<symbol>", "placeholder short pattern");
   expect(multiplierFor("1MBABYDOGE", "BABYDOGE"), 1_000_000, "1MBABYDOGE");
   expect(multiplierFor("1B_BABYDOGE", "BABYDOGE"), 1_000_000_000, "1B");
   expect(multiplierFor("100K_FLOKI", "FLOKI"), 100_000, "100K");
