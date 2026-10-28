@@ -42,10 +42,10 @@ export function LogoBar({
 
   const watched = [...new Set([...selected, ...visible])];
   const watchedKey = watched.join("|");
+  const shownStatus = watched.length ? status : {};
 
   useEffect(() => {
     if (!watched.length) {
-      setStatus({});
       onStatus({});
       return;
     }
@@ -225,6 +225,7 @@ export function LogoBar({
             variant="outline"
             disabled={!selectionId}
             data-testid="alpha-checklist-link"
+            nativeButton={false}
             render={<Link href={selectionId ? `/alpha?sel=${encodeURIComponent(selectionId)}` : "/alpha"} />}
           >
             Alpha checklist

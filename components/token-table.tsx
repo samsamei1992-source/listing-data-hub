@@ -20,7 +20,7 @@ import { formatDate, formatFullUsd, formatLeverage, formatUsd } from "@/lib/form
 import { marketUrl, pickAlphaContract, tradeBase } from "@/lib/links";
 import type { TokenRow } from "@/lib/types";
 
-const ROW_PX = 76;
+const ROW_PX = 72;
 
 function tradeHref(row: TokenRow, exchange: string, market: string): string | null {
   const entry = row.cells[cellKey(exchange, market)];
@@ -60,26 +60,26 @@ function Identity({ row, onOpen }: { row: TokenRow; onOpen: (token: string) => v
   return (
     <button
       type="button"
-      className="flex h-[68px] min-w-56 items-center gap-2 text-left"
+      className="grid h-16 w-60 grid-cols-[2.25rem_minmax(0,1fr)] items-center gap-x-2 overflow-hidden text-left"
       onClick={() => onOpen(row.token)}
       data-testid={`open-${row.token}`}
     >
       <TokenMark token={row.token} logoPart={row.logoPart} />
       <span className="min-w-0">
-        <span className="flex items-baseline gap-2">
-          <span className="font-medium">{row.token}</span>
+        <span className="flex min-w-0 items-baseline gap-1.5">
+          <span className="shrink-0 font-medium">{row.token}</span>
           <span className="truncate text-xs text-muted-foreground">{name ?? "—"}</span>
         </span>
-        <span className="block h-4 truncate text-xs text-foreground/80" dir="auto">
+        <span className="block h-4 truncate text-xs leading-4 text-foreground/80">
           {row.faName ?? ""}
         </span>
         <span className="flex h-4 items-center gap-1 overflow-hidden">
           {badges.shown.map((badge) => (
-            <Badge key={badge.chain} variant={badge.ambiguous ? "outline" : "secondary"} className="px-1 py-0 text-[10px]">
+            <Badge key={badge.chain} variant={badge.ambiguous ? "outline" : "secondary"} className="h-4 px-1 py-0 text-[10px] leading-4">
               {badge.chain}
             </Badge>
           ))}
-          {badges.extra > 0 ? <span className="text-[10px] text-muted-foreground">+{badges.extra}</span> : null}
+          {badges.extra > 0 ? <span className="shrink-0 text-[10px] text-muted-foreground">+{badges.extra}</span> : null}
         </span>
       </span>
     </button>
@@ -194,7 +194,7 @@ export function TokenTable({
         <table className="w-max min-w-full border-collapse text-left text-sm">
           <thead className="sticky top-0 z-20 bg-card">
             <tr className="border-b text-[11px] tracking-wide text-muted-foreground uppercase">
-              <th className="sticky left-0 z-30 bg-card px-3 py-2" rowSpan={view === "grid" ? 2 : 1}>
+              <th className="sticky left-0 z-30 w-72 min-w-72 bg-card px-3 py-2" rowSpan={view === "grid" ? 2 : 1}>
                 <label className="inline-flex items-center gap-2">
                   <SelectBox
                     checked={allSelected}
@@ -258,7 +258,7 @@ export function TokenTable({
                 ) : null}
                 {visible.map((row) => (
                   <tr key={row.token} className="border-b last:border-b-0 hover:bg-muted/40" style={{ height: ROW_PX }}>
-                    <th className="sticky left-0 z-10 bg-card px-3 text-left font-medium">
+                    <th className="sticky left-0 z-10 w-72 min-w-72 bg-card px-3 text-left font-medium">
                       <span className="flex items-center gap-2">
                         <SelectBox
                           checked={selected.has(row.token)}
