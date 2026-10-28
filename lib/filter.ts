@@ -14,7 +14,7 @@ export type Condition = {
   days?: number;
 };
 
-export type SortKey = "newest" | "volume" | "name" | "listed_on";
+export type SortKey = "newest" | "volume" | "name" | "listed_on" | "score";
 
 function cutoffDay(now: Date, days: number): string {
   const copy = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
@@ -71,7 +71,7 @@ export function compareTokens(sort: SortKey, conditions: Condition[] = []) {
     (condition) => condition.type === "listed" || condition.type === "listed_within",
   );
   return (left: TokenRow, right: TokenRow) => {
-    if (sort === "name") return left.token.localeCompare(right.token);
+    if (sort === "name" || sort === "score") return left.token.localeCompare(right.token);
     if (sort === "volume") {
       return right.totalVolumeUsd - left.totalVolumeUsd || left.token.localeCompare(right.token);
     }

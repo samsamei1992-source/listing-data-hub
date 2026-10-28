@@ -47,6 +47,8 @@ import {
   type SortKey,
 } from "@/lib/filter";
 import { formatDate, formatRate } from "@/lib/format";
+import { momentumRatio, scoreForRow } from "@/lib/listing-score";
+import type { BoardSeries } from "@/lib/board-series";
 import type { BoardResponse } from "@/lib/types";
 
 const STORAGE_KEY = "listing-desk.saved-filters";
@@ -94,11 +96,12 @@ const SORTS: { value: SortKey; label: string }[] = [
   { value: "newest", label: "Newest listing" },
   { value: "listed_on", label: "Listing date on filter" },
   { value: "volume", label: "Highest volume" },
+  { value: "score", label: "Listing score" },
   { value: "name", label: "Token A–Z" },
 ];
 
 function parseSort(value: string | null): SortKey {
-  if (value === "volume" || value === "name" || value === "newest" || value === "listed_on") return value;
+  if (value === "volume" || value === "name" || value === "newest" || value === "listed_on" || value === "score") return value;
   return "newest";
 }
 
@@ -133,6 +136,7 @@ export function Board() {
     }
   }, [viewsRaw]);
   const [board, setBoard] = useState<BoardResponse | null>(null);
+  const [series, setSeries] = useState<BoardSeries | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [attempt, setAttempt] = useState(0);
@@ -164,6 +168,22 @@ export function Board() {
         if (controller.signal.aborted) return;
         setError(reason instanceof Error ? reason.message : "The book could not be loaded");
         setLoading(false);
+      });
+    return () => controller.abort();
+  }, [attempt]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    fetch("/api/board/series", { signal: controller.signal })
+      .then(async (response) => {
+        const body = await response.json();
+        if (!response.ok) throw new Error(body.error || "History did not load");
+        return body as BoardSeries;
+      })
+      .then((body) => setSeries(body))
+      .catch(() => {
+        if (controller.signal.aborted) return;
+        setSeries({ days: [], volumes: {} });
       });
     return () => controller.abort();
   }, [attempt]);
@@ -290,10 +310,18 @@ export function Board() {
   const junk = useMemo(() => hiddenCounts(matched, shownJunk), [matched, shownJunk]);
 
   const filtered = useMemo(() => {
-    return matched
-      .filter((token) => !junkHidden(junkKinds(token), shownJunk))
-      .sort(compareTokens(sort, conditions));
-  }, [matched, shownJunk, sort, conditions]);
+    const rows = matched.filter((token) => !junkHidden(junkKinds(token), shownJunk));
+    if (sort === "score") {
+      const volumes = series?.volumes ?? {};
+      return rows.sort((left, right) => {
+        const delta =
+          scoreForRow(right, momentumRatio(volumes[right.token])).total -
+          scoreForRow(left, momentumRatio(volumes[left.token])).total;
+        return delta || left.token.localeCompare(right.token);
+      });
+    }
+    return rows.sort(compareTokens(sort, conditions));
+  }, [matched, shownJunk, sort, conditions, series]);
 
   const chains = useMemo(() => {
     const names = new Set<string>();
@@ -524,7 +552,7 @@ export function Board() {
               items={Object.fromEntries(SORTS.map((item) => [item.value, item.label]))}
               value={sort}
               onValueChange={(value) => {
-                if (value === "newest" || value === "volume" || value === "name" || value === "listed_on") {
+                if (value === "newest" || value === "volume" || value === "name" || value === "listed_on" || value === "score") {
                   setSort(value);
                 }
               }}
@@ -558,6 +586,18 @@ export function Board() {
                 onClick={() => downloadCsv("token-listings.csv", toCsv(filtered, columns))}
               >
                 Export CSV
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={selected.size === 0 || !board}
+                data-testid="export-selected"
+                onClick={() => {
+                  const picked = board?.tokens.filter((token) => selected.has(token.token)) ?? [];
+                  downloadCsv("selected-listings.csv", toCsv(picked, columns));
+                }}
+              >
+                Export selected
               </Button>
             </div>
           </div>
@@ -627,6 +667,8 @@ export function Board() {
                 onToggleAll={toggleFilter}
                 onOpen={setOpenToken}
                 onVisible={setVisibleTokens}
+                volumes={series?.volumes ?? {}}
+                onSortScore={() => setSort("score")}
               />
             </>
           )}

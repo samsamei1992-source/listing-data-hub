@@ -210,6 +210,29 @@ export async function loadBoard(canonical?: string): Promise<BoardResponse> {
       WHERE an.category = 'delisting'
     `);
     const delistedSymbols = new Set(delistings.rows.map((row) => row.symbol));
+    const liquidity = await client.query<{ symbol: string; liquidity: string | null }>(`
+      SELECT a.symbol, MAX(latest.liquidity_usd)::text AS liquidity
+      FROM (
+        SELECT DISTINCT ON (asset_contract_id, data_source_id)
+               asset_contract_id, liquidity_usd
+        FROM v3.dex_check
+        WHERE liquidity_usd IS NOT NULL
+        ORDER BY asset_contract_id, data_source_id, checked_at DESC
+      ) latest
+      JOIN v3.asset_contract ac ON ac.id = latest.asset_contract_id
+      JOIN v3.asset a ON a.id = ac.asset_id
+      GROUP BY a.symbol
+    `);
+    const reviews = await client.query<{ symbol: string }>(`
+      SELECT DISTINCT upper(COALESCE(payload->>'canonical', payload->>'symbol')) AS symbol
+      FROM v3.review_item
+      WHERE status = 'open'
+        AND COALESCE(payload->>'canonical', payload->>'symbol', '') <> ''
+    `);
+    const liquidityBySymbol = new Map(
+      liquidity.rows.map((row) => [row.symbol, row.liquidity == null ? null : Number(row.liquidity)]),
+    );
+    const reviewSymbols = new Set(reviews.rows.map((row) => row.symbol));
 
     const tokens = new Map<string, TokenRow>();
     for (const row of grouped.rows) {
@@ -232,6 +255,8 @@ export async function loadBoard(canonical?: string): Promise<BoardResponse> {
           logoPart,
           nobitexConvertOnly: convertOnlySymbols.has(row.token),
           delistingAnnounced: delistedSymbols.has(row.token),
+          dexLiquidityUsd: liquidityBySymbol.has(row.token) ? liquidityBySymbol.get(row.token) : null,
+          openReview: reviewSymbols.has(row.token),
         };
         tokens.set(row.token, token);
       }

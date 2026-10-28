@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 
 import { CoverageLegend, CoverageStrip } from "@/components/coverage-strip";
+import { Sparkline } from "@/components/sparkline";
 import { TokenMark } from "@/components/token-mark";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -17,6 +18,7 @@ import {
 import { cellKey, marketLabel, tierLabel, type Column } from "@/lib/columns";
 import { cellHighlighted, type Condition } from "@/lib/filter";
 import { formatDate, formatFullUsd, formatLeverage, formatUsd } from "@/lib/format";
+import { competitorLag, isThinDex, momentumRatio, scoreBreakdown, scoreForRow } from "@/lib/listing-score";
 import { marketUrl, pickAlphaContract, tradeBase } from "@/lib/links";
 import type { TokenRow } from "@/lib/types";
 
@@ -86,9 +88,17 @@ function Identity({ row, onOpen }: { row: TokenRow; onOpen: (token: string) => v
   );
 }
 
-function DecisionCells({ row }: { row: TokenRow }) {
+function DecisionCells({ row, volumes }: { row: TokenRow; volumes: Array<number | null> | undefined }) {
   const venues = venueCounts(row);
   const status = nobitexStatus(row);
+  const score = scoreForRow(row, momentumRatio(volumes));
+  const lag = competitorLag(row);
+  const risks = [
+    row.delistingAnnounced ? "Delisting" : null,
+    venues.tier1 + venues.tier2 + venues.iranian === 1 ? "One venue" : null,
+    isThinDex(row.dexLiquidityUsd) ? "Thin DEX" : null,
+    row.openReview ? "Review" : null,
+  ].filter((item): item is string => !!item);
   const tone: Record<NobitexStatus, string> = {
     listed: "text-foreground",
     "convert-only": "text-violet-800",
@@ -96,14 +106,37 @@ function DecisionCells({ row }: { row: TokenRow }) {
   };
   return (
     <>
+      <td className="px-3 whitespace-nowrap tabular-nums" title={scoreBreakdown(score)} data-testid={`score-${row.token}`}>
+        <span className="font-medium">{score.total}</span>
+        <span className="ml-1 text-[10px] text-muted-foreground">est.</span>
+      </td>
       <td className="px-3 whitespace-nowrap tabular-nums">
         {row.volumeKnown === false ? "—" : formatUsd(row.totalVolumeUsd)}
+      </td>
+      <td className="px-3">
+        <Sparkline values={volumes} />
       </td>
       <td className="px-3 whitespace-nowrap text-xs tabular-nums" title="Tier 1 · tier 2 · Iranian">
         {venues.tier1} · {venues.tier2} · {venues.iranian}
       </td>
       <td className="px-3 whitespace-nowrap text-muted-foreground">{formatDate(firstTier1Listing(row))}</td>
-      <td className={`px-3 whitespace-nowrap text-xs ${tone[status]}`}>{nobitexStatusLabel(status)}</td>
+      <td className={`px-3 whitespace-nowrap text-xs ${tone[status]}`}>
+        <div>{nobitexStatusLabel(status)}</div>
+        <div className="text-[10px] font-normal text-muted-foreground" title={lag ? `${lag.exchange} listed ${lag.days} days before Nobitex` : undefined}>
+          {lag ? `${lag.exchange} ${lag.days}d before` : "—"}
+        </div>
+      </td>
+      <td className="px-3 whitespace-nowrap text-[10px]">
+        {risks.length === 0 ? (
+          <span className="text-muted-foreground">—</span>
+        ) : (
+          risks.map((risk) => (
+            <Badge key={risk} variant={risk === "Delisting" ? "destructive" : "outline"} className="mr-1">
+              {risk}
+            </Badge>
+          ))
+        )}
+      </td>
     </>
   );
 }
@@ -148,6 +181,8 @@ export function TokenTable({
   onToggleAll,
   onOpen,
   onVisible,
+  volumes,
+  onSortScore,
 }: {
   rows: TokenRow[];
   columns: Column[];
@@ -160,6 +195,8 @@ export function TokenTable({
   onToggleAll: () => void;
   onOpen: (token: string) => void;
   onVisible: (tokens: string[]) => void;
+  volumes: Record<string, Array<number | null>>;
+  onSortScore: () => void;
 }) {
   const { ref, start, end, setScrollTop } = useVirtualWindow(rows.length);
   const visible = rows.slice(start, end);
@@ -180,7 +217,7 @@ export function TokenTable({
 
   const topPad = start * ROW_PX;
   const bottomPad = Math.max(0, (rows.length - end) * ROW_PX);
-  const colSpan = view === "coverage" ? 6 : 5 + columns.length;
+  const colSpan = view === "coverage" ? 9 : 8 + columns.length;
 
   return (
     <div className="grid gap-2">
@@ -209,10 +246,17 @@ export function TokenTable({
               {view === "coverage" ? (
                 <th className="px-3 py-2">Coverage</th>
               ) : null}
+              <th className="px-3 py-2" rowSpan={view === "grid" ? 2 : 1}>
+                <button type="button" className="uppercase" onClick={onSortScore}>
+                  Score
+                </button>
+              </th>
               <th className="px-3 py-2" rowSpan={view === "grid" ? 2 : 1}>24h volume</th>
+              <th className="px-3 py-2" rowSpan={view === "grid" ? 2 : 1}>7d</th>
               <th className="px-3 py-2" rowSpan={view === "grid" ? 2 : 1}>Venues</th>
               <th className="px-3 py-2" rowSpan={view === "grid" ? 2 : 1}>Tier-1 listed</th>
               <th className="px-3 py-2" rowSpan={view === "grid" ? 2 : 1}>Nobitex</th>
+              <th className="px-3 py-2" rowSpan={view === "grid" ? 2 : 1}>Risk</th>
               {view === "grid"
                 ? groups.map((group) => (
                     <th key={group.exchange} colSpan={group.columns.length} className="border-l px-3 py-2 text-center">
@@ -274,7 +318,7 @@ export function TokenTable({
                         <CoverageStrip row={row} />
                       </td>
                     ) : null}
-                    <DecisionCells row={row} />
+                    <DecisionCells row={row} volumes={volumes[row.token]} />
                     {view === "grid"
                       ? columns.map((column) => {
                           const key = cellKey(column.exchange, column.market);

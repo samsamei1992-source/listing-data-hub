@@ -51,6 +51,10 @@ export type TokenRow = {
    * or a delisting announcement is linked to this asset.
    */
   delistingAnnounced?: boolean;
+  /** Best latest dex_check liquidity. Null when no pool reported a number. */
+  dexLiquidityUsd?: number | null;
+  /** An open review_item payload names this ticker. */
+  openReview?: boolean;
 };
 
 export type OverviewMarket = {
