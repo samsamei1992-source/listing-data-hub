@@ -82,6 +82,7 @@ export function FilterBuilder({
   onSave,
   onDelete,
   onApplySaved,
+  showExamples = true,
 }: {
   conditions: Condition[];
   saved: SavedFilter[];
@@ -90,6 +91,7 @@ export function FilterBuilder({
   onSave: (name: string) => void;
   onDelete: (id: string) => void;
   onApplySaved: (filter: SavedFilter) => void;
+  showExamples?: boolean;
 }) {
   const [type, setType] = useState<ConditionType>("listed");
   const [exchange, setExchange] = useState("Binance");
@@ -139,14 +141,20 @@ export function FilterBuilder({
 
   return (
     <section className="flex flex-col gap-4" data-testid="filter-builder">
+      {showExamples ? (
       <div>
         <h2 className="font-heading text-lg font-medium tracking-tight">Filter</h2>
         <p className="mt-1 text-sm text-muted-foreground">
           Every condition has to hold. Mix listing, recency, chain, absence, and USD volume.
         </p>
       </div>
+      ) : (
+        <p className="text-sm text-muted-foreground">
+          Every condition has to hold, on top of the sidebar.
+        </p>
+      )}
 
-      <div className="grid gap-2">
+      {showExamples ? <div className="grid gap-2">
         <Label>Example queries</Label>
         {PRESETS.map((preset) => (
           <Button
@@ -165,7 +173,7 @@ export function FilterBuilder({
             </span>
           </Button>
         ))}
-      </div>
+      </div> : null}
 
       <div className="grid gap-2 rounded-xl border bg-card p-3">
         <div className="grid gap-2 sm:grid-cols-2">

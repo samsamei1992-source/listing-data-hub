@@ -3,9 +3,28 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 
-import { FilterBuilder, type SavedFilter } from "@/components/filter-builder";
+import {
+  FILTER_PRESETS,
+  activePreset,
+  matchesDeskFilter,
+  parseDeskFilter,
+  writeDeskFilter,
+  type DeskFilter,
+  type SavedView,
+} from "@/lib/board-filters";
+import {
+  hiddenCounts,
+  junkHidden,
+  junkKinds,
+  parseShownJunk,
+  serializeShownJunk,
+  type JunkKind,
+} from "@/lib/board-view";
+import { type SavedFilter } from "@/components/filter-builder";
+import { FilterSidebar } from "@/components/filter-sidebar";
 import { LogoBar } from "@/components/logo-bar";
 import { SiteNav } from "@/components/site-nav";
+import { TokenSheet } from "@/components/token-sheet";
 import { TokenTable } from "@/components/token-table";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -27,19 +46,22 @@ import {
   type Condition,
   type SortKey,
 } from "@/lib/filter";
-import { formatDate, formatRate, formatUsd } from "@/lib/format";
+import { formatDate, formatRate } from "@/lib/format";
 import type { BoardResponse } from "@/lib/types";
 
-const PAGE_SIZE = 20;
 const STORAGE_KEY = "listing-desk.saved-filters";
 const STORAGE_EVENT = "listing-desk-filters";
+const VIEW_KEY = "listing-desk.saved-views";
+const VIEW_EVENT = "listing-desk-views";
 
 function subscribeSaved(onStoreChange: () => void) {
   window.addEventListener("storage", onStoreChange);
   window.addEventListener(STORAGE_EVENT, onStoreChange);
+  window.addEventListener(VIEW_EVENT, onStoreChange);
   return () => {
     window.removeEventListener("storage", onStoreChange);
     window.removeEventListener(STORAGE_EVENT, onStoreChange);
+    window.removeEventListener(VIEW_EVENT, onStoreChange);
   };
 }
 
@@ -51,6 +73,22 @@ function writeSaved(filters: SavedFilter[]) {
   localStorage.setItem(STORAGE_KEY, JSON.stringify(filters));
   window.dispatchEvent(new Event(STORAGE_EVENT));
 }
+
+function readViews() {
+  return localStorage.getItem(VIEW_KEY) ?? "[]";
+}
+
+function writeViews(views: SavedView[]) {
+  localStorage.setItem(VIEW_KEY, JSON.stringify(views));
+  window.dispatchEvent(new Event(VIEW_EVENT));
+}
+
+const JUNK_LABEL: Record<JunkKind, string> = {
+  odd: "Odd tickers",
+  fiat: "Fiat",
+  stock: "Tokenized stocks",
+  leveraged: "Leveraged tokens",
+};
 
 const SORTS: { value: SortKey; label: string }[] = [
   { value: "newest", label: "Newest listing" },
@@ -69,10 +107,15 @@ export function Board() {
   const router = useRouter();
   const pathname = usePathname();
   const [conditions, setConditions] = useState<Condition[]>(() => parseConditions(search.get("q")));
+  const [deskFilter, setDeskFilter] = useState<DeskFilter>(() => parseDeskFilter(search));
   const [sort, setSort] = useState<SortKey>(() => parseSort(search.get("sort")));
   const [query, setQuery] = useState(() => search.get("s") ?? "");
-  const [page, setPage] = useState(() => Math.max(0, Number(search.get("page") ?? "1") - 1));
+  const [view, setView] = useState<"coverage" | "grid">(() => (search.get("view") === "grid" ? "grid" : "coverage"));
+  const [shownJunk, setShownJunk] = useState<Set<JunkKind>>(() => parseShownJunk(search.get("show")));
+  const [openToken, setOpenToken] = useState<string | null>(() => search.get("token"));
+  const [visibleTokens, setVisibleTokens] = useState<string[]>([]);
   const savedRaw = useSyncExternalStore(subscribeSaved, readSaved, () => "[]");
+  const viewsRaw = useSyncExternalStore(subscribeSaved, readViews, () => "[]");
   const saved = useMemo(() => {
     try {
       const parsed = JSON.parse(savedRaw) as SavedFilter[];
@@ -81,6 +124,14 @@ export function Board() {
       return [];
     }
   }, [savedRaw]);
+  const views = useMemo(() => {
+    try {
+      const parsed = JSON.parse(viewsRaw) as SavedView[];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }, [viewsRaw]);
   const [board, setBoard] = useState<BoardResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -90,14 +141,11 @@ export function Board() {
   const [selectionName, setSelectionName] = useState("");
   const [selectionReady, setSelectionReady] = useState(() => !search.get("sel"));
   const [selectionError, setSelectionError] = useState<string | null>(null);
-  const [logoStatus, setLogoStatus] = useState<Record<string, string>>({});
   const loadedSelection = useRef<string | null>(search.get("sel") ? null : "");
   const dirty = useRef(false);
   const pendingSelection = useRef<string | null>(null);
   const selectedRef = useRef(selected);
   const nameRef = useRef(selectionName);
-  selectedRef.current = selected;
-  nameRef.current = selectionName;
 
   useEffect(() => {
     const controller = new AbortController();
@@ -124,22 +172,23 @@ export function Board() {
     const params = new URLSearchParams();
     const encoded = serializeConditions(conditions);
     if (encoded) params.set("q", encoded);
+    writeDeskFilter(params, deskFilter);
     if (sort !== "newest") params.set("sort", sort);
     if (query.trim()) params.set("s", query.trim());
-    if (page > 0) params.set("page", String(page + 1));
+    if (view === "grid") params.set("view", "grid");
+    const shown = serializeShownJunk(shownJunk);
+    if (shown) params.set("show", shown);
+    if (openToken) params.set("token", openToken);
     if (selectionId) params.set("sel", selectionId);
     const next = params.toString();
     if (next !== search.toString()) {
       router.replace(next ? `${pathname}?${next}` : pathname, { scroll: false });
     }
-  }, [conditions, sort, query, page, pathname, router, search, selectionId]);
+  }, [conditions, deskFilter, sort, query, view, shownJunk, openToken, pathname, router, search, selectionId]);
 
   useEffect(() => {
     const id = search.get("sel");
-    if (!id || loadedSelection.current === id) {
-      if (!id) setSelectionReady(true);
-      return;
-    }
+    if (!id || loadedSelection.current === id) return;
     const controller = new AbortController();
     fetch(`/api/selections/${id}`, { signal: controller.signal })
       .then(async (response) => {
@@ -161,6 +210,11 @@ export function Board() {
       });
     return () => controller.abort();
   }, [search]);
+
+  useEffect(() => {
+    selectedRef.current = selected;
+    nameRef.current = selectionName;
+  }, [selected, selectionName]);
 
   useEffect(() => {
     if (!selectionReady || !dirty.current) return;
@@ -222,12 +276,24 @@ export function Board() {
     return [...COLUMNS, ...extra];
   }, [board]);
 
-  const filtered = useMemo(() => {
+  const matched = useMemo(() => {
     if (!board) return [];
-    return board.tokens
-      .filter((token) => matchesQuery(token, query) && matchesConditions(token, conditions))
+    const asOf = board.asOf ? new Date(`${board.asOf}T00:00:00Z`) : new Date();
+    return board.tokens.filter(
+      (token) =>
+        matchesQuery(token, query) &&
+        matchesConditions(token, conditions) &&
+        matchesDeskFilter(token, deskFilter, Number.isNaN(asOf.getTime()) ? new Date() : asOf),
+    );
+  }, [board, query, conditions, deskFilter]);
+
+  const junk = useMemo(() => hiddenCounts(matched, shownJunk), [matched, shownJunk]);
+
+  const filtered = useMemo(() => {
+    return matched
+      .filter((token) => !junkHidden(junkKinds(token), shownJunk))
       .sort(compareTokens(sort, conditions));
-  }, [board, query, conditions, sort]);
+  }, [matched, shownJunk, sort, conditions]);
 
   const chains = useMemo(() => {
     const names = new Set<string>();
@@ -237,10 +303,8 @@ export function Board() {
     return [...names];
   }, [board]);
 
-  const pageCount = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
-  const safePage = Math.min(page, pageCount - 1);
-  const pageTokens = filtered.slice(safePage * PAGE_SIZE, safePage * PAGE_SIZE + PAGE_SIZE).map((row) => row.token);
   const filteredTokens = filtered.map((row) => row.token);
+  const openRow = board?.tokens.find((token) => token.token === openToken) ?? null;
   const allFilteredSelected = filteredTokens.length > 0 && filteredTokens.every((token) => selected.has(token));
   const someFilteredSelected = filteredTokens.some((token) => selected.has(token));
   const failures = board?.run?.results.filter((item) => item.status === "fail") ?? [];
@@ -319,15 +383,57 @@ export function Board() {
         </div>
       ) : null}
 
+      <div className="flex flex-wrap gap-2" data-testid="preset-chips">
+        {FILTER_PRESETS.map((preset) => {
+          const on = activePreset(deskFilter) === preset.id && conditions.length === 0;
+          return (
+            <Button
+              key={preset.id}
+              type="button"
+              size="sm"
+              variant={on ? "secondary" : "outline"}
+              aria-pressed={on}
+              title={preset.description}
+              data-testid={`chip-${preset.id}`}
+              onClick={() => {
+                setDeskFilter(preset.filter);
+                setConditions([]);
+              }}
+            >
+              {preset.name}
+            </Button>
+          );
+        })}
+        {views.map((viewItem) => (
+          <span key={viewItem.id} className="inline-flex items-center gap-1">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              data-testid={`view-${viewItem.id}`}
+              onClick={() => {
+                setDeskFilter(viewItem.filter);
+                setConditions(viewItem.conditions);
+                setQuery(viewItem.query);
+              }}
+            >
+              {viewItem.name}
+            </Button>
+            <Button type="button" size="xs" variant="ghost" onClick={() => writeViews(views.filter((item) => item.id !== viewItem.id))}>
+              Remove
+            </Button>
+          </span>
+        ))}
+      </div>
+
       <div className="grid items-start gap-6 lg:grid-cols-[320px_minmax(0,1fr)]">
-        <FilterBuilder
+        <FilterSidebar
+          filter={deskFilter}
+          chains={chains}
           conditions={conditions}
           saved={saved}
-          chains={chains}
-          onChange={(next) => {
-            setConditions(next);
-            setPage(0);
-          }}
+          onChange={setDeskFilter}
+          onConditions={setConditions}
           onSave={(filterName) => {
             persist([
               { id: crypto.randomUUID(), name: filterName, conditions },
@@ -337,17 +443,78 @@ export function Board() {
           onDelete={(id) => persist(saved.filter((item) => item.id !== id))}
           onApplySaved={(filter) => {
             setConditions(filter.conditions);
-            setPage(0);
+          }}
+          onSaveView={(filterName) => {
+            writeViews([
+              {
+                id: crypto.randomUUID(),
+                name: filterName,
+                filter: deskFilter,
+                conditions,
+                query,
+              },
+              ...views,
+            ]);
           }}
         />
 
         <section className="grid min-w-0 gap-3">
+          <div className="flex flex-wrap items-center gap-2" data-testid="junk-toggles">
+            {(Object.keys(JUNK_LABEL) as JunkKind[]).map((kind) => {
+              const on = shownJunk.has(kind);
+              const count = junk[kind];
+              return (
+                <Button
+                  key={kind}
+                  type="button"
+                  size="sm"
+                  variant={on ? "secondary" : "outline"}
+                  aria-pressed={on}
+                  data-testid={`show-${kind}`}
+                  onClick={() => {
+                    setShownJunk((current) => {
+                      const next = new Set(current);
+                      if (next.has(kind)) next.delete(kind);
+                      else next.add(kind);
+                      return next;
+                    });
+                  }}
+                >
+                  {JUNK_LABEL[kind]}
+                  <span className="text-muted-foreground">
+                    {count.toLocaleString("en-US")} {on ? "shown" : "hidden"}
+                  </span>
+                </Button>
+              );
+            })}
+            <div className="ml-auto inline-flex rounded-lg border bg-card p-0.5">
+              <Button
+                type="button"
+                size="sm"
+                variant={view === "coverage" ? "secondary" : "ghost"}
+                aria-pressed={view === "coverage"}
+                data-testid="view-coverage"
+                onClick={() => setView("coverage")}
+              >
+                Coverage
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant={view === "grid" ? "secondary" : "ghost"}
+                aria-pressed={view === "grid"}
+                data-testid="view-grid"
+                onClick={() => setView("grid")}
+              >
+                Grid view
+              </Button>
+            </div>
+          </div>
           <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
             <Input
               value={query}
               onChange={(event) => {
                 setQuery(event.target.value);
-                setPage(0);
               }}
               placeholder="Search ticker or alias"
               aria-label="Search tokens"
@@ -359,7 +526,6 @@ export function Board() {
               onValueChange={(value) => {
                 if (value === "newest" || value === "volume" || value === "name" || value === "listed_on") {
                   setSort(value);
-                  setPage(0);
                 }
               }}
             >
@@ -383,7 +549,7 @@ export function Board() {
               <p className="text-sm text-muted-foreground" data-testid="match-count">
                 {loading
                   ? "Loading the book…"
-                  : `${filtered.length.toLocaleString("en-US")} ${filtered.length === 1 ? "match" : "matches"}`}
+                  : `${filtered.length.toLocaleString("en-US")} ${filtered.length === 1 ? "match" : "matches"}${junk.total > 0 ? ` · ${junk.total.toLocaleString("en-US")} hidden` : ""}`}
               </p>
               <Button
                 type="button"
@@ -422,7 +588,7 @@ export function Board() {
 
           <LogoBar
             selected={[...selected]}
-            visible={pageTokens}
+            visible={visibleTokens}
             selectionId={selectionId}
             selectionName={selectionName}
             onName={(name) => {
@@ -436,7 +602,7 @@ export function Board() {
               setSelectionError(null);
               setSelected(new Set());
             }}
-            onStatus={setLogoStatus}
+            onStatus={() => undefined}
           />
 
           {loading ? null : error ? null : board && board.tokenCount === 0 ? (
@@ -453,49 +619,20 @@ export function Board() {
                 rows={filtered}
                 columns={columns}
                 conditions={conditions}
-                page={safePage}
-                pageSize={PAGE_SIZE}
+                view={view}
                 selected={selected}
                 onToggle={toggleToken}
                 allSelected={allFilteredSelected}
                 someSelected={someFilteredSelected}
                 onToggleAll={toggleFilter}
-                logoStatus={logoStatus}
+                onOpen={setOpenToken}
+                onVisible={setVisibleTokens}
               />
-              <div className="flex items-center justify-between text-sm">
-                <p className="text-muted-foreground">
-                  {filtered.length === 0
-                    ? "Nothing to page"
-                    : `Showing ${safePage * PAGE_SIZE + 1}–${Math.min(filtered.length, (safePage + 1) * PAGE_SIZE)} · volume ${formatUsd(filtered.reduce((sum, row) => sum + row.totalVolumeUsd, 0))}`}
-                </p>
-                <div className="flex items-center gap-2">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    disabled={safePage <= 0}
-                    onClick={() => setPage(safePage - 1)}
-                  >
-                    Previous
-                  </Button>
-                  <span className="text-muted-foreground">
-                    {safePage + 1} / {pageCount}
-                  </span>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    disabled={safePage + 1 >= pageCount}
-                    onClick={() => setPage(safePage + 1)}
-                  >
-                    Next
-                  </Button>
-                </div>
-              </div>
             </>
           )}
         </section>
       </div>
+      <TokenSheet row={openRow} onClose={() => setOpenToken(null)} />
     </div>
   );
 }

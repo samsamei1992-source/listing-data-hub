@@ -19,6 +19,8 @@ export type TokenNetwork = {
   decimalsNote?: string;
 };
 
+export type LogoPart = "png" | "svg";
+
 export type TokenRow = {
   token: string;
   bases: string[];
@@ -31,6 +33,24 @@ export type TokenRow = {
    * Null means the list has not been fetched, and Nobitex checks fall back to market cells.
    */
   nobitexListed?: boolean | null;
+  /** English project name from v3.asset. Null when the desk has not loaded identity. */
+  name?: string | null;
+  /** Stored Persian name. Blank when none of the sources has Arabic-script text. */
+  faName?: string | null;
+  /**
+   * A logo file with bytes in v3.logo_file.
+   * A CDN path alone is not a URL this app can render, so it stays null.
+   */
+  logoPart?: LogoPart | null;
+  /** False when every active market left 24h volume empty. */
+  volumeKnown?: boolean;
+  /** Open review_item of kind convert_only for this ticker. */
+  nobitexConvertOnly?: boolean;
+  /**
+   * True when an active listing points at a delist announcement,
+   * or a delisting announcement is linked to this asset.
+   */
+  delistingAnnounced?: boolean;
 };
 
 export type OverviewMarket = {
