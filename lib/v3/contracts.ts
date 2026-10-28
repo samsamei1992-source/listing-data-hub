@@ -12,7 +12,7 @@ import {
   placeholderAddress,
   placeholderPattern,
 } from "../../scripts/migrate-v3/rules";
-import { recordRun } from "./runs";
+import { finishRun, openRun } from "./runs";
 
 type Candidate = ContractRow & { chainId: string; chainName: string; address: string | null };
 
@@ -34,11 +34,12 @@ export async function knownTickers(): Promise<Set<string>> {
   return known;
 }
 
-export async function applyContracts(rows: ContractRow[]): Promise<number> {
+export async function applyContracts(rows: ContractRow[], timeoutMs = 20_000): Promise<number> {
   const client = await getPool().connect();
+  const seconds = Math.max(1, Math.min(20, Math.ceil(timeoutMs / 1000)));
   try {
     await client.query("BEGIN");
-    await client.query("SET LOCAL statement_timeout = 0");
+    await client.query(`SET LOCAL statement_timeout = '${seconds}s'`);
     const inserted = await applyContractsOn(client, rows);
     await client.query("COMMIT");
     return inserted;
@@ -50,18 +51,11 @@ export async function applyContracts(rows: ContractRow[]): Promise<number> {
   }
 }
 
-export async function recordJob(job: "networks" | "announcements" | "logos" | "dex_checks", results: SourceResult[]): Promise<void> {
-  const client = await getPool().connect();
-  try {
-    await client.query("BEGIN");
-    await recordRun(client, job, results, new Date());
-    await client.query("COMMIT");
-  } catch (error) {
-    await client.query("ROLLBACK");
-    throw error;
-  } finally {
-    client.release();
-  }
+/** Record a job that has already finished. The row is committed before the source lines. */
+export async function recordJob(job: "networks" | "announcements" | "logos" | "dex_checks", results: SourceResult[]): Promise<string> {
+  const runId = await openRun(job);
+  await finishRun(runId, results);
+  return runId;
 }
 
 async function applyContractsOn(client: PoolClient, rows: ContractRow[]): Promise<number> {

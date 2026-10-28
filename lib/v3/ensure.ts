@@ -19,6 +19,8 @@ CREATE TABLE IF NOT EXISTS v3.nobitex_content (
 );
 CREATE INDEX IF NOT EXISTS nobitex_content_canonical_idx ON v3.nobitex_content (canonical);
 
+ALTER TABLE v3.run ADD COLUMN IF NOT EXISTS error text;
+
 CREATE TABLE IF NOT EXISTS v3.rango_token (
   blockchain  text NOT NULL,
   address     text NOT NULL,
@@ -83,6 +85,7 @@ async function seedReference(client: PoolClient): Promise<void> {
     { code: "rango", kind: "dex_data", exchange: null },
     { code: "dexscreener", kind: "dex_data", exchange: null },
     { code: "trustwallet", kind: "logo", exchange: null },
+    { code: "network-job", kind: "reference", exchange: null },
   ];
   await client.query(
     `INSERT INTO v3.data_source (code, kind, exchange_id)

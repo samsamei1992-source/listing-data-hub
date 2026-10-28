@@ -301,6 +301,7 @@ CREATE TABLE run (
   status       run_status NOT NULL DEFAULT 'running',
   started_at   timestamptz NOT NULL DEFAULT now(),
   finished_at  timestamptz,
+  error        text,                                                  -- set when the job failed after this row was committed
   CHECK (finished_at IS NULL OR finished_at >= started_at)
 );
 

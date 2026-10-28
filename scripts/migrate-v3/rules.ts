@@ -267,6 +267,7 @@ const LABEL_SOURCE: Record<string, string> = {
   "Gate currencies": "gate",
   "Bitget coins": "bitget",
   "CoinGecko platforms": "coingecko",
+  "Network job": "network-job",
 };
 
 for (const source of ANNOUNCEMENT_SOURCES) {
