@@ -25,6 +25,8 @@ export const COLUMNS: Column[] = [
   { exchange: "Tabdeal", market: "spot", tier: 3 },
   { exchange: "Tabdeal", market: "futures", tier: 3 },
   { exchange: "Tabdeal", market: "alpha", tier: 3 },
+  { exchange: "Tabdeal", market: "margin", tier: 3 },
+  { exchange: "Tabdeal", market: "convert", tier: 3 },
   { exchange: "Bitpin", market: "spot", tier: 3 },
   { exchange: "Bitpin", market: "margin", tier: 3 },
   { exchange: "Bitpin", market: "convert", tier: 3 },
@@ -37,6 +39,8 @@ export const COLUMNS: Column[] = [
 
 /** Product names shown under a market. Margin is leveraged spot, not futures. */
 export function marketLabel(exchange: string, market: string): { name: string; subtitle: string | null } {
+  if (exchange === "Tabdeal" && market === "margin") return { name: "margin", subtitle: "اهرم کلاسیک" };
+  if (exchange === "Tabdeal" && market === "convert") return { name: "convert", subtitle: "خرید آسان" };
   if (market === "margin") return { name: "margin", subtitle: "تعهدی" };
   if (exchange === "Tabdeal" && market === "futures") return { name: "futures", subtitle: "اهرم حرفه‌ای" };
   if (exchange === "Tabdeal" && market === "alpha") return { name: "Tdex", subtitle: "تی‌دکس" };

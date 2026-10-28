@@ -1,7 +1,15 @@
 import { createHmac } from "node:crypto";
 
 import { CollectError, Unavailable, arr, getJson, listing, messageOf, msDate, num, obj, postJson, splitSuffix, text } from "./http";
-import { bitpinConvertRows, bitpinMarginRows, nobitexMarginRows, tdexRows, wallexMarginRows } from "./local-markets";
+import {
+  bitpinConvertRows,
+  bitpinMarginRows,
+  nobitexMarginRows,
+  tabdealConvertRows,
+  tabdealMarginRows,
+  tdexRows,
+  wallexMarginRows,
+} from "./local-markets";
 import { PriceBook } from "./pricing";
 import type { Listing } from "./types";
 
@@ -17,13 +25,6 @@ const NOBITEX_CONVERT = [
   "https://apiv2.nobitex.ir/v2/convert/pairs",
   "https://apiv2.nobitex.ir/convert/pairs",
 ];
-const TABDEAL_CONVERT = [
-  "https://api1.tabdeal.org/r/api/v1/convert/markets",
-  "https://api1.tabdeal.org/r/api/v1/otc/markets",
-  "https://api1.tabdeal.org/r/api/v1/swap/markets",
-  "https://api1.tabdeal.org/r/swap/v1/markets",
-];
-
 type SourceFn = (when: Date) => Promise<Listing[]>;
 
 let bybitHostPromise: Promise<string> | null = null;
@@ -695,6 +696,20 @@ async function bitpinConvert(when: Date): Promise<Listing[]> {
   return rows;
 }
 
+async function tabdealMargin(when: Date): Promise<Listing[]> {
+  const payload = await getJson("https://api-web.tabdeal.org/margin/isolated-margin-config/");
+  const rows = tabdealMarginRows(payload, when);
+  if (!rows.length) throw new CollectError("Tabdeal margin list was empty");
+  return rows;
+}
+
+async function tabdealConvert(when: Date): Promise<Listing[]> {
+  const payload = await getJson("https://api-web.tabdeal.org/swap/currencies/v2/");
+  const rows = tabdealConvertRows(payload, when);
+  if (!rows.length) throw new CollectError("Tabdeal convert list was empty");
+  return rows;
+}
+
 async function tabdealTdex(when: Date): Promise<Listing[]> {
   const payload = await getJson("https://api1.tabdeal.org/r/swap/dex_swap_prices/");
   const rows = tdexRows(payload, when);
@@ -806,7 +821,8 @@ export const SOURCES: { name: string; run: SourceFn }[] = [
   { name: "Tabdeal spot", run: tabdeal },
   { name: "Tabdeal futures", run: tabdealFutures },
   { name: "Tabdeal alpha", run: tabdealTdex },
-  { name: "Tabdeal convert", run: (when) => probeConvert("Tabdeal", TABDEAL_CONVERT, when) },
+  { name: "Tabdeal margin", run: tabdealMargin },
+  { name: "Tabdeal convert", run: tabdealConvert },
 ];
 
 export async function buildPriceBook(): Promise<PriceBook> {

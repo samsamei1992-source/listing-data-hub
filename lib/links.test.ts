@@ -37,6 +37,8 @@ test("international and local trading urls", () => {
   assert.equal(marketUrl("Bitpin", "convert", { base: "BTC", quote: "IRT" }), "https://bitpin.ir/otc/buy/BTC_IRT/");
   assert.equal(marketUrl("Nobitex", "margin", { base: "BTC", quote: "RLS" }), "https://nobitex.ir/margin");
   assert.equal(marketUrl("Tabdeal", "alpha", { base: "SBR", quote: "ETH" }), "https://tabdeal.org/tdex");
+  assert.equal(marketUrl("Tabdeal", "margin", { base: "BTC", quote: "USDT" }), "https://tabdeal.org/margin");
+  assert.equal(marketUrl("Tabdeal", "convert", { base: "BTC", quote: "IRT" }), "https://tabdeal.org/swap");
   assert.equal(marketUrl("Wallex", "margin", { base: "BTC", quote: "TMN" }), null);
 });
 
