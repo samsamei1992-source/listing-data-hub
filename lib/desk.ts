@@ -1,7 +1,8 @@
+import { persianName } from "./board-view";
 import { cellKey } from "./columns";
 import { getPool } from "./db";
 import { presentNetworks } from "./networks-view";
-import type { BoardResponse, Cell, ListingSource, SourceStatus, TokenNetwork, TokenRow } from "./types";
+import type { BoardResponse, Cell, ListingSource, LogoPart, SourceStatus, TokenNetwork, TokenRow } from "./types";
 
 function settingText(value: unknown): string {
   if (typeof value === "number" && Number.isFinite(value)) return String(value);
@@ -154,19 +155,65 @@ export async function loadBoard(canonical?: string): Promise<BoardResponse> {
       "SELECT canonical FROM v3.nobitex_content WHERE symbol <> 'rls'",
     );
     const nobitexCatalog = catalogRows.rows.length ? new Set(catalogRows.rows.map((row) => row.canonical)) : null;
+    const identity = await client.query<{
+      symbol: string;
+      name: string;
+      catalog_fa: string | null;
+      fa_name: string | null;
+    }>(`
+      SELECT a.symbol,
+             a.name,
+             NULLIF(btrim(nc.fa_name), '') AS catalog_fa,
+             fa.fa_name
+      FROM v3.asset a
+      LEFT JOIN v3.nobitex_content nc ON nc.canonical = a.symbol
+      LEFT JOIN LATERAL (
+        SELECT fa_name
+        FROM v3.exchange_asset_name
+        WHERE asset_id = a.id AND fa_name IS NOT NULL AND btrim(fa_name) <> ''
+        ORDER BY CASE origin WHEN 'manual' THEN 0 WHEN 'exchange' THEN 1 ELSE 2 END, exchange_id
+        LIMIT 1
+      ) fa ON true
+    `);
+    const logos = await client.query<{ symbol: string; png: boolean; svg: boolean }>(`
+      SELECT a.symbol,
+             bool_or(l.variant = 'png' AND l.logo_file_id IS NOT NULL) AS png,
+             bool_or(l.variant = 'svg' AND l.logo_file_id IS NOT NULL) AS svg
+      FROM v3.logo l
+      JOIN v3.asset a ON a.id = l.asset_id
+      GROUP BY a.symbol
+    `);
+    const convertOnly = await client.query<{ symbol: string }>(`
+      SELECT DISTINCT upper(payload->>'canonical') AS symbol
+      FROM v3.review_item
+      WHERE status = 'open'
+        AND kind = 'convert_only'
+        AND COALESCE(payload->>'canonical', '') <> ''
+    `);
+    const identityBySymbol = new Map(identity.rows.map((row) => [row.symbol, row]));
+    const logoBySymbol = new Map(logos.rows.map((row) => [row.symbol, row]));
+    const convertOnlySymbols = new Set(convertOnly.rows.map((row) => row.symbol));
 
     const tokens = new Map<string, TokenRow>();
     for (const row of grouped.rows) {
       let token = tokens.get(row.token);
       if (!token) {
+        const about = identityBySymbol.get(row.token);
+        const logo = logoBySymbol.get(row.token);
+        const logoPart: LogoPart | null = logo?.png ? "png" : logo?.svg ? "svg" : null;
         token = {
           token: row.token,
           bases: [],
           newest: null,
           totalVolumeUsd: 0,
+          volumeKnown: false,
           cells: {},
           networks: presentNetworks(networks.get(row.token) ?? []),
           nobitexListed: nobitexCatalog ? nobitexCatalog.has(row.token) : null,
+          name: about?.name ?? null,
+          faName: persianName(about?.catalog_fa) ?? persianName(about?.fa_name),
+          logoPart,
+          nobitexConvertOnly: convertOnlySymbols.has(row.token),
         };
         tokens.set(row.token, token);
       }
@@ -186,7 +233,10 @@ export async function loadBoard(canonical?: string): Promise<BoardResponse> {
       for (const base of cell.bases) {
         if (!token.bases.includes(base)) token.bases.push(base);
       }
-      if (cell.volumeUsd != null) token.totalVolumeUsd += cell.volumeUsd;
+      if (cell.volumeUsd != null) {
+        token.totalVolumeUsd += cell.volumeUsd;
+        token.volumeKnown = true;
+      }
       if (cell.listingDate && (!token.newest || cell.listingDate > token.newest)) {
         token.newest = cell.listingDate;
       }

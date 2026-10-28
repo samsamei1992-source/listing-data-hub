@@ -1,28 +1,26 @@
 "use client";
 
-import Link from "next/link";
+import { useEffect, useRef, useState } from "react";
 
+import { CoverageLegend, CoverageStrip } from "@/components/coverage-strip";
+import { TokenMark } from "@/components/token-mark";
 import { Badge } from "@/components/ui/badge";
+import {
+  chainBadges,
+  displayName,
+  firstTier1Listing,
+  nobitexStatus,
+  nobitexStatusLabel,
+  venueCounts,
+  type NobitexStatus,
+} from "@/lib/board-view";
 import { cellKey, marketLabel, tierLabel, type Column } from "@/lib/columns";
 import { cellHighlighted, type Condition } from "@/lib/filter";
 import { formatDate, formatFullUsd, formatLeverage, formatUsd } from "@/lib/format";
 import { marketUrl, pickAlphaContract, tradeBase } from "@/lib/links";
 import type { TokenRow } from "@/lib/types";
 
-function chainLabel(row: TokenRow): { text: string; ambiguous: boolean } {
-  const networks = row.networks ?? [];
-  const clean = networks.filter((network) => !network.ambiguous);
-  const shownFrom = clean.length > 0 ? clean : networks;
-  const names: string[] = [];
-  for (const network of shownFrom) {
-    if (!names.includes(network.chain)) names.push(network.chain);
-  }
-  const ambiguous = networks.some((network) => network.ambiguous);
-  if (names.length === 0) return { text: "", ambiguous };
-  const shown = names.slice(0, 3).join(" · ");
-  const extra = names.length > 3 ? ` +${names.length - 3}` : "";
-  return { text: `${shown}${extra}`, ambiguous };
-}
+const ROW_PX = 76;
 
 function tradeHref(row: TokenRow, exchange: string, market: string): string | null {
   const entry = row.cells[cellKey(exchange, market)];
@@ -36,46 +34,143 @@ function tradeHref(row: TokenRow, exchange: string, market: string): string | nu
   });
 }
 
-const LOGO_LABEL: Record<string, string> = {
-  on_cdn: "On CDN",
-  found: "New logo",
-  missing: "No logo",
-  ambiguous: "Ambiguous",
-};
+function useVirtualWindow(count: number) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [scrollTop, setScrollTop] = useState(0);
+  const [height, setHeight] = useState(640);
 
-const LOGO_VARIANT = {
-  on_cdn: "secondary",
-  found: "default",
-  missing: "outline",
-  ambiguous: "destructive",
-} as const;
+  useEffect(() => {
+    const node = ref.current;
+    if (!node) return;
+    const measure = () => setHeight(node.clientHeight || 640);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
+
+  const start = Math.max(0, Math.floor(scrollTop / ROW_PX) - 8);
+  const end = Math.min(count, start + Math.ceil(height / ROW_PX) + 16);
+  return { ref, start, end, setScrollTop };
+}
+
+function Identity({ row, onOpen }: { row: TokenRow; onOpen: (token: string) => void }) {
+  const name = displayName(row.token, row.name);
+  const badges = chainBadges(row.networks, 3);
+  return (
+    <button
+      type="button"
+      className="flex h-[68px] min-w-56 items-center gap-2 text-left"
+      onClick={() => onOpen(row.token)}
+      data-testid={`open-${row.token}`}
+    >
+      <TokenMark token={row.token} logoPart={row.logoPart} />
+      <span className="min-w-0">
+        <span className="flex items-baseline gap-2">
+          <span className="font-medium">{row.token}</span>
+          <span className="truncate text-xs text-muted-foreground">{name ?? "—"}</span>
+        </span>
+        <span className="block h-4 truncate text-xs text-foreground/80" dir="auto">
+          {row.faName ?? ""}
+        </span>
+        <span className="flex h-4 items-center gap-1 overflow-hidden">
+          {badges.shown.map((badge) => (
+            <Badge key={badge.chain} variant={badge.ambiguous ? "outline" : "secondary"} className="px-1 py-0 text-[10px]">
+              {badge.chain}
+            </Badge>
+          ))}
+          {badges.extra > 0 ? <span className="text-[10px] text-muted-foreground">+{badges.extra}</span> : null}
+        </span>
+      </span>
+    </button>
+  );
+}
+
+function DecisionCells({ row }: { row: TokenRow }) {
+  const venues = venueCounts(row);
+  const status = nobitexStatus(row);
+  const tone: Record<NobitexStatus, string> = {
+    listed: "text-foreground",
+    "convert-only": "text-violet-800",
+    "not-listed": "text-muted-foreground",
+  };
+  return (
+    <>
+      <td className="px-3 whitespace-nowrap tabular-nums">
+        {row.volumeKnown === false ? "—" : formatUsd(row.totalVolumeUsd)}
+      </td>
+      <td className="px-3 whitespace-nowrap text-xs tabular-nums" title="Tier 1 · tier 2 · Iranian">
+        {venues.tier1} · {venues.tier2} · {venues.iranian}
+      </td>
+      <td className="px-3 whitespace-nowrap text-muted-foreground">{formatDate(firstTier1Listing(row))}</td>
+      <td className={`px-3 whitespace-nowrap text-xs ${tone[status]}`}>{nobitexStatusLabel(status)}</td>
+    </>
+  );
+}
+
+function SelectBox({
+  checked,
+  indeterminate,
+  label,
+  testId,
+  onChange,
+}: {
+  checked: boolean;
+  indeterminate?: boolean;
+  label: string;
+  testId?: string;
+  onChange: () => void;
+}) {
+  return (
+    <input
+      type="checkbox"
+      className="size-4 accent-primary"
+      checked={checked}
+      ref={(node) => {
+        if (node) node.indeterminate = !!indeterminate && !checked;
+      }}
+      onChange={onChange}
+      aria-label={label}
+      data-testid={testId}
+    />
+  );
+}
 
 export function TokenTable({
   rows,
   columns,
   conditions,
-  page,
-  pageSize,
+  view,
   selected,
   onToggle,
   allSelected,
   someSelected,
   onToggleAll,
-  logoStatus,
+  onOpen,
+  onVisible,
 }: {
   rows: TokenRow[];
   columns: Column[];
   conditions: Condition[];
-  page: number;
-  pageSize: number;
+  view: "coverage" | "grid";
   selected: Set<string>;
   onToggle: (token: string) => void;
   allSelected: boolean;
   someSelected: boolean;
   onToggleAll: () => void;
-  logoStatus: Record<string, string>;
+  onOpen: (token: string) => void;
+  onVisible: (tokens: string[]) => void;
 }) {
-  const pageRows = rows.slice(page * pageSize, page * pageSize + pageSize);
+  const { ref, start, end, setScrollTop } = useVirtualWindow(rows.length);
+  const visible = rows.slice(start, end);
+  const visibleKey = visible.map((row) => row.token).join("|");
+
+  useEffect(() => {
+    onVisible(visible.map((row) => row.token));
+    // The parent stores this for the logo bar. The key is the window, not the callback.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [visibleKey]);
+
   const groups: { exchange: string; tier: Column["tier"]; columns: Column[] }[] = [];
   for (const column of columns) {
     const last = groups[groups.length - 1];
@@ -83,182 +178,159 @@ export function TokenTable({
     else groups.push({ exchange: column.exchange, tier: column.tier, columns: [column] });
   }
 
+  const topPad = start * ROW_PX;
+  const bottomPad = Math.max(0, (rows.length - end) * ROW_PX);
+  const colSpan = view === "coverage" ? 6 : 5 + columns.length;
+
   return (
-    <div className="overflow-auto rounded-xl border bg-card" data-testid="token-table">
-      <table className="w-max min-w-full border-collapse text-left">
-        <thead className="sticky top-0 z-20 bg-card">
-          <tr className="border-b text-[11px] tracking-wide text-muted-foreground uppercase">
-            <th className="sticky left-0 z-30 bg-card px-3 py-2" rowSpan={2}>
-              <label className="inline-flex items-center gap-2">
-                <input
-                  type="checkbox"
-                  className="size-4 accent-primary"
-                  checked={allSelected}
-                  ref={(node) => {
-                    if (node) node.indeterminate = someSelected && !allSelected;
-                  }}
-                  onChange={onToggleAll}
-                  aria-label="Select every token in this filter"
-                  data-testid="select-all-filter"
-                />
-                Token
-              </label>
-            </th>
-            <th className="px-3 py-2" rowSpan={2}>
-              Newest
-            </th>
-            <th className="px-3 py-2" rowSpan={2}>
-              Chains
-            </th>
-            {groups.map((group) => (
-              <th
-                key={group.exchange}
-                colSpan={group.columns.length}
-                className="border-l px-3 py-2 text-center"
-              >
-                <span className="block text-foreground">{group.exchange}</span>
-                <span className="font-normal tracking-normal normal-case">{tierLabel(group.tier)}</span>
+    <div className="grid gap-2">
+      {view === "coverage" ? <CoverageLegend /> : null}
+      <div
+        ref={ref}
+        className="max-h-[70vh] overflow-auto rounded-xl border bg-card"
+        data-testid="token-table"
+        onScroll={(event) => setScrollTop(event.currentTarget.scrollTop)}
+      >
+        <table className="w-max min-w-full border-collapse text-left text-sm">
+          <thead className="sticky top-0 z-20 bg-card">
+            <tr className="border-b text-[11px] tracking-wide text-muted-foreground uppercase">
+              <th className="sticky left-0 z-30 bg-card px-3 py-2" rowSpan={view === "grid" ? 2 : 1}>
+                <label className="inline-flex items-center gap-2">
+                  <SelectBox
+                    checked={allSelected}
+                    indeterminate={someSelected}
+                    label="Select every token in this filter"
+                    testId="select-all-filter"
+                    onChange={onToggleAll}
+                  />
+                  Token
+                </label>
               </th>
-            ))}
-          </tr>
-          <tr className="border-b text-[11px] text-muted-foreground">
-            {columns.map((column) => {
-              const label = marketLabel(column.exchange, column.market);
-              return (
-                <th
-                  key={cellKey(column.exchange, column.market)}
-                  className="border-l px-3 py-1.5 font-medium whitespace-nowrap"
-                  title={
-                    label.subtitle
-                      ? `${column.exchange} ${label.name} · ${label.subtitle}`
-                      : column.exchange === "Bybit" && column.market === "futures"
-                        ? "Bybit linear perpetuals"
-                        : `${column.exchange} ${column.market}`
-                  }
-                >
-                  <span className="block">{label.name}</span>
-                  {label.subtitle ? (
-                    <span className="block font-normal tracking-normal normal-case">{label.subtitle}</span>
-                  ) : null}
-                </th>
-              );
-            })}
-          </tr>
-        </thead>
-        <tbody>
-          {pageRows.length === 0 ? (
-            <tr>
-              <td colSpan={3 + columns.length} className="px-3 py-10 text-sm text-muted-foreground">
-                No tokens match all of these conditions.
-              </td>
+              {view === "coverage" ? (
+                <th className="px-3 py-2">Coverage</th>
+              ) : null}
+              <th className="px-3 py-2" rowSpan={view === "grid" ? 2 : 1}>24h volume</th>
+              <th className="px-3 py-2" rowSpan={view === "grid" ? 2 : 1}>Venues</th>
+              <th className="px-3 py-2" rowSpan={view === "grid" ? 2 : 1}>Tier-1 listed</th>
+              <th className="px-3 py-2" rowSpan={view === "grid" ? 2 : 1}>Nobitex</th>
+              {view === "grid"
+                ? groups.map((group) => (
+                    <th key={group.exchange} colSpan={group.columns.length} className="border-l px-3 py-2 text-center">
+                      <span className="block text-foreground">{group.exchange}</span>
+                      <span className="font-normal tracking-normal normal-case">{tierLabel(group.tier)}</span>
+                    </th>
+                  ))
+                : null}
             </tr>
-          ) : (
-            pageRows.map((row) => {
-              const aliases = row.bases.filter((base) => base !== row.token);
-              const chains = chainLabel(row);
-              return (
-                <tr key={row.token} className="border-b last:border-b-0 hover:bg-muted/40">
-                  <th className="sticky left-0 z-10 bg-card px-3 py-2 text-left font-medium whitespace-nowrap">
-                    <div className="flex items-start gap-2">
-                      <input
-                        type="checkbox"
-                        className="mt-1 size-4 accent-primary"
-                        checked={selected.has(row.token)}
-                        onChange={() => onToggle(row.token)}
-                        aria-label={`Select ${row.token}`}
-                        data-testid={`select-${row.token}`}
-                      />
-                      <div>
-                    <Link href={`/token/${encodeURIComponent(row.token)}`} className="hover:underline">
-                      {row.token}
-                    </Link>
-                    {aliases.length > 0 ? (
-                      <div className="text-[11px] font-normal text-muted-foreground">
-                        {aliases.join(" · ")}
-                      </div>
-                    ) : null}
-                    {LOGO_LABEL[logoStatus[row.token] ?? ""] ? (
-                      <Badge
-                        variant={LOGO_VARIANT[logoStatus[row.token] as keyof typeof LOGO_VARIANT] ?? "outline"}
-                        className="mt-1"
-                        data-testid={`logo-${row.token}`}
-                      >
-                        {LOGO_LABEL[logoStatus[row.token] ?? ""]}
-                      </Badge>
-                    ) : null}
-                      </div>
-                    </div>
-                  </th>
-                  <td className="px-3 py-2 whitespace-nowrap text-muted-foreground">
-                    {formatDate(row.newest)}
-                  </td>
-                  <td className="px-3 py-2 whitespace-nowrap text-[12px] text-muted-foreground">
-                    {chains.text ? (
-                      <span title={chains.ambiguous ? "Two contracts share a chain" : chains.text}>
-                        {chains.text}
-                        {chains.ambiguous ? " · check" : ""}
+            {view === "grid" ? (
+              <tr className="border-b text-[11px] text-muted-foreground">
+                {columns.map((column) => {
+                  const label = marketLabel(column.exchange, column.market);
+                  return (
+                    <th
+                      key={cellKey(column.exchange, column.market)}
+                      className="border-l px-3 py-1.5 font-medium whitespace-nowrap"
+                      title={label.subtitle ? `${column.exchange} ${label.name} · ${label.subtitle}` : `${column.exchange} ${column.market}`}
+                    >
+                      <span className="block">{label.name}</span>
+                      {label.subtitle ? (
+                        <span className="block font-normal tracking-normal normal-case">{label.subtitle}</span>
+                      ) : null}
+                    </th>
+                  );
+                })}
+              </tr>
+            ) : null}
+          </thead>
+          <tbody>
+            {rows.length === 0 ? (
+              <tr>
+                <td colSpan={colSpan} className="px-3 py-10 text-sm text-muted-foreground">
+                  No tokens match.
+                </td>
+              </tr>
+            ) : (
+              <>
+                {topPad > 0 ? (
+                  <tr aria-hidden>
+                    <td colSpan={colSpan} style={{ height: topPad, padding: 0, border: 0 }} />
+                  </tr>
+                ) : null}
+                {visible.map((row) => (
+                  <tr key={row.token} className="border-b last:border-b-0 hover:bg-muted/40" style={{ height: ROW_PX }}>
+                    <th className="sticky left-0 z-10 bg-card px-3 text-left font-medium">
+                      <span className="flex items-center gap-2">
+                        <SelectBox
+                          checked={selected.has(row.token)}
+                          label={`Select ${row.token}`}
+                          testId={`select-${row.token}`}
+                          onChange={() => onToggle(row.token)}
+                        />
+                        <Identity row={row} onOpen={onOpen} />
                       </span>
-                    ) : (
-                      <span className="text-muted-foreground/50">—</span>
-                    )}
-                  </td>
-                  {columns.map((column) => {
-                    const key = cellKey(column.exchange, column.market);
-                    const entry = row.cells[key];
-                    const hot = cellHighlighted(column.exchange, column.market, conditions);
-                    const href = tradeHref(row, column.exchange, column.market);
-                    const sourceLabel =
-                      entry?.listingSource === "exchange"
-                        ? "exchange"
-                        : entry?.listingSource === "first_seen"
-                          ? "first seen"
-                          : null;
-                    const leverage = formatLeverage(entry?.maxLeverage);
-                    return (
-                      <td
-                        key={key}
-                        className={`border-l px-3 py-2 align-top whitespace-nowrap ${hot ? "bg-primary/10" : ""}`}
-                        title={
-                          entry
-                            ? `${entry.symbols.join(", ")} · ${formatFullUsd(entry.volumeUsd ?? 0)}`
-                            : "Not listed"
-                        }
-                      >
-                        {entry ? (
-                          <div className="leading-tight">
-                            <div className="font-mono text-[12px] text-foreground">
-                              {formatUsd(entry.volumeUsd)}
-                            </div>
-                            <div className="text-[11px] text-muted-foreground">
-                              {formatDate(entry.listingDate)}
-                              {sourceLabel ? ` · ${sourceLabel}` : ""}
-                            </div>
-                            {leverage ? (
-                              <div className="font-mono text-[11px] text-muted-foreground">{leverage}</div>
-                            ) : null}
-                            {href ? (
-                              <a
-                                href={href}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="text-[11px] text-primary underline-offset-2 hover:underline"
-                              >
-                                Trade
-                              </a>
-                            ) : null}
-                          </div>
-                        ) : (
-                          <span className="text-muted-foreground/50">—</span>
-                        )}
+                    </th>
+                    {view === "coverage" ? (
+                      <td className="px-3">
+                        <CoverageStrip row={row} />
                       </td>
-                    );
-                  })}
-                </tr>
-              );
-            })
-          )}
-        </tbody>
-      </table>
+                    ) : null}
+                    <DecisionCells row={row} />
+                    {view === "grid"
+                      ? columns.map((column) => {
+                          const key = cellKey(column.exchange, column.market);
+                          const entry = row.cells[key];
+                          const hot = cellHighlighted(column.exchange, column.market, conditions);
+                          const href = tradeHref(row, column.exchange, column.market);
+                          const sourceLabel =
+                            entry?.listingSource === "exchange"
+                              ? "exchange"
+                              : entry?.listingSource === "first_seen"
+                                ? "first seen"
+                                : null;
+                          const leverage = formatLeverage(entry?.maxLeverage);
+                          return (
+                            <td
+                              key={key}
+                              className={`border-l px-3 align-middle whitespace-nowrap ${hot ? "bg-primary/10" : ""}`}
+                              title={
+                                entry
+                                  ? `${entry.symbols.filter(Boolean).join(", ") || "—"} · ${entry.volumeUsd == null ? "—" : formatFullUsd(entry.volumeUsd)} · ${formatDate(entry.listingDate)}`
+                                  : "Not listed"
+                              }
+                            >
+                              {entry ? (
+                                <div className="leading-tight">
+                                  <div className="font-mono text-[12px]">{entry.volumeUsd == null ? "—" : formatUsd(entry.volumeUsd)}</div>
+                                  <div className="text-[11px] text-muted-foreground">
+                                    {formatDate(entry.listingDate)}
+                                    {sourceLabel ? ` · ${sourceLabel}` : ""}
+                                  </div>
+                                  {leverage ? <div className="font-mono text-[11px] text-muted-foreground">{leverage}</div> : null}
+                                  {href ? (
+                                    <a href={href} target="_blank" rel="noreferrer" className="text-[11px] text-primary underline-offset-2 hover:underline">
+                                      Trade
+                                    </a>
+                                  ) : null}
+                                </div>
+                              ) : (
+                                <span className="text-muted-foreground/40">—</span>
+                              )}
+                            </td>
+                          );
+                        })
+                      : null}
+                  </tr>
+                ))}
+                {bottomPad > 0 ? (
+                  <tr aria-hidden>
+                    <td colSpan={colSpan} style={{ height: bottomPad, padding: 0, border: 0 }} />
+                  </tr>
+                ) : null}
+              </>
+            )}
+          </tbody>
+        </table>
+      </div>
     </div>
   );
 }
