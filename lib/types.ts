@@ -46,6 +46,11 @@ export type TokenRow = {
   volumeKnown?: boolean;
   /** Open review_item of kind convert_only for this ticker. */
   nobitexConvertOnly?: boolean;
+  /**
+   * True when an active listing points at a delist announcement,
+   * or a delisting announcement is linked to this asset.
+   */
+  delistingAnnounced?: boolean;
 };
 
 export type OverviewMarket = {

@@ -4,6 +4,15 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "reac
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 
 import {
+  FILTER_PRESETS,
+  activePreset,
+  matchesDeskFilter,
+  parseDeskFilter,
+  writeDeskFilter,
+  type DeskFilter,
+  type SavedView,
+} from "@/lib/board-filters";
+import {
   hiddenCounts,
   junkHidden,
   junkKinds,
@@ -11,7 +20,8 @@ import {
   serializeShownJunk,
   type JunkKind,
 } from "@/lib/board-view";
-import { FilterBuilder, type SavedFilter } from "@/components/filter-builder";
+import { type SavedFilter } from "@/components/filter-builder";
+import { FilterSidebar } from "@/components/filter-sidebar";
 import { LogoBar } from "@/components/logo-bar";
 import { SiteNav } from "@/components/site-nav";
 import { TokenSheet } from "@/components/token-sheet";
@@ -41,13 +51,17 @@ import type { BoardResponse } from "@/lib/types";
 
 const STORAGE_KEY = "listing-desk.saved-filters";
 const STORAGE_EVENT = "listing-desk-filters";
+const VIEW_KEY = "listing-desk.saved-views";
+const VIEW_EVENT = "listing-desk-views";
 
 function subscribeSaved(onStoreChange: () => void) {
   window.addEventListener("storage", onStoreChange);
   window.addEventListener(STORAGE_EVENT, onStoreChange);
+  window.addEventListener(VIEW_EVENT, onStoreChange);
   return () => {
     window.removeEventListener("storage", onStoreChange);
     window.removeEventListener(STORAGE_EVENT, onStoreChange);
+    window.removeEventListener(VIEW_EVENT, onStoreChange);
   };
 }
 
@@ -58,6 +72,15 @@ function readSaved() {
 function writeSaved(filters: SavedFilter[]) {
   localStorage.setItem(STORAGE_KEY, JSON.stringify(filters));
   window.dispatchEvent(new Event(STORAGE_EVENT));
+}
+
+function readViews() {
+  return localStorage.getItem(VIEW_KEY) ?? "[]";
+}
+
+function writeViews(views: SavedView[]) {
+  localStorage.setItem(VIEW_KEY, JSON.stringify(views));
+  window.dispatchEvent(new Event(VIEW_EVENT));
 }
 
 const JUNK_LABEL: Record<JunkKind, string> = {
@@ -84,6 +107,7 @@ export function Board() {
   const router = useRouter();
   const pathname = usePathname();
   const [conditions, setConditions] = useState<Condition[]>(() => parseConditions(search.get("q")));
+  const [deskFilter, setDeskFilter] = useState<DeskFilter>(() => parseDeskFilter(search));
   const [sort, setSort] = useState<SortKey>(() => parseSort(search.get("sort")));
   const [query, setQuery] = useState(() => search.get("s") ?? "");
   const [view, setView] = useState<"coverage" | "grid">(() => (search.get("view") === "grid" ? "grid" : "coverage"));
@@ -91,6 +115,7 @@ export function Board() {
   const [openToken, setOpenToken] = useState<string | null>(() => search.get("token"));
   const [visibleTokens, setVisibleTokens] = useState<string[]>([]);
   const savedRaw = useSyncExternalStore(subscribeSaved, readSaved, () => "[]");
+  const viewsRaw = useSyncExternalStore(subscribeSaved, readViews, () => "[]");
   const saved = useMemo(() => {
     try {
       const parsed = JSON.parse(savedRaw) as SavedFilter[];
@@ -99,6 +124,14 @@ export function Board() {
       return [];
     }
   }, [savedRaw]);
+  const views = useMemo(() => {
+    try {
+      const parsed = JSON.parse(viewsRaw) as SavedView[];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }, [viewsRaw]);
   const [board, setBoard] = useState<BoardResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -139,6 +172,7 @@ export function Board() {
     const params = new URLSearchParams();
     const encoded = serializeConditions(conditions);
     if (encoded) params.set("q", encoded);
+    writeDeskFilter(params, deskFilter);
     if (sort !== "newest") params.set("sort", sort);
     if (query.trim()) params.set("s", query.trim());
     if (view === "grid") params.set("view", "grid");
@@ -150,7 +184,7 @@ export function Board() {
     if (next !== search.toString()) {
       router.replace(next ? `${pathname}?${next}` : pathname, { scroll: false });
     }
-  }, [conditions, sort, query, view, shownJunk, openToken, pathname, router, search, selectionId]);
+  }, [conditions, deskFilter, sort, query, view, shownJunk, openToken, pathname, router, search, selectionId]);
 
   useEffect(() => {
     const id = search.get("sel");
@@ -244,8 +278,14 @@ export function Board() {
 
   const matched = useMemo(() => {
     if (!board) return [];
-    return board.tokens.filter((token) => matchesQuery(token, query) && matchesConditions(token, conditions));
-  }, [board, query, conditions]);
+    const asOf = board.asOf ? new Date(`${board.asOf}T00:00:00Z`) : new Date();
+    return board.tokens.filter(
+      (token) =>
+        matchesQuery(token, query) &&
+        matchesConditions(token, conditions) &&
+        matchesDeskFilter(token, deskFilter, Number.isNaN(asOf.getTime()) ? new Date() : asOf),
+    );
+  }, [board, query, conditions, deskFilter]);
 
   const junk = useMemo(() => hiddenCounts(matched, shownJunk), [matched, shownJunk]);
 
@@ -343,14 +383,57 @@ export function Board() {
         </div>
       ) : null}
 
+      <div className="flex flex-wrap gap-2" data-testid="preset-chips">
+        {FILTER_PRESETS.map((preset) => {
+          const on = activePreset(deskFilter) === preset.id && conditions.length === 0;
+          return (
+            <Button
+              key={preset.id}
+              type="button"
+              size="sm"
+              variant={on ? "secondary" : "outline"}
+              aria-pressed={on}
+              title={preset.description}
+              data-testid={`chip-${preset.id}`}
+              onClick={() => {
+                setDeskFilter(preset.filter);
+                setConditions([]);
+              }}
+            >
+              {preset.name}
+            </Button>
+          );
+        })}
+        {views.map((viewItem) => (
+          <span key={viewItem.id} className="inline-flex items-center gap-1">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              data-testid={`view-${viewItem.id}`}
+              onClick={() => {
+                setDeskFilter(viewItem.filter);
+                setConditions(viewItem.conditions);
+                setQuery(viewItem.query);
+              }}
+            >
+              {viewItem.name}
+            </Button>
+            <Button type="button" size="xs" variant="ghost" onClick={() => writeViews(views.filter((item) => item.id !== viewItem.id))}>
+              Remove
+            </Button>
+          </span>
+        ))}
+      </div>
+
       <div className="grid items-start gap-6 lg:grid-cols-[320px_minmax(0,1fr)]">
-        <FilterBuilder
+        <FilterSidebar
+          filter={deskFilter}
+          chains={chains}
           conditions={conditions}
           saved={saved}
-          chains={chains}
-          onChange={(next) => {
-            setConditions(next);
-          }}
+          onChange={setDeskFilter}
+          onConditions={setConditions}
           onSave={(filterName) => {
             persist([
               { id: crypto.randomUUID(), name: filterName, conditions },
@@ -360,6 +443,18 @@ export function Board() {
           onDelete={(id) => persist(saved.filter((item) => item.id !== id))}
           onApplySaved={(filter) => {
             setConditions(filter.conditions);
+          }}
+          onSaveView={(filterName) => {
+            writeViews([
+              {
+                id: crypto.randomUUID(),
+                name: filterName,
+                filter: deskFilter,
+                conditions,
+                query,
+              },
+              ...views,
+            ]);
           }}
         />
 

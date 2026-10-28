@@ -193,6 +193,20 @@ export async function loadBoard(canonical?: string): Promise<BoardResponse> {
     const identityBySymbol = new Map(identity.rows.map((row) => [row.symbol, row]));
     const logoBySymbol = new Map(logos.rows.map((row) => [row.symbol, row]));
     const convertOnlySymbols = new Set(convertOnly.rows.map((row) => row.symbol));
+    const delistings = await client.query<{ symbol: string }>(`
+      SELECT DISTINCT a.symbol
+      FROM v3.listing l
+      JOIN v3.exchange_ticker t ON t.id = l.exchange_ticker_id
+      JOIN v3.asset a ON a.id = t.asset_id
+      WHERE l.status = 'active' AND l.delist_announcement_id IS NOT NULL
+      UNION
+      SELECT DISTINCT a.symbol
+      FROM v3.announcement an
+      JOIN v3.announcement_asset aa ON aa.announcement_id = an.id
+      JOIN v3.asset a ON a.id = aa.asset_id
+      WHERE an.category = 'delisting'
+    `);
+    const delistedSymbols = new Set(delistings.rows.map((row) => row.symbol));
 
     const tokens = new Map<string, TokenRow>();
     for (const row of grouped.rows) {
@@ -214,6 +228,7 @@ export async function loadBoard(canonical?: string): Promise<BoardResponse> {
           faName: persianName(about?.catalog_fa) ?? persianName(about?.fa_name),
           logoPart,
           nobitexConvertOnly: convertOnlySymbols.has(row.token),
+          delistingAnnounced: delistedSymbols.has(row.token),
         };
         tokens.set(row.token, token);
       }
