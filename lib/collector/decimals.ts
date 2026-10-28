@@ -422,7 +422,7 @@ async function pendingPairs(limit: number): Promise<{ chain: string; contractAdd
   return result.rows.map((row) => ({ chain: row.chain, contractAddress: row.contract_address }));
 }
 
-async function markUnreadable(hints: Map<string, DecimalHint>): Promise<void> {
+async function markUnreadable(hints: Map<string, DecimalHint>, deadline: number): Promise<void> {
   const result = await getPool().query<{ chain: string; contract_address: string }>(
     `SELECT ch.name AS chain, COALESCE(c.address, '') AS contract_address
      FROM v3.asset_contract c
@@ -444,6 +444,7 @@ async function markUnreadable(hints: Map<string, DecimalHint>): Promise<void> {
     return applyHint(base, hint);
   });
   for (let index = 0; index < readings.length; index += 500) {
+    if (Date.now() >= deadline) return;
     await saveDecimalReadings(readings.slice(index, index + 500));
   }
 }
@@ -499,7 +500,7 @@ export async function backfillDecimals(
   deadline: number,
   hints: Map<string, DecimalHint> = new Map(),
 ): Promise<DecimalBackfill> {
-  await markUnreadable(hints);
+  await markUnreadable(hints, deadline);
   while (Date.now() < deadline - 1_500) {
     const pairs = await pendingPairs(120);
     if (!pairs.length) break;

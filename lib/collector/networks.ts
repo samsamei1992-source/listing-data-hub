@@ -1,11 +1,13 @@
-import { applyContracts, knownTickers, recordJob } from "../v3/contracts";
+import { applyContracts, knownTickers } from "../v3/contracts";
+import { closeStaleRuns, finishRun, openRun } from "../v3/runs";
 import { canonicalBase } from "./aliases";
 import { isNativeAsset, normalizeChain, normalizeContract } from "./chains";
 import { backfillDecimals, parseDecimalNumber, type DecimalHint } from "./decimals";
 import { CollectError, arr, getJson, messageOf, obj, text } from "./http";
 import type { SourceResult } from "./types";
 
-const BUDGET_MS = 50_000;
+/** Leave the rest of the 60s Hobby limit for committing the run outcome. */
+const BUDGET_MS = 45_000;
 const COINGECKO_FLOOR_MS = 12_000;
 
 export type Observation = {
@@ -232,17 +234,31 @@ const JOBS: Array<{ name: string; source: string; run: () => Promise<Observation
 ];
 
 export async function runNetworks(now = Date.now()): Promise<NetworkSummary> {
+  await closeStaleRuns("networks");
+  const runId = await openRun("networks");
+  const results: SourceResult[] = [];
+  try {
+    const summary = await collectNetworks(now, results);
+    await finishRun(runId, results);
+    return summary;
+  } catch (error) {
+    const detail = messageOf(error).slice(0, 500);
+    results.push({ source: "Network job", status: "fail", rowCount: null, detail });
+    await finishRun(runId, results, detail);
+    throw error;
+  }
+}
+
+async function collectNetworks(now: number, results: SourceResult[]): Promise<NetworkSummary> {
+  const deadline = now + BUDGET_MS;
   const known = await knownCanonicals();
   if (known.size === 0) {
-    const results: SourceResult[] = [
-      {
-        source: "networks",
-        status: "ok",
-        rowCount: 0,
-        detail: "no assets in v3; network mapping skipped",
-      },
-    ];
-    await recordJob("networks", results);
+    results.push({
+      source: "Network job",
+      status: "ok",
+      rowCount: 0,
+      detail: "no assets in v3; network mapping skipped",
+    });
     return { kind: "networks", stored: 0, okSources: 1, failedSources: 0, results };
   }
 
@@ -284,7 +300,6 @@ export async function runNetworks(now = Date.now()): Promise<NetworkSummary> {
   ];
   const built = buildContractRows(okObservations, known);
 
-  const results: SourceResult[] = [];
   let stored = 0;
   for (const item of settled) {
     if (item.error) {
@@ -316,12 +331,22 @@ export async function runNetworks(now = Date.now()): Promise<NetworkSummary> {
   }
 
   if (built.length) {
-    try {
-      const inserted = await applyContracts(built);
-      console.log(`[v3] contracts inserted ${inserted}`);
-    } catch (error) {
-      const detail = messageOf(error).slice(0, 500);
-      results.push({ source: "v3 contracts", status: "fail", rowCount: null, detail });
+    const left = deadline - Date.now();
+    if (left < 3_000) {
+      results.push({
+        source: "Network job",
+        status: "fail",
+        rowCount: null,
+        detail: "contracts deferred; not enough time left to record the run",
+      });
+    } else {
+      try {
+        const inserted = await applyContracts(built, left);
+        console.log(`[v3] contracts inserted ${inserted}`);
+      } catch (error) {
+        const detail = messageOf(error).slice(0, 500);
+        results.push({ source: "Network job", status: "fail", rowCount: null, detail });
+      }
     }
   }
 
@@ -336,24 +361,32 @@ export async function runNetworks(now = Date.now()): Promise<NetworkSummary> {
       hints.set(key, { decimals: obs.exchangeDecimals, origin: obs.exchangeDecimalOrigin ?? "exchange" });
     }
   }
-  try {
-    const decimals = await backfillDecimals(now + BUDGET_MS, hints);
-    console.log(
-      `[ok]   ${"Contract decimals".padEnd(28)} filled ${decimals.filled}, blank ${decimals.blank}, pending ${decimals.pending}`,
-    );
+  if (Date.now() > deadline - 2_000) {
     results.push({
       source: "Contract decimals",
-      status: "ok",
-      rowCount: decimals.filled,
-      detail: `filled ${decimals.filled}, blank ${decimals.blank}, pending ${decimals.pending}`,
+      status: "fail",
+      rowCount: null,
+      detail: "paused; resumes next run from contracts not tried in the last 6 hours",
     });
-  } catch (error) {
-    const detail = messageOf(error).slice(0, 500);
-    console.log(`[fail] ${"Contract decimals".padEnd(28)} ${detail}`);
-    results.push({ source: "Contract decimals", status: "fail", rowCount: null, detail });
+  } else {
+    try {
+      const decimals = await backfillDecimals(deadline, hints);
+      console.log(
+        `[ok]   ${"Contract decimals".padEnd(28)} filled ${decimals.filled}, blank ${decimals.blank}, pending ${decimals.pending}`,
+      );
+      results.push({
+        source: "Contract decimals",
+        status: "ok",
+        rowCount: decimals.filled,
+        detail: `filled ${decimals.filled}, blank ${decimals.blank}, pending ${decimals.pending}`,
+      });
+    } catch (error) {
+      const detail = messageOf(error).slice(0, 500);
+      console.log(`[fail] ${"Contract decimals".padEnd(28)} ${detail}`);
+      results.push({ source: "Contract decimals", status: "fail", rowCount: null, detail });
+    }
   }
 
-  await recordJob("networks", results);
   const summary: NetworkSummary = {
     kind: "networks",
     stored,
