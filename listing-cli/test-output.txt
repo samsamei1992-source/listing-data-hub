@@ -1,0 +1,885 @@
+TAP version 13
+# Subtest: currency: env and manifest validation (no requests)
+    # Subtest: env missing / http / path: nothing sent
+    ok 1 - env missing / http / path: nothing sent
+      ---
+      duration_ms: 22.087441
+      ...
+    # Subtest: accepts any cookie names (no csrftoken/sessionid required)
+    ok 2 - accepts any cookie names (no csrftoken/sessionid required)
+      ---
+      duration_ms: 107.540867
+      ...
+    # Subtest: rejects: missing link field without defaults
+    ok 3 - rejects: missing link field without defaults
+      ---
+      duration_ms: 4.690541
+      ...
+    # Subtest: rejects: decimals out of range
+    ok 4 - rejects: decimals out of range
+      ---
+      duration_ms: 3.586189
+      ...
+    # Subtest: rejects: min > max
+    ok 5 - rejects: min > max
+      ---
+      duration_ms: 3.516111
+      ...
+    # Subtest: rejects: bad decimal
+    ok 6 - rejects: bad decimal
+      ---
+      duration_ms: 4.578555
+      ...
+    # Subtest: rejects: duplicate symbol case-insensitive
+    ok 7 - rejects: duplicate symbol case-insensitive
+      ---
+      duration_ms: 4.468526
+      ...
+    # Subtest: rejects: duplicate link
+    ok 8 - rejects: duplicate link
+      ---
+      duration_ms: 5.041358
+      ...
+    # Subtest: rejects: network pk as string
+    ok 9 - rejects: network pk as string
+      ---
+      duration_ms: 4.228755
+      ...
+    # Subtest: rejects: currency_id is not accepted
+    ok 10 - rejects: currency_id is not accepted
+      ---
+      duration_ms: 4.29212
+      ...
+    # Subtest: rejects: status is not accepted
+    ok 11 - rejects: status is not accepted
+      ---
+      duration_ms: 9.578614
+      ...
+    # Subtest: rejects: hide_deposit_withdraw / std_name not accepted
+    ok 12 - rejects: hide_deposit_withdraw / std_name not accepted
+      ---
+      duration_ms: 2.919476
+      ...
+    # Subtest: rejects: missing currency field
+    ok 13 - rejects: missing currency field
+      ---
+      duration_ms: 2.213821
+      ...
+    # Subtest: rejects: checkbox must be explicit
+    ok 14 - rejects: checkbox must be explicit
+      ---
+      duration_ms: 2.930727
+      ...
+    # Subtest: reports every error at once
+    ok 15 - reports every error at once
+      ---
+      duration_ms: 1.306711
+      ...
+    1..15
+ok 1 - currency: env and manifest validation (no requests)
+  ---
+  duration_ms: 185.003813
+  type: 'suite'
+  ...
+# Subtest: currency: dry-run
+    # Subtest: reads only, prints redacted bodies, never forbidden fields
+    ok 1 - reads only, prints redacted bodies, never forbidden fields
+      ---
+      duration_ms: 25.575341
+      ...
+    1..1
+ok 2 - currency: dry-run
+  ---
+  duration_ms: 25.747038
+  type: 'suite'
+  ...
+# Subtest: currency: apply and re-run
+    # Subtest: creates drafts, verifies by re-reading, re-run sends nothing
+    ok 1 - creates drafts, verifies by re-reading, re-run sends nothing
+      ---
+      duration_ms: 122.602787
+      ...
+    # Subtest: existing launched currency (like cashcat: currency_id 515, Inactive) is skipped, its links still added
+    ok 2 - existing launched currency (like cashcat: currency_id 515, Inactive) is skipped, its links still added
+      ---
+      duration_ms: 25.255354
+      ...
+    # Subtest: existing link with the same key is skipped; a different contract on the same network is created
+    ok 3 - existing link with the same key is skipped; a different contract on the same network is created
+      ---
+      duration_ms: 37.95253
+      ...
+    # Subtest: contract_address compare is case-sensitive (forms.py:113)
+    ok 4 - contract_address compare is case-sensitive (forms.py:113)
+      ---
+      duration_ms: 13.02579
+      ...
+    1..4
+ok 3 - currency: apply and re-run
+  ---
+  duration_ms: 199.197347
+  type: 'suite'
+  ...
+# Subtest: currency: network resolution (read-only, exact unique)
+    # Subtest: unit
+    ok 1 - unit
+      ---
+      duration_ms: 0.903502
+      ...
+    # Subtest: ambiguous / unknown / case-differs / unknown pk all fail before any POST
+    ok 2 - ambiguous / unknown / case-differs / unknown pk all fail before any POST
+      ---
+      duration_ms: 7.05503
+      ...
+    # Subtest: two entries resolving to the same network key fail
+    ok 3 - two entries resolving to the same network key fail
+      ---
+      duration_ms: 8.722017
+      ...
+    # Subtest: network list not viewable -> abort naming the permission
+    ok 4 - network list not viewable -> abort naming the permission
+      ---
+      duration_ms: 6.922284
+      ...
+    1..4
+ok 4 - currency: network resolution (read-only, exact unique)
+  ---
+  duration_ms: 23.879502
+  type: 'suite'
+  ...
+# Subtest: currency: conflicts and guards (nothing sent)
+    # Subtest: ucid mismatch is a conflict
+    ok 1 - ucid mismatch is a conflict
+      ---
+      duration_ms: 17.262447
+      ...
+    # Subtest: more than one symbol match fails
+    ok 2 - more than one symbol match fails
+      ---
+      duration_ms: 15.548622
+      ...
+    # Subtest: search substring hits (ZZEXAB) do not count as the currency
+    ok 3 - search substring hits (ZZEXAB) do not count as the currency
+      ---
+      duration_ms: 11.862504
+      ...
+    # Subtest: hidden currency pk mismatch refuses to post
+    ok 4 - hidden currency pk mismatch refuses to post
+      ---
+      duration_ms: 9.105322
+      ...
+    # Subtest: links that cannot be read (no change perm) on the same network block creation
+    ok 5 - links that cannot be read (no change perm) on the same network block creation
+      ---
+      duration_ms: 10.564752
+      ...
+    # Subtest: no add_networkcurrency (no modal form) fails before any POST
+    ok 6 - no add_networkcurrency (no modal form) fails before any POST
+      ---
+      duration_ms: 9.693284
+      ...
+    # Subtest: paginated list fails instead of guessing
+    ok 7 - paginated list fails instead of guessing
+      ---
+      duration_ms: 5.247165
+      ...
+    # Subtest: login redirect on read = session failure
+    ok 8 - login redirect on read = session failure
+      ---
+      duration_ms: 8.051623
+      ...
+    1..8
+ok 5 - currency: conflicts and guards (nothing sent)
+  ---
+  duration_ms: 87.896986
+  type: 'suite'
+  ...
+# Subtest: currency: POST outcomes
+    # Subtest: 200 with form errors (bootstrap4 markup) -> failed, stops
+    ok 1 - 200 with form errors (bootstrap4 markup) -> failed, stops
+      ---
+      duration_ms: 17.118309
+      ...
+    # Subtest: 200 with Django ul.errorlist markup on a link POST
+    ok 2 - 200 with Django ul.errorlist markup on a link POST
+      ---
+      duration_ms: 12.774188
+      ...
+    # Subtest: 5xx after insert -> failed-unknown, not retried, re-run detects the row
+    ok 3 - 5xx after insert -> failed-unknown, not retried, re-run detects the row
+      ---
+      duration_ms: 53.846158
+      ...
+    # Subtest: dropped connection -> failed-unknown
+    ok 4 - dropped connection -> failed-unknown
+      ---
+      duration_ms: 14.707646
+      ...
+    # Subtest: redirect to login after POST = session failure
+    ok 5 - redirect to login after POST = session failure
+      ---
+      duration_ms: 16.570074
+      ...
+    # Subtest: redirect elsewhere is not success
+    ok 6 - redirect elsewhere is not success
+      ---
+      duration_ms: 13.849106
+      ...
+    # Subtest: 403 (e.g. CSRF) gives a hint
+    ok 7 - 403 (e.g. CSRF) gives a hint
+      ---
+      duration_ms: 20.630086
+      ...
+    # Subtest: candidate success that cannot be verified is a failure
+    ok 8 - candidate success that cannot be verified is a failure
+      ---
+      duration_ms: 18.0884
+      ...
+    1..8
+ok 6 - currency: POST outcomes
+  ---
+  duration_ms: 168.117624
+  type: 'suite'
+  ...
+# Subtest: currency: parsers on the real markup
+    # Subtest: list: '—' currency id, Persian headers, row pk from the مشاهده link
+    ok 1 - list: '—' currency id, Persian headers, row pk from the مشاهده link
+      ---
+      duration_ms: 5.122704
+      ...
+    # Subtest: networks list
+    ok 2 - networks list
+      ---
+      duration_ms: 3.153023
+      ...
+    # Subtest: detail: strong/span fields, None currency id, links; picks the link form among launch/delete/tradeinfo forms
+    ok 3 - detail: strong/span fields, None currency id, links; picks the link form among launch/delete/tradeinfo forms
+      ---
+      duration_ms: 5.760848
+      ...
+    # Subtest: form errors: bootstrap4 invalid-feedback and alert-danger
+    ok 4 - form errors: bootstrap4 invalid-feedback and alert-danger
+      ---
+      duration_ms: 1.170396
+      ...
+    # Subtest: example manifest validates
+    ok 5 - example manifest validates
+      ---
+      duration_ms: 2.895106
+      ...
+    1..5
+ok 7 - currency: parsers on the real markup
+  ---
+  duration_ms: 18.364646
+  type: 'suite'
+  ...
+# Subtest: logo step: validation (each rule fails the whole batch, nothing written)
+    # Subtest: PNG wrong dims
+    ok 1 - PNG wrong dims
+      ---
+      duration_ms: 156.700339
+      ...
+    # Subtest: PNG non-square
+    ok 2 - PNG non-square
+      ---
+      duration_ms: 90.42209
+      ...
+    # Subtest: PNG oversize
+    ok 3 - PNG oversize
+      ---
+      duration_ms: 89.717432
+      ...
+    # Subtest: not a PNG
+    ok 4 - not a PNG
+      ---
+      duration_ms: 89.260979
+      ...
+    # Subtest: missing PNG file
+    ok 5 - missing PNG file
+      ---
+      duration_ms: 85.702112
+      ...
+    # Subtest: SVG missing viewBox
+    ok 6 - SVG missing viewBox
+      ---
+      duration_ms: 77.69372
+      ...
+    # Subtest: SVG with <script>
+    ok 7 - SVG with <script>
+      ---
+      duration_ms: 76.014114
+      ...
+    # Subtest: SVG with on* handler
+    ok 8 - SVG with on* handler
+      ---
+      duration_ms: 80.130248
+      ...
+    # Subtest: SVG with foreignObject
+    ok 9 - SVG with foreignObject
+      ---
+      duration_ms: 75.090983
+      ...
+    # Subtest: SVG external xlink:href
+    ok 10 - SVG external xlink:href
+      ---
+      duration_ms: 89.759472
+      ...
+    # Subtest: SVG external url()
+    ok 11 - SVG external url()
+      ---
+      duration_ms: 77.40406
+      ...
+    # Subtest: SVG file: href
+    ok 12 - SVG file: href
+      ---
+      duration_ms: 75.746526
+      ...
+    # Subtest: SVG malformed
+    ok 13 - SVG malformed
+      ---
+      duration_ms: 76.766169
+      ...
+    # Subtest: SVG wrong root
+    ok 14 - SVG wrong root
+      ---
+      duration_ms: 75.198385
+      ...
+    # Subtest: reports ALL errors across the batch at once
+    ok 15 - reports ALL errors across the batch at once
+      ---
+      duration_ms: 69.985474
+      ...
+    # Subtest: bad symbol name fails the batch (manifest validation)
+    ok 16 - bad symbol name fails the batch (manifest validation)
+      ---
+      duration_ms: 72.749671
+      ...
+    # Subtest: duplicate symbol in batch fails (case-insensitive)
+    ok 17 - duplicate symbol in batch fails (case-insensitive)
+      ---
+      duration_ms: 73.670888
+      ...
+    # Subtest: schema errors: missing logo, unknown key, bad extension
+    ok 18 - schema errors: missing logo, unknown key, bad extension
+      ---
+      duration_ms: 71.375311
+      ...
+    1..18
+ok 8 - logo step: validation (each rule fails the whole batch, nothing written)
+  ---
+  duration_ms: 1505.644757
+  type: 'suite'
+  ...
+# Subtest: logo step: dry-run, apply, idempotency
+    # Subtest: dry-run is default, prints src -> dest with size and dims, writes nothing
+    ok 1 - dry-run is default, prints src -> dest with size and dims, writes nothing
+      ---
+      duration_ms: 74.037032
+      ...
+    # Subtest: --apply creates files (json manifest), embedded data: images allowed; re-run is fully skipped
+    ok 2 - --apply creates files (json manifest), embedded data: images allowed; re-run is fully skipped
+      ---
+      duration_ms: 79.419204
+      ...
+    # Subtest: differing content already in out fails and is not overwritten
+    ok 3 - differing content already in out fails and is not overwritten
+      ---
+      duration_ms: 70.483563
+      ...
+    # Subtest: token already in repo (eth) is skipped and never overwritten, even with bad logos
+    ok 4 - token already in repo (eth) is skipped and never overwritten, even with bad logos
+      ---
+      duration_ms: 72.301542
+      ...
+    # Subtest: repo match is case-insensitive (PAXGold.png + paxg.svg style names)
+    ok 5 - repo match is case-insensitive (PAXGold.png + paxg.svg style names)
+      ---
+      duration_ms: 81.438009
+      ...
+    # Subtest: half-present in repo (only png, or only svg) fails as conflict, batch not written
+    ok 6 - half-present in repo (only png, or only svg) fails as conflict, batch not written
+      ---
+      duration_ms: 74.978256
+      ...
+    # Subtest: never produces crypto/black variants
+    ok 7 - never produces crypto/black variants
+      ---
+      duration_ms: 72.733081
+      ...
+    # Subtest: PNG exactly at the 150 KB limit fails (must be strictly less)
+    ok 8 - PNG exactly at the 150 KB limit fails (must be strictly less)
+      ---
+      duration_ms: 76.728864
+      ...
+    1..8
+ok 9 - logo step: dry-run, apply, idempotency
+  ---
+  duration_ms: 602.725051
+  type: 'suite'
+  ...
+# Subtest: cli structure
+    # Subtest: --cdn-repo is required for logo
+    ok 1 - --cdn-repo is required for logo
+      ---
+      duration_ms: 72.280948
+      ...
+    # Subtest: --cdn-repo without crypto/ is rejected
+    ok 2 - --cdn-repo without crypto/ is rejected
+      ---
+      duration_ms: 71.098421
+      ...
+    # Subtest: "token" is a stub that refuses to run (no invented API calls)
+    ok 3 - "token" is a stub that refuses to run (no invented API calls)
+      ---
+      duration_ms: 73.296919
+      ...
+    # Subtest: "translation" is a stub that refuses to run (no invented API calls)
+    ok 4 - "translation" is a stub that refuses to run (no invented API calls)
+      ---
+      duration_ms: 73.324576
+      ...
+    # Subtest: "all" is a stub that refuses to run (no invented API calls)
+    ok 5 - "all" is a stub that refuses to run (no invented API calls)
+      ---
+      duration_ms: 75.397175
+      ...
+    1..5
+ok 10 - cli structure
+  ---
+  duration_ms: 365.759645
+  type: 'suite'
+  ...
+# Subtest: market: env validation (before anything else)
+    # Subtest: both missing
+    ok 1 - both missing
+      ---
+      duration_ms: 12.483495
+      ...
+    # Subtest: http rejected
+    ok 2 - http rejected
+      ---
+      duration_ms: 1.931961
+      ...
+    # Subtest: http loopback needs the test flag
+    ok 3 - http loopback needs the test flag
+      ---
+      duration_ms: 1.184946
+      ...
+    # Subtest: test flag does not allow non-loopback http
+    ok 4 - test flag does not allow non-loopback http
+      ---
+      duration_ms: 1.150356
+      ...
+    # Subtest: path rejected
+    ok 5 - path rejected
+      ---
+      duration_ms: 1.202309
+      ...
+    # Subtest: query rejected
+    ok 6 - query rejected
+      ---
+      duration_ms: 1.186712
+      ...
+    # Subtest: not a url
+    ok 7 - not a url
+      ---
+      duration_ms: 1.109832
+      ...
+    # Subtest: credentials in url
+    ok 8 - credentials in url
+      ---
+      duration_ms: 1.318864
+      ...
+    # Subtest: no csrftoken
+    ok 9 - no csrftoken
+      ---
+      duration_ms: 1.465516
+      ...
+    # Subtest: no sessionid
+    ok 10 - no sessionid
+      ---
+      duration_ms: 1.210761
+      ...
+    # Subtest: accepts https origin with or without trailing slash
+    ok 11 - accepts https origin with or without trailing slash
+      ---
+      duration_ms: 2.024027
+      ...
+    1..11
+ok 11 - market: env validation (before anything else)
+  ---
+  duration_ms: 27.802701
+  type: 'suite'
+  ...
+# Subtest: market: manifest validation (each rule; nothing sent)
+    # Subtest: missing status
+    ok 1 - missing status
+      ---
+      duration_ms: 17.445496
+      ...
+    # Subtest: bad status
+    ok 2 - bad status
+      ---
+      duration_ms: 3.801562
+      ...
+    # Subtest: bad side
+    ok 3 - bad side
+      ---
+      duration_ms: 2.773453
+      ...
+    # Subtest: is_prelaunch not bool
+    ok 4 - is_prelaunch not bool
+      ---
+      duration_ms: 2.927938
+      ...
+    # Subtest: slippage too low
+    ok 5 - slippage too low
+      ---
+      duration_ms: 2.738835
+      ...
+    # Subtest: slippage too high
+    ok 6 - slippage too high
+      ---
+      duration_ms: 2.31379
+      ...
+    # Subtest: slippage 5 decimals
+    ok 7 - slippage 5 decimals
+      ---
+      duration_ms: 2.656281
+      ...
+    # Subtest: slippage as string
+    ok 8 - slippage as string
+      ---
+      duration_ms: 4.718777
+      ...
+    # Subtest: currency not int
+    ok 9 - currency not int
+      ---
+      duration_ms: 2.545432
+      ...
+    # Subtest: currency <= 0
+    ok 10 - currency <= 0
+      ---
+      duration_ms: 2.524042
+      ...
+    # Subtest: base == quote
+    ok 11 - base == quote
+      ---
+      duration_ms: 2.145639
+      ...
+    # Subtest: duplicate pair
+    ok 12 - duplicate pair
+      ---
+      duration_ms: 2.051772
+      ...
+    # Subtest: base_token object needs contract
+    ok 13 - base_token object needs contract
+      ---
+      duration_ms: 2.909734
+      ...
+    # Subtest: base_token unknown key
+    ok 14 - base_token unknown key
+      ---
+      duration_ms: 7.449537
+      ...
+    # Subtest: unknown market key
+    ok 15 - unknown market key
+      ---
+      duration_ms: 2.510076
+      ...
+    # Subtest: unknown defaults key
+    ok 16 - unknown defaults key
+      ---
+      duration_ms: 3.073911
+      ...
+    # Subtest: defaults value invalid
+    ok 17 - defaults value invalid
+      ---
+      duration_ms: 2.11424
+      ...
+    # Subtest: empty markets
+    ok 18 - empty markets
+      ---
+      duration_ms: 2.660318
+      ...
+    # Subtest: neither tokens nor markets
+    ok 19 - neither tokens nor markets
+      ---
+      duration_ms: 1.408041
+      ...
+    # Subtest: market_defaults fills fields; the entry wins; explicit values are required somewhere
+    ok 20 - market_defaults fills fields; the entry wins; explicit values are required somewhere
+      ---
+      duration_ms: 78.07467
+      ...
+    # Subtest: logo still needs tokens[]; a markets-only manifest is fine for market
+    ok 21 - logo still needs tokens[]; a markets-only manifest is fine for market
+      ---
+      duration_ms: 2.407537
+      ...
+    1..21
+ok 12 - market: manifest validation (each rule; nothing sent)
+  ---
+  duration_ms: 152.154826
+  type: 'suite'
+  ...
+# Subtest: market: dry-run
+    # Subtest: prints the exact POST with secrets redacted and sends no POST
+    ok 1 - prints the exact POST with secrets redacted and sends no POST
+      ---
+      duration_ms: 15.510499
+      ...
+    1..1
+ok 13 - market: dry-run
+  ---
+  duration_ms: 15.655051
+  type: 'suite'
+  ...
+# Subtest: market: apply
+    # Subtest: first apply creates, re-run skips everything
+    ok 1 - first apply creates, re-run skips everything
+      ---
+      duration_ms: 47.816994
+      ...
+    # Subtest: pre-existing markets are skipped, including delisted and unavailable (default-status trap)
+    ok 2 - pre-existing markets are skipped, including delisted and unavailable (default-status trap)
+      ---
+      duration_ms: 13.893448
+      ...
+    # Subtest: duplicate-create error from the flash cookie is surfaced and later markets are not sent
+    ok 3 - duplicate-create error from the flash cookie is surfaced and later markets are not sent
+      ---
+      duration_ms: 16.725876
+      ...
+    # Subtest: a 403 (CSRF/Origin rejected) fails clearly
+    ok 4 - a 403 (CSRF/Origin rejected) fails clearly
+      ---
+      duration_ms: 17.143998
+      ...
+    1..4
+ok 14 - market: apply
+  ---
+  duration_ms: 95.989375
+  type: 'suite'
+  ...
+# Subtest: market: remote checks fail the whole batch before any POST
+    # Subtest: expired session (redirect to login) fails clearly, dry-run and apply
+    ok 1 - expired session (redirect to login) fails clearly, dry-run and apply
+      ---
+      duration_ms: 9.336991
+      ...
+    # Subtest: ambiguous autocomplete
+    ok 2 - ambiguous autocomplete
+      ---
+      duration_ms: 13.644807
+      ...
+    # Subtest: no autocomplete match
+    ok 3 - no autocomplete match
+      ---
+      duration_ms: 13.789329
+      ...
+    # Subtest: network filter excludes
+    ok 4 - network filter excludes
+      ---
+      duration_ms: 13.645295
+      ...
+    # Subtest: native_currency filter excludes
+    ok 5 - native_currency filter excludes
+      ---
+      duration_ms: 24.927755
+      ...
+    # Subtest: non-EVM address is case-sensitive
+    ok 6 - non-EVM address is case-sensitive
+      ---
+      duration_ms: 11.834677
+      ...
+    # Subtest: token id not found
+    ok 7 - token id not found
+      ---
+      duration_ms: 8.650465
+      ...
+    # Subtest: quote_contract_address required
+    ok 8 - quote_contract_address required
+      ---
+      duration_ms: 8.150137
+      ...
+    # Subtest: quote_contract_address forced empty
+    ok 9 - quote_contract_address forced empty
+      ---
+      duration_ms: 8.171241
+      ...
+    # Subtest: currency not offered by admin
+    ok 10 - currency not offered by admin
+      ---
+      duration_ms: 7.030638
+      ...
+    # Subtest: disambiguation by network or native_currency works; EVM contract is case-insensitive
+    ok 11 - disambiguation by network or native_currency works; EVM contract is case-insensitive
+      ---
+      duration_ms: 11.830772
+      ...
+    1..11
+ok 15 - market: remote checks fail the whole batch before any POST
+  ---
+  duration_ms: 131.822971
+  type: 'suite'
+  ...
+# Subtest: market: units
+    # Subtest: decodes Django CookieStorage messages (compressed, plain, quoted, deleted)
+    ok 1 - decodes Django CookieStorage messages (compressed, plain, quoted, deleted)
+      ---
+      duration_ms: 1.948444
+      ...
+    # Subtest: list parser falls back to the detail modal names when no option is selected
+    ok 2 - list parser falls back to the detail modal names when no option is selected
+      ---
+      duration_ms: 1.325523
+      ...
+    # Subtest: mock enforces CSRF: wrong token and wrong Origin are 403
+    ok 3 - mock enforces CSRF: wrong token and wrong Origin are 403
+      ---
+      duration_ms: 6.288256
+      ...
+    1..3
+ok 16 - market: units
+  ---
+  duration_ms: 9.772609
+  type: 'suite'
+  ...
+# Subtest: market: examples
+    # Subtest: examples/markets.example.yaml validates and only uses placeholder ids
+    ok 1 - examples/markets.example.yaml validates and only uses placeholder ids
+      ---
+      duration_ms: 4.082796
+      ...
+    1..1
+ok 17 - market: examples
+  ---
+  duration_ms: 4.239356
+  type: 'suite'
+  ...
+# Subtest: png reader
+    # Subtest: reads dimensions
+    ok 1 - reads dimensions
+      ---
+      duration_ms: 7.830451
+      ...
+    # Subtest: rejects non-PNG
+    ok 2 - rejects non-PNG
+      ---
+      duration_ms: 0.536115
+      ...
+    # Subtest: rejects truncated PNG
+    ok 3 - rejects truncated PNG
+      ---
+      duration_ms: 3.592502
+      ...
+    1..3
+ok 18 - png reader
+  ---
+  duration_ms: 13.172104
+  type: 'suite'
+  ...
+# Subtest: svg checks
+    # Subtest: accepts a clean svg
+    ok 1 - accepts a clean svg
+      ---
+      duration_ms: 11.794087
+      ...
+    # Subtest: accepts embedded data:image and \#fragment refs
+    ok 2 - accepts embedded data:image and \#fragment refs
+      ---
+      duration_ms: 1.066139
+      ...
+    # Subtest: rejects data:image/svg+xml
+    ok 3 - rejects data:image/svg+xml
+      ---
+      duration_ms: 0.805076
+      ...
+    # Subtest: rejects missing viewBox
+    ok 4 - rejects missing viewBox
+      ---
+      duration_ms: 0.351082
+      ...
+    # Subtest: rejects script
+    ok 5 - rejects script
+      ---
+      duration_ms: 3.345946
+      ...
+    # Subtest: rejects on* handlers
+    ok 6 - rejects on* handlers
+      ---
+      duration_ms: 0.656817
+      ...
+    # Subtest: rejects foreignObject
+    ok 7 - rejects foreignObject
+      ---
+      duration_ms: 0.425987
+      ...
+    # Subtest: rejects http href
+    ok 8 - rejects http href
+      ---
+      duration_ms: 0.32688
+      ...
+    # Subtest: rejects protocol-relative url() in <style>
+    ok 9 - rejects protocol-relative url() in <style>
+      ---
+      duration_ms: 0.627463
+      ...
+    # Subtest: rejects @import
+    ok 10 - rejects @import
+      ---
+      duration_ms: 0.609494
+      ...
+    # Subtest: rejects file: href
+    ok 11 - rejects file: href
+      ---
+      duration_ms: 0.399961
+      ...
+    # Subtest: rejects javascript: href
+    ok 12 - rejects javascript: href
+      ---
+      duration_ms: 0.373904
+      ...
+    # Subtest: rejects DOCTYPE/ENTITY
+    ok 13 - rejects DOCTYPE/ENTITY
+      ---
+      duration_ms: 0.133435
+      ...
+    # Subtest: rejects malformed XML
+    ok 14 - rejects malformed XML
+      ---
+      duration_ms: 0.289722
+      ...
+    # Subtest: rejects non-svg root
+    ok 15 - rejects non-svg root
+      ---
+      duration_ms: 0.34356
+      ...
+    1..15
+ok 19 - svg checks
+  ---
+  duration_ms: 22.249162
+  type: 'suite'
+  ...
+# Subtest: redact
+    # Subtest: masks secrets in text
+    ok 1 - masks secrets in text
+      ---
+      duration_ms: 0.315522
+      ...
+    1..1
+ok 20 - redact
+  ---
+  duration_ms: 0.414395
+  type: 'suite'
+  ...
+1..20
+# tests 147
+# suites 20
+# pass 147
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 3606.941513

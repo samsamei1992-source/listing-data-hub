@@ -1,0 +1,79 @@
+
+> listing-cli@1.0.0 demo-mock
+> tsx scripts/demo-mock.ts
+
+
+$ listing-cli market -m /tmp/demo-markets.yaml
+mode: dry-run  manifest: /tmp/demo-markets.yaml  tokens: 0  markets: 3
+GET http://127.0.0.1:34531/alpha/alpha-market/?base_currency=500&quote_currency=10 -> 200
+GET http://127.0.0.1:34531/alpha/alpha/token-detail/?id=11 -> 200
+GET http://127.0.0.1:34531/alpha/alpha-market/?base_currency=501&quote_currency=13 -> 200
+GET http://127.0.0.1:34531/alpha/alpha-token/autocomplete/?q=0x2222222222222222222222222222222222222222 -> 200
+GET http://127.0.0.1:34531/alpha/alpha-market/?base_currency=503&quote_currency=10 -> 200
+
+[dry-run] DemoCoin/Ether (500/10): would send
+POST http://127.0.0.1:34531/alpha/alpha-market/create/
+  Cookie: csrftoken=[REDACTED]; sessionid=[REDACTED]
+  Content-Type: application/x-www-form-urlencoded
+  X-CSRFToken: [REDACTED]
+  Referer: http://127.0.0.1:34531/alpha/alpha-market/
+  Origin: http://127.0.0.1:34531
+  User-Agent: listing-cli
+  body: csrfmiddlewaretoken=[REDACTED]&status=1&side=1&base_token=11&base_currency=500&quote_currency=10&quote_contract_address=&default_slippage_pct=1
+
+[dry-run] DupCoin/Tether (501/13): would send
+POST http://127.0.0.1:34531/alpha/alpha-market/create/
+  Cookie: csrftoken=[REDACTED]; sessionid=[REDACTED]
+  Content-Type: application/x-www-form-urlencoded
+  X-CSRFToken: [REDACTED]
+  Referer: http://127.0.0.1:34531/alpha/alpha-market/
+  Origin: http://127.0.0.1:34531
+  User-Agent: listing-cli
+  body: csrfmiddlewaretoken=[REDACTED]&status=1&is_prelaunch=on&side=2&base_token=13&base_currency=501&quote_currency=13&quote_contract_address=0xdAC17F958D2ee523a2206206994597C13D831ec7&default_slippage_pct=1
+
+TOKEN                    STEP    STATUS        DETAIL
+DemoCoin/Ether (500/10)  market  would-create  base_token=11 (Demo Token, native_currency=10) status=available side=both prelaunch=false slippage=1
+DupCoin/Tether (501/13)  market  would-create  base_token=13 ("13 - DUP (BSC)", native_currency=20) status=available side=buy_only prelaunch=true slippage=1
+Old/Ether (503/10)       market  skipped       exists: id=1 status=delisted side=closed base_token=11 network=Ethereum
+
+summary: created=0 would-create=2 skipped=1 failed=0
+(exit 0)  POSTs so far: 0
+
+$ listing-cli market -m /tmp/demo-markets.yaml --apply
+mode: APPLY  manifest: /tmp/demo-markets.yaml  tokens: 0  markets: 3
+GET http://127.0.0.1:34531/alpha/alpha-market/?base_currency=500&quote_currency=10 -> 200
+GET http://127.0.0.1:34531/alpha/alpha/token-detail/?id=11 -> 200
+GET http://127.0.0.1:34531/alpha/alpha-market/?base_currency=501&quote_currency=13 -> 200
+GET http://127.0.0.1:34531/alpha/alpha-token/autocomplete/?q=0x2222222222222222222222222222222222222222 -> 200
+GET http://127.0.0.1:34531/alpha/alpha-market/?base_currency=503&quote_currency=10 -> 200
+POST http://127.0.0.1:34531/alpha/alpha-market/create/ -> 302 (Location: http://127.0.0.1:34531/alpha/alpha-market/)
+GET http://127.0.0.1:34531/alpha/alpha-market/?base_currency=500&quote_currency=10 -> 200
+POST http://127.0.0.1:34531/alpha/alpha-market/create/ -> 302 (Location: http://127.0.0.1:34531/alpha/alpha-market/)
+GET http://127.0.0.1:34531/alpha/alpha-market/?base_currency=501&quote_currency=13 -> 200
+
+TOKEN                    STEP    STATUS   DETAIL
+DemoCoin/Ether (500/10)  market  created  id=2 [success] بازار با موفقیت ایجاد شد.
+DupCoin/Tether (501/13)  market  created  id=3 [success] بازار با موفقیت ایجاد شد.
+Old/Ether (503/10)       market  skipped  exists: id=1 status=delisted side=closed base_token=11 network=Ethereum
+
+summary: created=2 would-create=0 skipped=1 failed=0
+(exit 0)  POSTs so far: 2
+
+$ listing-cli market -m /tmp/demo-markets.yaml --apply
+mode: APPLY  manifest: /tmp/demo-markets.yaml  tokens: 0  markets: 3
+GET http://127.0.0.1:34531/alpha/alpha-market/?base_currency=500&quote_currency=10 -> 200
+GET http://127.0.0.1:34531/alpha/alpha-market/?base_currency=501&quote_currency=13 -> 200
+GET http://127.0.0.1:34531/alpha/alpha-market/?base_currency=503&quote_currency=10 -> 200
+
+TOKEN                    STEP    STATUS   DETAIL
+DemoCoin/Ether (500/10)  market  skipped  exists: id=2 status=available side=both_side base_token=11 network=Ethereum
+DupCoin/Tether (501/13)  market  skipped  exists: id=3 status=available side=buy_only base_token=13 network=BSC
+Old/Ether (503/10)       market  skipped  exists: id=1 status=delisted side=closed base_token=11 network=Ethereum
+
+summary: created=0 would-create=0 skipped=3 failed=0
+(exit 0)  POSTs so far: 2
+
+$ listing-cli market -m /tmp/demo-markets.yaml   # session expired
+mode: dry-run  manifest: /tmp/demo-markets.yaml  tokens: 0  markets: 3
+market step aborted; nothing sent: session expired or not staff: refresh ADMIN_COOKIE (list returned 302 -> /accounts/login/?next=%2Falpha%2Falpha-market%2F%3Fbase_currency%3D500%26quote_currency%3D10)
+(exit 1)
