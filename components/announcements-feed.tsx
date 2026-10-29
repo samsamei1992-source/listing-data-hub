@@ -41,6 +41,7 @@ const KIND_OPTIONS: { value: AnnouncementKind | "any"; label: string }[] = [
   { value: "futures", label: "Futures" },
   { value: "deposit_withdrawal", label: "Deposit & withdrawal" },
   { value: "market_change", label: "Market change" },
+  { value: "pair_removal", label: "Pair removal" },
   { value: "rebrand", label: "Rebrand" },
   { value: "other", label: "Other" },
 ];
@@ -51,6 +52,7 @@ const KIND_VARIANT = {
   rebrand: "default",
   deposit_withdrawal: "default",
   market_change: "outline",
+  pair_removal: "outline",
   listing: "secondary",
   other: "secondary",
 } as const;

@@ -5,9 +5,9 @@ import type { AnnouncementCategory } from "./rules";
 const CATEGORIES = new Set<AnnouncementCategory>(["delisting", "rebrand", "market_change", "listing", "other"]);
 
 /** Grouping the page offers. Deposit and market change are separate. */
-export type AnnouncementKind = "listing" | "delisting" | "futures" | "deposit_withdrawal" | "market_change" | "rebrand" | "other";
+export type AnnouncementKind = "listing" | "delisting" | "futures" | "deposit_withdrawal" | "market_change" | "rebrand" | "pair_removal" | "other";
 
-const KINDS = new Set<AnnouncementKind>(["listing", "delisting", "futures", "deposit_withdrawal", "market_change", "rebrand", "other"]);
+const KINDS = new Set<AnnouncementKind>(["listing", "delisting", "futures", "deposit_withdrawal", "market_change", "rebrand", "pair_removal", "other"]);
 
 const KIND_LABEL: Record<AnnouncementKind, string> = {
   listing: "Listing",
@@ -16,12 +16,14 @@ const KIND_LABEL: Record<AnnouncementKind, string> = {
   deposit_withdrawal: "Deposit & withdrawal",
   market_change: "Market change",
   rebrand: "Rebrand",
+  pair_removal: "Pair removal",
   other: "Other",
 };
 
 export function announcementKindOf(category: string, subcategory: string | null): AnnouncementKind {
   const presented = category === "market_condition" ? "market_change" : category;
   const sub = subcategory ?? "";
+  if (sub === "pair_removal") return "pair_removal";
   if (sub === "futures_delisting") return "futures";
   if ((DEPOSIT_SUBCATEGORIES as readonly string[]).includes(sub)) return "deposit_withdrawal";
   if (presented === "listing") return "listing";
@@ -39,7 +41,7 @@ export function announcementKindLabel(category: string, subcategory: string | nu
 export function announcementDetailLabel(category: string, subcategory: string | null): string | null {
   if (!subcategory) return null;
   const kind = announcementKindOf(category, subcategory);
-  if (kind === "deposit_withdrawal" || kind === "futures" || kind === "listing") return null;
+  if (kind === "deposit_withdrawal" || kind === "futures" || kind === "listing" || kind === "pair_removal") return null;
   if (subcategory === "delisting" || subcategory === "rebrand") return null;
   return subcategory.replaceAll("_", " ");
 }
@@ -91,7 +93,9 @@ export function announcementKindClause(kind: AnnouncementKind): string {
     case "deposit_withdrawal":
       return `a.subcategory IN (${deposit})`;
     case "market_change":
-      return `a.category = 'market_condition' AND COALESCE(a.subcategory, '') NOT IN (${deposit})`;
+      return `a.category = 'market_condition' AND COALESCE(a.subcategory, '') NOT IN (${deposit}, 'pair_removal')`;
+    case "pair_removal":
+      return "a.subcategory = 'pair_removal'";
     case "rebrand":
       return "a.category = 'rebrand'";
     case "other":

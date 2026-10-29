@@ -1,5 +1,7 @@
 import { CollectError, HTTP_TIMEOUT_MS, arr, getJson, obj, text } from "../collector/http";
-import { classifyAnnouncement } from "./classify";
+import { bybitArticleUrl, fetchBinanceExcerpt, fetchBybitExcerpt, fetchOurbitExcerpt } from "./bodies";
+import { classifyAnnouncement, outOfScopeTitle } from "./classify";
+import { excerptIsTitleOnly } from "./excerpts";
 import { fetchLbankExcerpt, plainLbankBody } from "./lbank";
 import { excerptOf, isoTime, metaContent, msTime, plainText } from "./text";
 import type { AnnouncementSource, PageBatch, RawNotice } from "./types";
@@ -77,6 +79,19 @@ async function getText(url: string): Promise<string> {
   return response.text();
 }
 
+async function attachBody(made: RawNotice | null, load: (() => Promise<string | null>) | null): Promise<RawNotice | null> {
+  if (!made || !load || outOfScopeTitle(made.title)) return made;
+  const thin = excerptIsTitleOnly(made.title, made.excerpt);
+  if (!thin && /UTC/i.test(made.excerpt)) return made;
+  try {
+    const excerpt = await load();
+    if (excerpt) made.excerpt = excerpt;
+  } catch {
+    // The list blurb stays when the article body cannot be read.
+  }
+  return made;
+}
+
 async function binanceCatalog(catalogId: number, page: number): Promise<PageBatch> {
   const payload = await announcementJson(
     "https://www.binance.com/bapi/composite/v1/public/cms/article/list/query",
@@ -84,18 +99,22 @@ async function binanceCatalog(catalogId: number, page: number): Promise<PageBatc
   );
   const catalog = obj(arr(obj(obj(payload).data).catalogs)[0]);
   const articles = arr(catalog.articles);
-  const notices = articles.flatMap((item) => {
+  const notices = [];
+  for (const item of articles) {
     const row = obj(item);
     const code = text(row.code);
-    const made = notice({
-      exchange: "Binance",
-      sourceUrl: code ? `https://www.binance.com/en/support/announcement/${code}` : "",
-      title: text(row.title),
-      publishedAt: msTime(row.releaseDate),
-      sourceCategory: text(catalog.catalogName),
-    });
-    return made ? [made] : [];
-  });
+    const made = await attachBody(
+      notice({
+        exchange: "Binance",
+        sourceUrl: code ? `https://www.binance.com/en/support/announcement/${code}` : "",
+        title: text(row.title),
+        publishedAt: msTime(row.releaseDate),
+        sourceCategory: text(catalog.catalogName),
+      }),
+      code ? () => fetchBinanceExcerpt(code) : null,
+    );
+    if (made) notices.push(made);
+  }
   const total = Number(catalog.total ?? 0);
   return { notices, hasMore: Number.isFinite(total) && page * PAGE < total };
 }
@@ -160,17 +179,23 @@ async function bybitType(type: string, page: number): Promise<PageBatch> {
         limit: PAGE,
       });
       const result = obj(obj(payload).result);
-      const notices = arr(result.list).flatMap((item) => {
+      const notices = [];
+      for (const item of arr(result.list)) {
         const row = obj(item);
-        const made = notice({
-          exchange: "Bybit",
-          sourceUrl: text(row.url),
-          title: text(row.title),
-          publishedAt: msTime(row.publishTime || row.dateTimestamp),
-          excerpt: text(row.description),
-        });
-        return made ? [made] : [];
-      });
+        const sourceUrl = text(row.url);
+        const articleUrl = bybitArticleUrl(sourceUrl);
+        const made = await attachBody(
+          notice({
+            exchange: "Bybit",
+            sourceUrl,
+            title: text(row.title),
+            publishedAt: msTime(row.publishTime || row.dateTimestamp),
+            excerpt: text(row.description),
+          }),
+          articleUrl ? () => fetchBybitExcerpt(articleUrl) : null,
+        );
+        if (made) notices.push(made);
+      }
       const total = Number(result.total ?? 0);
       return { notices, hasMore: page * PAGE < total };
     } catch (error) {
@@ -240,17 +265,21 @@ async function ourbitSection(sectionId: string, page: number): Promise<PageBatch
   );
   const data = obj(obj(payload).data);
   const results = arr(data.results);
-  const notices = results.flatMap((item) => {
+  const notices = [];
+  for (const item of results) {
     const row = obj(item);
     const id = text(row.id);
-    const made = notice({
-      exchange: "Ourbit",
-      sourceUrl: id ? `https://www.ourbit.com/support/articles/${id}` : "",
-      title: text(row.title),
-      publishedAt: isoTime(row.createdAt) ?? msTime(row.createdAt),
-    });
-    return made ? [made] : [];
-  });
+    const made = await attachBody(
+      notice({
+        exchange: "Ourbit",
+        sourceUrl: id ? `https://www.ourbit.com/support/articles/${id}` : "",
+        title: text(row.title),
+        publishedAt: isoTime(row.createdAt) ?? msTime(row.createdAt),
+      }),
+      id ? () => fetchOurbitExcerpt(id) : null,
+    );
+    if (made) notices.push(made);
+  }
   const pageCount = Number(data.pageCount ?? 0);
   return { notices, hasMore: page < pageCount };
 }

@@ -56,9 +56,22 @@ export function classificationFromSource(sourceCategory: string | null | undefin
 
 export function classifyAnnouncement(title: string, excerpt = "", sourceCategory?: string | null): Classification {
   if (outOfScopeTitle(title)) return { category: "other", subcategory: null };
-  const fromTitle = classifyTitle(title, excerpt);
+  const fromTitle = classifyTitle(title, "");
+  const fromAll = excerpt.trim() ? classifyTitle(title, excerpt) : fromTitle;
+  // A merger, swap, or migration in the title or the body stays a rebrand, even when the title is a deposit halt.
+  if (fromAll.subcategory === "token_swap" || fromAll.subcategory === "rename") return fromAll;
+  // "Delist X" in the title and "spot" in the body is still a spot delisting.
+  if (
+    fromTitle.category === "delisting" &&
+    fromTitle.subcategory === "delisting" &&
+    fromAll.category === "delisting" &&
+    fromAll.subcategory !== "delisting"
+  ) {
+    return fromAll;
+  }
   if (fromTitle.category !== "other") return fromTitle;
-  return classificationFromSource(sourceCategory) ?? fromTitle;
+  if (fromAll.category !== "other") return fromAll;
+  return classificationFromSource(sourceCategory) ?? fromAll;
 }
 
 export function languageOf(text: string): "fa" | "en" {

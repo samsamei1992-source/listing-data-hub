@@ -1,7 +1,7 @@
 import { storedAnnouncementCategory } from "./category";
 import { getPool } from "../db";
 import { languageOf, outOfScopeTitle } from "./classify";
-import { sharedExcerptIds } from "./excerpts";
+import { excerptRefreshIds } from "./excerpts";
 import { planAnnouncementTag, type PlannedTag, type RetagExample } from "./retag";
 import { preferDelistings } from "../v3/delist";
 import { attachRunSources } from "../v3/runs";
@@ -110,7 +110,7 @@ export async function finishAnnouncementRun(
   }
 }
 
-export type ExcerptLookup = (row: { url: string; title: string; excerpt: string | null }) => Promise<
+export type ExcerptLookup = (row: { url: string; exchange: string; title: string; excerpt: string | null }) => Promise<
   { excerpt: string } | { error: string } | null
 >;
 
@@ -199,9 +199,9 @@ export async function retagStored(options: {
   };
   const refreshed = new Map<string, string>();
   if (options.fetchExcerpt) {
-    const shared = sharedExcerptIds(rows.rows);
+    const refresh = excerptRefreshIds(rows.rows);
     for (const row of rows.rows) {
-      if (!shared.has(row.id)) continue;
+      if (!refresh.has(row.id)) continue;
       let result: { excerpt: string } | { error: string } | null;
       try {
         result = await options.fetchExcerpt(row);

@@ -23,6 +23,24 @@ ALTER TABLE v3.run ADD COLUMN IF NOT EXISTS error text;
 
 ALTER TABLE v3.announcement ADD COLUMN IF NOT EXISTS source_category text;
 
+CREATE TABLE IF NOT EXISTS v3.telegram_post (
+  announcement_id bigint PRIMARY KEY REFERENCES v3.announcement(id) ON DELETE CASCADE,
+  chat_id         text NOT NULL,
+  message_id      bigint,
+  posted_at       timestamptz,
+  status          text NOT NULL CHECK (status IN ('pending', 'sent', 'error')),
+  error           text
+);
+
+CREATE TABLE IF NOT EXISTS v3.telegram_state (
+  id             boolean PRIMARY KEY DEFAULT true CHECK (id),
+  window_start   timestamptz,
+  window_end     timestamptz,
+  backfill_done  boolean NOT NULL DEFAULT false,
+  last_note      text,
+  last_run_at    timestamptz
+);
+
 CREATE TABLE IF NOT EXISTS v3.rango_token (
   blockchain  text NOT NULL,
   address     text NOT NULL,

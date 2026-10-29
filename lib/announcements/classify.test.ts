@@ -27,7 +27,9 @@ test("english and persian delistings stay out of the futures market type", () =>
   assert.equal(classifyAnnouncement("Binance Futures Will Delist PTBUSDT Perpetual Contracts").category, "delisting");
   assert.equal(classifyAnnouncement("Binance Futures Will Delist PTBUSDT Perpetual Contracts").subcategory, "futures_delisting");
   assert.equal(classifyAnnouncement("حذف (دی‌لیست شدن) Storj").category, "delisting");
-  assert.equal(classifyAnnouncement("Notice of Removal of Spot Trading Pairs - 2026-10-23").category, "delisting");
+  assert.equal(classifyAnnouncement("Notice of Removal of Spot Trading Pairs - 2026-10-23").category, "market_change");
+  assert.equal(classifyAnnouncement("Notice of Removal of Spot Trading Pairs - 2026-10-23").subcategory, "pair_removal");
+  assert.equal(announcementKindLabel("market_condition", "pair_removal"), "Pair removal");
 });
 
 test("rebrands, halts, and leverage are not delistings", () => {
@@ -92,6 +94,8 @@ test("the default filter is every source, limited to tokens on a Nobitex market"
   assert.match(announcementKindClause("deposit_withdrawal"), /wallet_maintenance/);
   assert.match(announcementKindClause("deposit_withdrawal"), /network_upgrade/);
   assert.match(announcementKindClause("market_change"), /market_condition/);
+  assert.match(announcementKindClause("market_change"), /pair_removal/);
+  assert.equal(announcementKindClause("pair_removal"), "a.subcategory = 'pair_removal'");
   assert.equal(announcementKindClause("other").includes("market_condition"), false);
   const maintenanceAlias = parseAnnouncementQuery(new URLSearchParams("kind=maintenance&all=1"));
   assert.equal(maintenanceAlias.kind, "deposit_withdrawal");
@@ -398,4 +402,113 @@ test("an LBank body file is the excerpt, and a reused summary is shared", () => 
     { id: "3", excerpt: "Dear LBank users, LBank has suspended the deposit and withdrawal of AIA-BEP20 at 10:15 on October 27, 2026 (UTC)." },
   ]);
   assert.deepEqual([...shared].sort(), ["1", "2"]);
+});
+
+test("a body links explicit bases only, and a pair removal or a token merge does not become a delisting", () => {
+  const book = new Set([
+    "ETH", "BTC", "AVNT", "USDT", "USDC", "USDS", "USD1", "BBSOL", "SOL", "BANK", "PLC", "CAD", "CHF", "GBP",
+    "HBAR", "AERO", "TIA", "VELODROME", "SPAX", "ONDO", "SPCXON",
+  ]);
+  const removal = planAnnouncementTag(
+    "Notice of Removal of Margin Trading Pairs - 2026-10-30",
+    "The following pairs will be removed: ETH/USDS, BTC/USDS, AVNT/U. Settlement uses USDT and USDC. Bank of America and Seagate Technology Holdings PLC. CAD/CHF and GBP.",
+    book,
+  );
+  assert.equal(removal.category, "market_condition");
+  assert.equal(removal.subcategory, "pair_removal");
+  assert.deepEqual(removal.tokens.map((hit) => hit.canonical), []);
+  const titled = planAnnouncementTag("Notice of Removal of Spot Trading Pairs ETH/USDS and AVNT/U", "", book);
+  assert.equal(titled.subcategory, "pair_removal");
+  assert.deepEqual(titled.tokens.map((hit) => hit.canonical), []);
+
+  const network = planAnnouncementTag(
+    "Bybit to End Token Deposits and Withdrawals via Select Networks",
+    "USDC and USDT deposits on Hedera Network (HBAR) will stop at 2026-11-6 08:00 (UTC). Ethereum (ERC20) network is unaffected.",
+    book,
+  );
+  assert.equal(network.subcategory, "deposit_withdrawal");
+  assert.equal(network.tokens.some((hit) => ["HBAR", "ETH", "USDT", "USDC"].includes(hit.canonical)), false);
+
+  const merge = planAnnouncementTag(
+    "Binance Will Support the Velodrome Finance (VELODROME) Token Merge to Aerodrome (AERO) and the AERO Contract Swap",
+    "VELODROME will be delisted. Binance will remove VELODROME deposits after the merge into AERO.",
+    book,
+  );
+  assert.equal(merge.category, "rebrand");
+  assert.equal(merge.subcategory, "token_swap");
+  assert.deepEqual(merge.tokens.map((hit) => hit.canonical).sort(), ["AERO", "VELODROME"]);
+  assert.equal(merge.tokens.every((hit) => hit.matchConfidence === "high"), true);
+
+  const spax = planAnnouncementTag(
+    "Ourbit to Support the SpaceX (SPAX) Token Swap to SpaceX (Ondo Tokenized) (SPCXON)",
+    "The old SPAX token will be delisted and Ourbit will remove it from spot.",
+    book,
+  );
+  assert.equal(spax.category, "rebrand");
+  assert.equal(spax.subcategory, "token_swap");
+  assert.equal(spax.tokens.find((hit) => hit.canonical === "SPAX")?.matchConfidence, "high");
+
+  const mentioned = planAnnouncementTag(
+    "Wallet maintenance for an unnamed window",
+    "Deposits of (TIA) and AEROUSDT pause. SOL/USDT continues. XXX/SOL is quoted in SOL. USD1 and BBSOL settle the book.",
+    book,
+  );
+  assert.equal(mentioned.tokens.find((hit) => hit.canonical === "TIA")?.matchConfidence, "medium");
+  assert.equal(mentioned.tokens.find((hit) => hit.canonical === "AERO")?.matchConfidence, "medium");
+  assert.equal(mentioned.tokens.find((hit) => hit.canonical === "SOL")?.matchConfidence, "medium");
+  assert.equal(mentioned.tokens.some((hit) => ["USDT", "USD1", "BBSOL"].includes(hit.canonical)), false);
+
+  const pairs = planAnnouncementTag("Bitunix to Delist spot markets", "Remove ETH/USDS and keep the asset listed.", book);
+  assert.equal(pairs.category, "delisting");
+  assert.deepEqual(pairs.tokens.map((hit) => hit.canonical), ["ETH"]);
+  assert.equal(pairs.tokens[0]?.matchConfidence, "medium");
+
+  const many = Array.from({ length: 18 }, (_, index) => `X${String(index).padStart(2, "0")}USDT`);
+  const wide = new Set(many.map((item) => item.slice(0, -4)));
+  const bulk = planAnnouncementTag("Adjustment to Risk Limits of the book", many.join(", "), wide);
+  assert.equal(bulk.subcategory, "leverage");
+  assert.equal(bulk.tokens.length, 0);
+});
+
+test("a deposit title stays a rebrand when the body names a token merger", () => {
+  const planned = planAnnouncementTag(
+    "LBank has suspended Deposit and Withdrawal of STG",
+    "STG is undergoing a token merger into ZRO. Deposits stay closed until the merger completes.",
+    new Set(["STG", "ZRO"]),
+  );
+  assert.equal(planned.category, "rebrand");
+  assert.equal(planned.subcategory, "token_swap");
+  assert.equal(planned.tokens.find((hit) => hit.canonical === "STG")?.matchConfidence, "high");
+  assert.ok(planned.tokens.some((hit) => hit.canonical === "ZRO"));
+});
+
+test("a delist title keeps spot when the body is about spot", () => {
+  const spot = planAnnouncementTag("Bybit will delist ABC and DEF", "These spot trading pairs will no longer be available.", new Set(["ABC", "DEF"]));
+  assert.equal(spot.category, "delisting");
+  assert.equal(spot.subcategory, "spot_delisting");
+  const futures = planAnnouncementTag(
+    "Bybit Futures Will Delist ABC Perpetual Contracts",
+    "The mark price uses the spot index.",
+    new Set(["ABC"]),
+  );
+  assert.equal(futures.subcategory, "futures_delisting");
+});
+
+test("bybit alpha settlement lists and a glued chain ticker are not assets", () => {
+  const book = new Set(["SOL", "PEPE", "BERA", "HBAR", "TIA"]);
+  const alpha = planAnnouncementTag(
+    "Bybit Alpha will delist several tokens",
+    "Settlement currencies: USDT, USDC, SOL. The memecoin (SOL) is not Solana. (PEPE) is delisted.",
+    book,
+  );
+  assert.equal(alpha.tokens.some((hit) => hit.canonical === "SOL"), false);
+  assert.equal(alpha.tokens.some((hit) => hit.canonical === "PEPE"), true);
+  const network = planAnnouncementTag(
+    "Bybit to End Token Deposits and Withdrawals via Select Networks",
+    "Assets on Berachain(BERA) and Hedera Network (HBAR) pause. (TIA) on that network is paused.",
+    book,
+  );
+  assert.equal(network.tokens.some((hit) => hit.canonical === "BERA"), false);
+  assert.equal(network.tokens.some((hit) => hit.canonical === "HBAR"), false);
+  assert.equal(network.tokens.find((hit) => hit.canonical === "TIA")?.matchConfidence, "medium");
 });

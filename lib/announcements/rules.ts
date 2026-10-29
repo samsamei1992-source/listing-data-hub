@@ -40,6 +40,20 @@ export const RULES: AnnouncementRule[] = [
     any: ["اسپات"],
   },
   {
+    category: "market_change",
+    subcategory: "pair_removal",
+    any: [
+      "removal of spot trading pairs",
+      "removal of margin trading pairs",
+      "removal of spot pairs",
+      "removal of margin pairs",
+      "remove spot trading pairs",
+      "remove margin trading pairs",
+      "spot trading pairs will be removed",
+      "margin trading pairs will be removed",
+    ],
+  },
+  {
     category: "delisting",
     subcategory: "delisting",
     any: [
@@ -67,6 +81,10 @@ export const RULES: AnnouncementRule[] = [
     any: [
       "token swap",
       "token merge",
+      "token merger",
+      "merger into",
+      "merge into",
+      "merged into",
       "token migration",
       "contract swap",
       "smart contract swap",

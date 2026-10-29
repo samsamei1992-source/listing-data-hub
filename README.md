@@ -88,12 +88,14 @@ Production deploys from `main`. On the Vercel project, set `DATABASE_URL` and `C
 | `CRON_SECRET` | yes | Shared secret. Vercel sends `Authorization: Bearer <CRON_SECRET>` on the cron request. The route rejects the call when this is unset or the header does not match. |
 | `BYBIT_API_KEY` | no | Bybit v5 key. Spot and linear work without it. Alpha's documented list does not. |
 | `BYBIT_API_SECRET` | no | HMAC secret paired with `BYBIT_API_KEY`. |
+| `TELEGRAM_BOT_TOKEN` | no | Bot token for the Nobitex-token announcement channel. If this or the channel id is empty, `GET /api/cron/telegram` records a skip and does not send. |
+| `TELEGRAM_CHANNEL_ID` | no | `@channelname` or a numeric id such as `-100…`. |
 
 `DATABASE_URL` must be available to the Vercel build, which is the default, not a runtime-only variable. `vercel-build` ensures schema `v3` and, when `v3.listing` is empty, loads `data/tokens.csv`. The same ensure runs again at the start of `GET /api/cron`. Both steps are safe to repeat. A Neon pooled URL with `sslmode=require` is supported; `channel_binding=require` is stripped because `pg` cannot combine it with unverified TLS.
 
 `READ_SCHEMA` and `V3_MIGRATION_DATABASE_URL` are unused. Remove them from the Vercel project after this code is the production deployment. The archive of the old public tables, and the rollback at each step, is in `docs/data-model-v3/MIGRATION.md`.
 
-`vercel.json` schedules `GET /api/cron` every day at 04:20 UTC (`20 4 * * *`), `GET /api/cron/networks` at 04:40 UTC, and `GET /api/cron/announcements` at 05:10 UTC. The jobs are spaced so they do not share one 60 second budget. The project region is `fra1`, and the functions set `maxDuration` to 60 seconds. Listing sources run in parallel, each with its own timeout, so one blocked host does not consume the whole budget. A full collect from a blocked region finished in about 24 seconds, inside that limit. Bybit pagination from Frankfurt can take longer. If the function is still running at 60 seconds, Vercel stops it and an open database transaction rolls back. Hobby plans cannot raise the limit. On a plan that allows a longer function, raise `maxDuration` in `vercel.json` and on the route together.
+`vercel.json` schedules `GET /api/cron` every day at 04:20 UTC (`20 4 * * *`), `GET /api/cron/networks` at 04:40 UTC, `GET /api/cron/announcements` at 05:10 UTC, and `GET /api/cron/telegram` at 05:25 UTC. Announcements are collected once a day. Hobby cron expressions cannot run more than once a day; a plan that allows tighter crons can move the telegram job to hourly (`25 * * * *`) so a capped batch continues the same day. The jobs are spaced so they do not share one 60 second budget. The project region is `fra1`, and the functions set `maxDuration` to 60 seconds. Listing sources run in parallel, each with its own timeout, so one blocked host does not consume the whole budget. A full collect from a blocked region finished in about 24 seconds, inside that limit. Bybit pagination from Frankfurt can take longer. If the function is still running at 60 seconds, Vercel stops it and an open database transaction rolls back. Hobby plans cannot raise the limit. On a plan that allows a longer function, raise `maxDuration` in `vercel.json` and on the route together.
 
 Crons write schema `v3` in the same request that fetched the data. There is no second refresh and no pooler refusal. A collect that is still inside the 60 second limit is the whole job. If the function is killed mid-transaction, that transaction rolls back. Frozen `alpha_batch_item` rows are not rewritten by the listing cron. `npm run db:migrate-v3` has been removed: a full copy from `public` is not a repair once `public` is no longer the source. An empty database gets reference rows from `ensureV3` and then fills forward from the crons. It does not reconstruct historical `first_seen_on`.
 
@@ -101,6 +103,13 @@ Announcements are a third daily job, not every six hours, because Hobby plans al
 
 ```bash
 curl -H "Authorization: Bearer $CRON_SECRET" "https://<their-domain>/api/cron/announcements"
+```
+
+`GET /api/cron/telegram` runs at 05:25 UTC, after that collect. It posts English announcements from other exchanges that have a high-confidence link to an asset on an active Nobitex spot, margin, or convert market. The first run sends the previous 7 days, oldest first, then only newer ones. A run sends at most 12 messages, about 3.2 seconds apart, and the next day continues the rest. Preview without sending:
+
+```bash
+npx tsx scripts/telegram-preview.ts
+npx tsx scripts/telegram-preview.ts --send
 ```
 
 The same fallback applies to networks:

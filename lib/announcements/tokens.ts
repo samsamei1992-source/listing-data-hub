@@ -11,8 +11,15 @@ export type TokenHit = {
   matchConfidence: TokenConfidence;
 };
 
-const QUOTES = ["USDT", "USDC", "FDUSD", "USD", "BTC", "ETH", "BNB", "IRT", "TMN", "RLS", "IRR", "TRY", "EUR"];
-const FIAT = new Set(["USD", "IRT", "TMN", "RLS", "IRR", "TRY", "EUR"]);
+const QUOTES = ["USDT", "USDC", "USDS", "USD1", "BBSOL", "FDUSD", "BUSD", "USD", "BTC", "ETH", "BNB", "SOL", "IRT", "TMN", "RLS", "IRR", "TRY", "EUR", "GBP", "CAD", "CHF", "U"];
+const GLUED_QUOTES = ["USD1", "USDS", "USDT", "USDC", "BBSOL", "FDUSD", "BUSD", "USD"];
+const FIAT = new Set(["USD", "IRT", "TMN", "RLS", "IRR", "TRY", "EUR", "GBP", "CAD", "CHF", "JPY", "AUD", "CNY", "UAH", "RUB", "BRL", "KRW"]);
+
+/** Stables, fiat, and company suffixes. A base such as ETH in ETH/USDS is still the asset. SOL is only excluded when it is the quote. */
+const QUOTE_ONLY = new Set(["USDT", "USDC", "USDS", "USD1", "BBSOL", "FDUSD", "BUSD", "USD", "PLC", "INC", "LTD", "CORP", ...FIAT]);
+
+/** A bulk Bybit or Binance table. Keep a short explicit list; drop the rest. */
+const BODY_LINK_CAP = 15;
 
 /** Title-case project names in brackets, such as (Gensyn) or (Crypto Burger). All-caps GENSYN stays a ticker. */
 const NOISE = new Set(["BASED", "STANDARD", "TRADE", "GOLD", "BURGER", "GENSYN", "RONIN", "INU"]);
@@ -28,7 +35,6 @@ const STOP = new Set([
   "THANKS", "ALSO", "ONLY", "NOTES",
 ]);
 
-const STABLES = ["USDT", "USDC", "FDUSD", "BUSD", "USD"];
 const UNIT_WORDS = "value|amount|price|margin|limit|volume|fee|settlement";
 
 /** Right-hand side of TICKER-CHAIN. The token is the left side. */
@@ -116,29 +122,54 @@ function looseAllCaps(symbol: string): boolean {
   return GENERIC.has(symbol) || STOP.has(symbol) || FIAT.has(symbol);
 }
 
-/** Trading pairs name the base. The quote (USDT in XXXUSDT or XXX/USDT) is not a second asset. BTC/ETH/BNB are not stripped off a glued ticker such as PUMPBTC. */
-function takeQuotePairs(hits: Map<string, TokenHit>, known: Set<string>, text: string, market: string | null): string {
-  const quoteGroup = QUOTES.join("|");
-  const stableGroup = STABLES.join("|");
+function quoteGroup(): string {
+  return [...QUOTES].sort((a, b) => b.length - a.length).join("|");
+}
+
+function gluedGroup(): string {
+  return [...GLUED_QUOTES].sort((a, b) => b.length - a.length).join("|");
+}
+
+/**
+ * Trading pairs name the base. The quote (USDT in XXXUSDT or XXX/USDT) is not a second asset.
+ * BTC/ETH/BNB/SOL are not stripped off a glued ticker such as PUMPBTC.
+ * A margin or spot pair removal names the market, not an asset being delisted, so `link` stays false.
+ */
+function takeQuotePairs(
+  hits: Map<string, TokenHit>,
+  known: Set<string>,
+  text: string,
+  market: string | null,
+  confidence: TokenConfidence,
+  link: boolean,
+): string {
   const rememberBase = (base: string) => {
     const token = base.toUpperCase();
-    if (token && !FIAT.has(token)) remember(hits, known, token, market, "high");
+    if (!link || !token || FIAT.has(token) || QUOTE_ONLY.has(token)) return;
+    remember(hits, known, token, market, confidence);
   };
-  const separated = text.replace(new RegExp(`\\b([A-Z0-9]{2,15})[_/-](${quoteGroup})\\b`, "gi"), (full, base: string) => {
+  const separated = text.replace(new RegExp(`\\b([A-Z0-9]{2,15})[_/-](${quoteGroup()})\\b`, "gi"), (full, base: string) => {
     rememberBase(base);
     return " ".repeat(full.length);
   });
-  return separated.replace(new RegExp(`\\b([A-Z0-9]{1,15})(${stableGroup})\\b`, "gi"), (full, base: string, suffix: string) => {
+  return separated.replace(new RegExp(`\\b([A-Z0-9]{1,15})(${gluedGroup()})\\b`, "gi"), (full, base: string, suffix: string) => {
     const whole = full.toUpperCase();
     const token = base.toUpperCase();
     const quote = suffix.toUpperCase();
-    if (QUOTES.includes(whole) || (STABLES as readonly string[]).includes(whole)) return full;
+    if (QUOTES.includes(whole) || (GLUED_QUOTES as readonly string[]).includes(whole)) return full;
     if (known.has(whole) || known.has(canonicalBase(whole))) return full;
     // TUSD, PYUSD, and RLUSD end in USD and would otherwise leave a 1-2 letter scrap.
     if (quote === "USD" && token.length <= 2) return full;
     rememberBase(base);
     return " ".repeat(full.length);
   });
+}
+
+/** More than 15 comma-separated tickers is a bulk table, not a notice about those assets. */
+function maskLongLists(text: string): string {
+  const piece = "[A-Z][A-Z0-9]{0,14}(?:[/][A-Z][A-Z0-9]{0,14})?";
+  const list = new RegExp(`\\b${piece}(?:\\s*[,，、]\\s*${piece}){${BODY_LINK_CAP},}\\b`, "g");
+  return text.replace(list, (full) => " ".repeat(full.length));
 }
 
 /** TICKER-CHAIN, including a CJK or fullwidth comma between pairs. The chain label is not a second asset. */
@@ -175,10 +206,13 @@ function maskUnitQuotes(text: string): string {
     .replace(afterSettlement, (full) => " ".repeat(full.length));
 }
 
-function takeSubjects(hits: Map<string, TokenHit>, known: Set<string>, text: string, market: string | null) {
+function takeSubjects(hits: Map<string, TokenHit>, known: Set<string>, text: string, market: string | null, networkOnly: boolean) {
   for (const match of text.matchAll(/\(([A-Z][A-Z0-9]{1,14})(?:\s+Network)?\)/g)) {
     const token = match[1] ?? "";
     if (GENERIC.has(token) && !STOP.has(token)) continue;
+    const start = match.index ?? 0;
+    const before = text.slice(Math.max(0, start - 40), start);
+    if (networkOnly && /[A-Za-z]$/.test(before)) continue;
     remember(hits, known, token, market, "high");
   }
   for (const match of text.matchAll(/\b([A-Z][A-Z0-9]{1,14})\s+Networks?\b/g)) {
@@ -239,23 +273,112 @@ function takeWords(hits: Map<string, TokenHit>, known: Set<string>, text: string
   }
 }
 
+/** "merger into ZRO" names the token that remains. */
+function takeSwapTargets(hits: Map<string, TokenHit>, known: Set<string>, text: string, market: string | null, confidence: TokenConfidence) {
+  const pattern = /\b(?:token\s+)?(?:merger|merge|merged|swap(?:ped)?|migration|migrated)\s+(?:in)?to\s+([A-Z][A-Z0-9]{1,14})\b/gi;
+  for (const match of text.matchAll(pattern)) {
+    const token = (match[1] ?? "").toUpperCase();
+    if (QUOTE_ONLY.has(token) || FIAT.has(token)) continue;
+    remember(hits, known, token, market, confidence);
+  }
+}
+
+/** A settlement or quote-currency list is not the asset being listed or delisted. */
+function maskSettlementLists(text: string): string {
+  return text.replace(/\b(?:settlement|quote)\s+(?:currenc(?:y|ies)|assets?|tokens?)\b[^.]{0,220}/gi, (full) => " ".repeat(full.length));
+}
+
+/** (HBAR) in "Hedera Network (HBAR)", and Berachain(BERA) on a wallet notice, name the network. */
+function takeBodyParentheticals(hits: Map<string, TokenHit>, known: Set<string>, text: string, market: string | null, networkOnly: boolean) {
+  for (const match of text.matchAll(/\(([A-Z][A-Z0-9]{1,14})\)/g)) {
+    const token = match[1] ?? "";
+    if (QUOTE_ONLY.has(token) || (GENERIC.has(token) && !STOP.has(token))) continue;
+    const start = match.index ?? 0;
+    const before = text.slice(Math.max(0, start - 40), start);
+    if (/networks?\s*$/i.test(before)) continue;
+    if (networkOnly && /[A-Za-z]$/.test(before)) continue;
+    remember(hits, known, token, market, "medium");
+  }
+  for (const match of text.matchAll(/\$([A-Za-z][A-Za-z0-9]{1,14})\b/g)) {
+    const token = (match[1] ?? "").toUpperCase();
+    if (QUOTE_ONLY.has(token)) continue;
+    remember(hits, known, token, market, "medium");
+  }
+}
+
+/** Bare tickers in a short delisting or listing list. Pair removals are not asset delistings. */
+function takeBodyLists(hits: Map<string, TokenHit>, known: Set<string>, text: string, market: string | null) {
+  const listItem = "[A-Z][A-Z0-9]{1,14}";
+  const listSep = "\\s*(?:,|，|、|&|\\band\\b)\\s*";
+  for (const match of text.matchAll(new RegExp(`\\b${listItem}(?:${listSep}${listItem})+\\b`, "g"))) {
+    const parts = match[0].split(/\s*(?:,|，|、|&|\band\b)\s*/);
+    if (parts.length > BODY_LINK_CAP) continue;
+    for (const part of parts) {
+      const symbol = part.toUpperCase();
+      if (QUOTE_ONLY.has(symbol) || FIAT.has(symbol) || (GENERIC.has(symbol) && !STOP.has(symbol))) continue;
+      remember(hits, known, symbol, market, "medium");
+    }
+  }
+}
+
+function scanTitle(hits: Map<string, TokenHit>, known: Set<string>, title: string, market: string | null, networkOnly: boolean, pairRemoval: boolean) {
+  let text = takeQuotePairs(hits, known, title, market, "high", !pairRemoval);
+  text = takeTickerChains(hits, known, text, market);
+  text = maskUnitQuotes(text);
+  takeSubjects(hits, known, text, market, networkOnly);
+  takeSwapTargets(hits, known, text, market, "high");
+  if (networkOnly) addNetworkNames(hits, known, text, market);
+  takeWords(hits, known, text, market);
+}
+
+function scanBody(
+  known: Set<string>,
+  excerpt: string,
+  market: string | null,
+  options: { pairRemoval: boolean; listTokens: boolean; networkOnly: boolean; alpha: boolean },
+): Map<string, TokenHit> {
+  const hits = new Map<string, TokenHit>();
+  let text = options.alpha ? maskSettlementLists(excerpt) : excerpt;
+  text = maskLongLists(text);
+  text = takeQuotePairs(hits, known, text, market, "medium", !options.pairRemoval);
+  if (!options.pairRemoval) {
+    text = text.replace(/\b([A-Z0-9]{2,15})-([A-Za-z0-9]{2,20})\b/g, (full, left: string, right: string) => {
+      const chain = right.toUpperCase();
+      if (CHAIN_LABELS.has(chain)) remember(hits, known, left, market, "medium");
+      return " ".repeat(full.length);
+    });
+  }
+  text = maskUnitQuotes(text);
+  takeSwapTargets(hits, known, text, market, "medium");
+  if (!options.pairRemoval) takeBodyParentheticals(hits, known, text, market, options.networkOnly);
+  if (options.listTokens && !options.pairRemoval) takeBodyLists(hits, known, text, market);
+  if (options.alpha) hits.delete("SOL");
+  return hits;
+}
+
 /** Pull tickers and a short list of Persian asset names out of a title and excerpt. */
 export function extractTokens(
   title: string,
   excerpt: string,
   known: Set<string>,
-  options?: { networkOnly?: boolean },
+  options?: { networkOnly?: boolean; pairRemoval?: boolean; listTokens?: boolean },
 ): TokenHit[] {
-  const hits = new Map<string, TokenHit>();
+  const classified = classifyAnnouncement(title, excerpt);
+  const networkOnly = options?.networkOnly ?? isDepositSubcategory(classified.subcategory);
+  const pairRemoval = options?.pairRemoval ?? classified.subcategory === "pair_removal";
+  const listTokens = options?.listTokens ?? (classified.category === "delisting" || classified.category === "listing");
   const raw = `${title}\n${excerpt}`.replace(/\[\[\/?\d+\]\]/g, "");
   const market = inferMarket(raw);
-  const networkOnly = options?.networkOnly ?? isDepositSubcategory(classifyAnnouncement(title, excerpt).subcategory);
-  let text = takeQuotePairs(hits, known, raw, market);
-  text = takeTickerChains(hits, known, text, market);
-  text = maskUnitQuotes(text);
-  takeSubjects(hits, known, text, market);
-  if (networkOnly) addNetworkNames(hits, known, text, market);
-  takeWords(hits, known, text, market);
+  const alpha = /\bbybit\s+alpha\b/i.test(raw);
+  const hits = new Map<string, TokenHit>();
+  scanTitle(hits, known, title.replace(/\[\[\/?\d+\]\]/g, ""), market, networkOnly, pairRemoval);
+  const bodyHits = scanBody(known, excerpt.replace(/\[\[\/?\d+\]\]/g, ""), market, { pairRemoval, listTokens, networkOnly, alpha });
+  const bodyOnly: TokenHit[] = [];
+  for (const [canonical, hit] of bodyHits) {
+    if (hits.has(canonical)) continue;
+    bodyOnly.push({ ...hit, matchConfidence: "medium" });
+  }
+  for (const hit of bodyOnly.slice(0, BODY_LINK_CAP)) hits.set(hit.canonical, hit);
   if (/[\u0600-\u06FF]/.test(title)) {
     for (const match of title.matchAll(/\b[A-Z][a-z][A-Za-z0-9]{1,18}\b/g)) {
       const symbol = (match[0] ?? "").toUpperCase();
@@ -263,7 +386,7 @@ export function extractTokens(
       remember(hits, known, symbol, market, "high");
     }
   }
-  const folded = foldAnnouncementText(raw);
+  const folded = foldAnnouncementText(title);
   for (const entry of PERSIAN_TOKEN_NAMES) {
     if (!folded.includes(foldAnnouncementText(entry.name))) continue;
     if (!known.has(entry.canonical)) continue;

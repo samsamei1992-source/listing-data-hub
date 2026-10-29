@@ -225,6 +225,24 @@ CREATE TABLE announcement_asset (
 );
 CREATE INDEX announcement_asset_asset_idx ON announcement_asset (asset_id);
 
+CREATE TABLE telegram_post (
+  announcement_id bigint PRIMARY KEY REFERENCES announcement(id) ON DELETE CASCADE,
+  chat_id         text NOT NULL,
+  message_id      bigint,
+  posted_at       timestamptz,
+  status          text NOT NULL CHECK (status IN ('pending', 'sent', 'error')),
+  error           text
+);
+
+CREATE TABLE telegram_state (
+  id             boolean PRIMARY KEY DEFAULT true CHECK (id),
+  window_start   timestamptz,
+  window_end     timestamptz,
+  backfill_done  boolean NOT NULL DEFAULT false,
+  last_note      text,
+  last_run_at    timestamptz
+);
+
 -- ===== DEX markets =====
 -- DEX is its own market: we don't track every DEX token, only on-demand checks for contracts we already have
 -- (exists on DEX? liquidity, volume, slippage). Independent of batches and exports.

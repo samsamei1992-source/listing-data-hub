@@ -17,7 +17,8 @@
     "networks": "tsx scripts/networks.ts",
     "decimals": "tsx scripts/decimals.ts",
     "announcements": "tsx scripts/announcements.ts",
-    "announcements:retag": "tsx scripts/retag-announcements.ts"
+    "announcements:retag": "tsx scripts/retag-announcements.ts",
+    "telegram:preview": "tsx scripts/telegram-preview.ts"
   },
   "dependencies": {
     "@base-ui/react": "^1.9.0",

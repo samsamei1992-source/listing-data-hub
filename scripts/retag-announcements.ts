@@ -1,4 +1,4 @@
-import { fetchLbankExcerpt, lbankNoticeCode } from "../lib/announcements/lbank";
+import { fetchAnnouncementExcerpt } from "../lib/announcements/bodies";
 import { retagStored, type RetagReport } from "../lib/announcements/store";
 import { loadEnv } from "../lib/collector/env";
 import { migrate } from "../lib/collector/store";
@@ -52,11 +52,10 @@ async function main() {
     apply,
     dropOutOfScope: false,
     fetchExcerpt: async (row) => {
-      const code = lbankNoticeCode(row.url);
-      if (!code) return null;
       try {
-        const excerpt = await fetchLbankExcerpt(code);
-        if (!excerpt) return { error: "LBank content was not reachable" };
+        const excerpt = await fetchAnnouncementExcerpt(row);
+        if (excerpt == null) return null;
+        if (!excerpt) return { error: "article body was not reachable" };
         return { excerpt };
       } catch (error) {
         return { error: error instanceof Error ? error.message : String(error) };
