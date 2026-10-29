@@ -3,6 +3,13 @@ import { excerptOf } from "./text";
 
 /** LBank list `summary` is a stale snippet and is reused across unrelated notices. The body lives at `noticeContent.content`. */
 export function lbankNoticeCode(url: string): string | null {
+  let host = "";
+  try {
+    host = new URL(url).hostname.toLowerCase();
+  } catch {
+    return null;
+  }
+  if (host !== "lbank.com" && !host.endsWith(".lbank.com")) return null;
   const match = url.match(/\/articles\/(\d+)\b/);
   return match?.[1] ?? null;
 }

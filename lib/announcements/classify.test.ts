@@ -323,6 +323,33 @@ test("project names in brackets and boilerplate words are not tokens", () => {
   assert.equal(ondo.tokens.find((hit) => hit.canonical === "ONDO")?.matchConfidence, "high");
 });
 
+test("sentence words are not tickers, and a quote in a table is a unit", () => {
+  const book = new Set([...NETWORK_BOOK, "AT", "IN", "ON", "NOTE", "TEAM", "COIN", "MA", "PUMPBTC", "DOG", "XTER", "SCA"]);
+  const found = (title: string, excerpt = "") =>
+    planAnnouncementTag(title, excerpt, book).tokens.filter((hit) => isVisibleConfidence(hit.matchConfidence)).map((hit) => hit.canonical);
+  assert.equal(found("LBank has suspended Deposit and Withdrawal of ABC", "At the request of the project owner, LBank has suspended ABC.").includes("AT"), false);
+  assert.equal(found("Bitunix to Update Tick Size", "Dear Bitunix Users, In order to enhance the market liquidity.").includes("IN"), false);
+  assert.equal(found("Bybit to Delist a pair", "In line with the Bybit Token Management Rules.").includes("IN"), false);
+  assert.equal(found("Bitunix P2P maintenance", "On Monday Bitunix will maintain P2P trading.").includes("ON"), false);
+  assert.equal(found("CoinEx BSC upgrade", "Note: Trading of tokens on the BSC network will not be affected.").includes("NOTE"), false);
+  assert.equal(found("Some notice", "The Coin listing follows the rules.").includes("COIN"), false);
+  assert.equal(found("Bitunix to Support USDC deposits", "Thank you for your support! The Bitunix Team").includes("TEAM"), false);
+  assert.equal(found("Risk limits", "Tier Value (USDT) Max Leverage MMR Value (USDT) Ma").includes("MA"), false);
+  assert.equal(found("Bitunix to Adjust Risk Limits for STBLUSDT", "Please see the details below: STBLUSDT Before After Tier Value (USDT) Max Leverage MMR Value (USDT)").includes("USDT"), false);
+  assert.equal(found("STBLUSDT risk limits", "Tier Value (USDT)").includes("STBL"), true);
+  assert.equal(
+    found("CoinEx Will Delist DOGUSDT USDⓈ-Margined Contract", "Delisted Contracts DOGUSDT The settlement price is: 0.001 USDT").includes("USDT"),
+    false,
+  );
+  assert.deepEqual(found("CoinEx Will Delist DOGUSDT", "The settlement price is: 0.001 USDT").sort(), ["DOG"]);
+  assert.equal(found("(AT) deposits resume").includes("AT"), true);
+  assert.equal(found("Delist AT/USDT and ATUSDT").includes("AT"), true);
+  assert.deepEqual(found("Suspended Deposit and Withdrawal of AT-BEP20(BSC)").sort(), ["AT"]);
+  assert.deepEqual(found("LBank Has Suspended the Deposit and Withdrawal of PUMPBTC-BEP20(BSC)"), ["PUMPBTC"]);
+  assert.equal(found("Delisting of XTER,SCA,TOKEN,HPOS10I,PUMPBTC,AFC,INTER,XAVA,AO").includes("PUMPBTC"), true);
+  assert.equal(found("Delisting of XTER,SCA,TOKEN,HPOS10I,PUMPBTC,AFC,INTER,XAVA,AO").includes("PUMP"), false);
+});
+
 test("an LBank body file is the excerpt, and a reused summary is shared", () => {
   const html =
     '<p>Dear LBank users, LBank will suspend deposit and withdrawal services for [[0]]ERC20[[/0]] chain tokens at [[2]]05:30 on October 28, 2026 (UTC)[[/2]] to support wallet upgrade.</p>';
@@ -331,6 +358,10 @@ test("an LBank body file is the excerpt, and a reused summary is shared", () => 
   assert.match(plain, /October 28, 2026/);
   assert.equal(plain.includes("[[0]]"), false);
   assert.equal(lbankNoticeCode("https://www.lbank.com/en-US/support/articles/2114925564996354048"), "2114925564996354048");
+  assert.equal(
+    lbankNoticeCode("https://support.bitunix.com/hc/en-us/articles/63671238470553-Bitunix-to-Update-Tick-Size"),
+    null,
+  );
   assert.equal(
     lbankContentTarget("https://jiz.lbank.com/notice/2114925564996354048/37c_1027114202772.stxt"),
     "https://jiz.lbank.com/notice/2114925564996354048/37c_1027114202772.stxt",
