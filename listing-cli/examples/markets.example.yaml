@@ -5,7 +5,7 @@ batch: example-markets
 # Merged into every market below; a field set on a market wins. The tool itself defaults nothing:
 # every field must be set either here or on the market.
 market_defaults:
-  quote_currency: 999001        # PLACEHOLDER quote currency id
+  quote_currency: 999001        # PLACEHOLDER quote currency id, or a currency symbol such as USDT
   status: available             # available | unavailable | delisted
   side: both                    # both | buy_only | sell_only | closed
   is_prelaunch: false

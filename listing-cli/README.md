@@ -54,25 +54,32 @@ tokens:
     chain: ethereum          # optional for now
     contractAddress: "0x…"   # optional for now
     decimals: 18             # optional, non-negative int
-    logo: { png: logos/abc.png, svg: logos/abc.svg }   # required
+    logo: { png: logos/abc.png, svg: logos/abc.svg }   # png required; svg optional
 market_defaults: {}          # see "Market step"
 markets: []                  # see "Market step"
-translations: {}             # TODO placeholder, not validated
+translations:                # validated, not sent (translation step is still a stub)
+  fa:
+    ABC: { fa_name: "…", fa_symbol: "…" }
 ```
 
 `tokens` and `markets` are each optional, but a manifest needs at least one of them. The `logo` step
 fails if there are no `tokens`, and the `market` step fails if there are no `markets`.
-Unknown keys are rejected everywhere except `translations`. This catches typos.
+Unknown keys are rejected everywhere, including inside `translations`. `translations.fa.<symbol>` accepts only `fa_name` and `fa_symbol`. The translation step is still a stub and does not send them. `ucid` on a currency is the CoinMarketCap ID, typed by a person.
 
 ## Logo rules
 
-- PNG: a valid PNG, exactly 256x256, and smaller than 150 KB (150*1024 bytes).
-- SVG: well-formed XML with an `<svg>` root and a `viewBox`. These are not allowed: `<script>`,
-  `<foreignObject>`, `on*` attributes, DOCTYPE or ENTITY declarations, `@import`, and any `href`,
-  `xlink:href` or `url()` other than `#fragment` or `data:image/(png|jpeg|gif|webp)`.
-- If both files for a symbol already exist in the repo's `crypto/`, the token is **skipped**.
-  Matching ignores case, so `PAXGold.png` counts for `paxgold`.
-- If only one of the two files exists in the repo, the token **fails** as a conflict.
+- PNG: required. A valid PNG, exactly 256x256, and smaller than 150 KB (150*1024 bytes).
+- SVG: optional. When `logo.svg` is set, it must be well-formed XML with an `<svg>` root and a `viewBox`.
+  These are not allowed: `<script>`, `<foreignObject>`, `on*` attributes, DOCTYPE or ENTITY declarations,
+  `@import`, and any `href`, `xlink:href` or `url()` other than `#fragment` or `data:image/(png|jpeg|gif|webp)`.
+  A token with only a PNG is valid. A repo file the manifest does not list is left alone.
+- Skip and conflict look at filenames in `crypto/`, case-insensitively (`PAXGold.png` counts for `paxgold`),
+  and only at the files this token provides. They do not compare bytes. Nothing in the repo is overwritten.
+  - Every provided file already has a same-named file in the repo: the token is **skipped**.
+  - Some but not all of the provided files are there: **conflict**. The missing one would be added next
+    to a file the repo already has for this symbol. Fix the repo by hand.
+  - None of the provided files are there: the step validates and adds those files, even if the repo has
+    the other extension (a PNG-only batch may add `btc.png` while `btc.svg` is already in the repo).
 - If `--out` already has an identical file, that file is skipped. If it has a different file, the
   token fails. Files are written with the `wx` flag, so nothing is ever overwritten.
 - The step never writes `crypto/black/` variants and never writes into the repo checkout.
@@ -133,8 +140,8 @@ be set in the market or in `market_defaults`, except `quote_contract_address`.
 
 | field | type | sent as |
 | --- | --- | --- |
-| `base_currency` | positive int (currency id) | `base_currency` |
-| `quote_currency` | positive int (currency id) | `quote_currency` |
+| `base_currency` | positive int (currency id) or a currency symbol | `base_currency` (the id) |
+| `quote_currency` | positive int (currency id) or a currency symbol | `quote_currency` (the id) |
 | `base_token` | alpha token id (int), or `{contract_address, network?, native_currency?}` | `base_token` (id) |
 | `status` | `available` \| `unavailable` \| `delisted` | `status` 1/2/3 |
 | `side` | `both` \| `buy_only` \| `sell_only` \| `closed` | `side` 1/2/3/4 |
@@ -142,9 +149,20 @@ be set in the market or in `market_defaults`, except `quote_contract_address`.
 | `default_slippage_pct` | number, 0.1 to 30, at most 4 decimals | `default_slippage_pct` |
 | `quote_contract_address` | string, optional (see below) | `quote_contract_address` |
 
+A currency symbol is any single-line string except a digit-only string (write the id as a number).
+Before any alpha request, each symbol is resolved on the network_currency currency list
+(`GET /network-currency/currencies/?search=`, every page). The match is the symbol cell, compared
+without case, and exactly one row must match. A search hit on the name or a longer symbol does not
+count. The row must already have a `currency_id` (the currency has been launched). Otherwise the
+batch fails before any POST: `currency X not launched yet: launch it in the panel first`. A symbol
+that is not on the list, or that matches more than one row, also fails the batch before any POST.
+Dry-run prints `resolved currency "X" -> <id>` and the POST body uses that id. The same symbol is
+looked up once per run.
+
 These checks run locally, before any request: the types, the enums, the slippage range and decimals,
-`base_currency != quote_currency`, and that each `(base_currency, quote_currency)` pair is unique in
-the batch. That pair is the server's unique key.
+`base_currency != quote_currency` (symbols compared without case), and that each
+`(base_currency, quote_currency)` pair is unique in the batch. That pair is the server's unique key.
+Two writings that resolve to the same ids (`500` and `DemoCoin`) fail after resolution, still before any POST.
 
 ### What happens
 
@@ -219,7 +237,7 @@ currencies:
   - symbol: ZZEXA              # sent as written; matched case-insensitively against the admin
     name: Example Token A
     display_precision: -2      # smallint, base-10 exponent (models/currency.py:11)
-    ucid: 9999001              # int32 (models/currency.py:13); must match an existing row's ucid
+    ucid: 9999001              # CoinMarketCap ID (int32, models/currency.py:13); must match an existing row's ucid
     scale: 0                   # smallint, base-10 exponent (models/currency.py:16)
     binance_symbol: ""         # optional; sent blank when absent
     default_network: ZZNETA    # optional; a Network symbol or a pk (number)
@@ -427,7 +445,7 @@ which replaces each value with `[REDACTED]`.
 - `src/report.ts`: the table.
 - `src/redact.ts`: secret helpers.
 - `test/`: the tests. The logo tests build a fixture from a copy of `$CDN_SAMPLE`, which defaults to
-  `/workspace/cdn-sample`. The market tests run against `test/mock-admin.ts`, a local `node:http`
+  `test/fixtures/cdn-sample` (eth and btc have both files; tethergold has only a png). The market tests run against `test/mock-admin.ts`, a local `node:http`
   stand-in for the Django back office on 127.0.0.1. It covers the session check, CSRF, the filters,
   the list HTML, the unique pair and the messages cookie.
   - Plain http is accepted only with `ADMIN_ALLOW_HTTP_LOCALHOST=1`, and only for loopback hosts.

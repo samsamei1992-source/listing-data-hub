@@ -291,6 +291,24 @@ export function resolveNetwork(ref: NetworkRef, networks: ListedNetwork[]): { ne
   return { error: `no network has symbol "${ref}"${near.length ? ` (case differs: ${near.map(netName).join("; ")})` : ""}` };
 }
 
+export type ResolvedCurrencyId = { currencyId: number; pk: number; adminSymbol: string };
+
+/**
+ * Resolve a currency symbol to its launched admin currency_id via currencies/?search= (paginated).
+ * Exact case-insensitive symbol match, exactly one row, and that row must already have a currency_id.
+ * A draft that has not been launched fails before the caller sends anything.
+ */
+export async function resolveCurrencyIdBySymbol(client: NcClient, symbol: string, log: (s: string) => void): Promise<ResolvedCurrencyId | { error: string }> {
+  const { rows } = await allPages(client, NC.list, { search: symbol }, "network_currency.view_currency", `currency search "${symbol}"`, parseCurrencyList, (r) => `currency pk=${r.pk}`, log);
+  const hits = rows.filter((r) => r.symbol.toLowerCase() === symbol.toLowerCase());
+  const pks = [...new Set(hits.map((r) => r.pk))];
+  if (pks.length > 1) return { error: `${pks.length} currencies have symbol "${symbol}" (case-insensitive): pks ${pks.join(", ")}; resolve by hand` };
+  if (!pks.length) return { error: `currency ${symbol} was not found in the network_currency list` };
+  const row = hits.find((r) => r.pk === pks[0])!;
+  if (!/^[1-9]\d*$/.test(row.currencyId)) return { error: `currency ${symbol} not launched yet: launch it in the panel first` };
+  return { currencyId: Number(row.currencyId), pk: row.pk, adminSymbol: row.symbol };
+}
+
 type Found = { pk?: number; detail?: CurrencyDetail; html?: string; note?: string; error?: string };
 
 /** Natural key: symbol compared case-insensitively; exactly one row may match, and its ucid must equal ours. */

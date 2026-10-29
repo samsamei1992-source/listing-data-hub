@@ -15,8 +15,10 @@ import {
   type ListedMarket,
   type ListPage,
 } from "../admin.js";
-import { EVM_ADDRESS_RE, MARKET_SIDE, MARKET_STATUS, type LoadedManifest, type Market } from "../manifest.js";
+import { EVM_ADDRESS_RE, MARKET_SIDE, MARKET_STATUS, type CurrencyRef, type LoadedManifest, type Market } from "../manifest.js";
+import { NcClient } from "../nc-client.js";
 import type { Row } from "../report.js";
+import { resolveCurrencyIdBySymbol } from "./currency.js";
 import { StepAbort, type Step, type StepOptions, type StepResult } from "./types.js";
 
 export { StepAbort };
@@ -34,6 +36,10 @@ export const marketStep: Step = {
 type Plan = {
   m: Market;
   label: string;
+  baseId?: number;
+  quoteId?: number;
+  /** Shown on dry-run rows when a symbol was resolved to an id. */
+  resolvedNote?: string;
   existing?: ListedMarket;
   body?: URLSearchParams;
   tokenNote?: string;
@@ -48,19 +54,47 @@ async function runMarket(lm: LoadedManifest, opts: StepOptions): Promise<StepRes
   const log: string[] = [];
   const client = new AdminClient(admin, (s) => log.push(s));
 
-  // Phase 1: read-only checks for every market.
+  // Phase 1a: a symbol is resolved on the network_currency list before any alpha read or POST.
+  const nc = new NcClient(admin, (s) => log.push(s), opts.secrets);
+  const resolved = new Map<string, { currencyId: number } | { error: string }>();
   const plans: Plan[] = [];
   for (const m of markets) {
     const plan: Plan = { m, label: `${m.base_currency}/${m.quote_currency}` };
     plans.push(plan);
-    const page = await listPair(client, m);
-    plan.label = pairLabel(m, page);
-    const unknown = [m.base_currency, m.quote_currency].filter((c) => !page.currencies.has(c));
+    const base = await resolveCurrencyRef(nc, "base_currency", m.base_currency, resolved, (s) => log.push(s));
+    const quote = await resolveCurrencyRef(nc, "quote_currency", m.quote_currency, resolved, (s) => log.push(s));
+    const problems = [base, quote].flatMap((r) => ("error" in r ? [r.error] : []));
+    plan.resolvedNote = [base, quote].flatMap((r) => ("note" in r && r.note ? [r.note] : [])).join("; ");
+    if (problems.length) {
+      plan.error = problems.join("; ");
+      continue;
+    }
+    if (!("id" in base) || !("id" in quote)) continue;
+    plan.baseId = base.id;
+    plan.quoteId = quote.id;
+    if (plan.baseId === plan.quoteId) plan.error = `base_currency and quote_currency both resolve to ${plan.baseId}`;
+  }
+  const seenPairs = new Map<string, number>();
+  plans.forEach((plan, i) => {
+    if (plan.error || plan.baseId === undefined || plan.quoteId === undefined) return;
+    const key = `${plan.baseId}/${plan.quoteId}`;
+    const prev = seenPairs.get(key);
+    if (prev !== undefined) plan.error = `duplicate pair after resolving currency symbols: ${key} (also markets[${prev}])`;
+    else seenPairs.set(key, i);
+  });
+
+  // Phase 1b: read-only alpha checks for every market whose currencies resolved.
+  for (const plan of plans) {
+    if (plan.error || plan.baseId === undefined || plan.quoteId === undefined) continue;
+    const m = plan.m;
+    const page = await listPair(client, plan.baseId, plan.quoteId);
+    plan.label = pairLabel(plan.baseId, plan.quoteId, page);
+    const unknown = [plan.baseId, plan.quoteId].filter((c) => !page.currencies.has(c));
     if (unknown.length) {
       plan.error = `currency id(s) ${unknown.join(", ")} not in the admin currency list`;
       continue;
     }
-    const exact = page.markets.filter((r) => r.base_currency === m.base_currency && r.quote_currency === m.quote_currency);
+    const exact = page.markets.filter((r) => r.base_currency === plan.baseId && r.quote_currency === plan.quoteId);
     const other = page.markets.filter((r) => !exact.includes(r));
     if (other.length) {
       plan.error = `list filter returned other markets (ids ${other.map((r) => r.id).join(", ")}); refusing to guess`;
@@ -73,7 +107,7 @@ async function runMarket(lm: LoadedManifest, opts: StepOptions): Promise<StepRes
     try {
       const tok = await resolveToken(client, m);
       plan.tokenNote = tok.note;
-      plan.body = buildBody(admin.csrf, m, tok.id, tok.native);
+      plan.body = buildBody(admin.csrf, m, plan.baseId, plan.quoteId, tok.id, tok.native);
       if (!page.canCreate) log.push(`warning: ${plan.label}: list page shows no create form for this account (missing create permission?)`);
     } catch (e) {
       plan.error = (e as Error).message;
@@ -124,14 +158,14 @@ async function runMarket(lm: LoadedManifest, opts: StepOptions): Promise<StepRes
     }
     let after: ListPage;
     try {
-      after = await listPair(client, p.m);
+      after = await listPair(client, p.baseId!, p.quoteId!);
     } catch (e) {
       if (!(e instanceof StepAbort)) throw e;
       row(p, "failed", `${flashText}\nPOST answered 302 but the list re-check failed: ${e.message}; check it by hand`);
       aborted = true;
       continue;
     }
-    const found = after.markets.find((r) => r.base_currency === p.m.base_currency && r.quote_currency === p.m.quote_currency);
+    const found = after.markets.find((r) => r.base_currency === p.baseId && r.quote_currency === p.quoteId);
     const ok = flash?.some((f) => f.level === 25) && !flash.some((f) => f.level >= 40);
     if (found && ok) row(p, "created", `id=${found.id} ${flashText}`);
     else {
@@ -142,10 +176,33 @@ async function runMarket(lm: LoadedManifest, opts: StepOptions): Promise<StepRes
   return { rows: sortLike(plans, rows), log };
 }
 
-async function listPair(client: AdminClient, m: Market): Promise<ListPage> {
+async function resolveCurrencyRef(
+  nc: NcClient,
+  field: "base_currency" | "quote_currency",
+  ref: CurrencyRef,
+  cache: Map<string, { currencyId: number } | { error: string }>,
+  log: (s: string) => void,
+): Promise<{ id: number; note?: string } | { error: string }> {
+  if (typeof ref === "number") return { id: ref };
+  const key = ref.toLowerCase();
+  let hit = cache.get(key);
+  if (!hit) {
+    const r = await resolveCurrencyIdBySymbol(nc, ref, log);
+    if ("error" in r) hit = { error: r.error };
+    else {
+      hit = { currencyId: r.currencyId };
+      log(`resolved currency "${ref}" -> ${r.currencyId} (network_currency pk=${r.pk}, symbol "${r.adminSymbol}")`);
+    }
+    cache.set(key, hit);
+  }
+  if ("error" in hit) return { error: hit.error };
+  return { id: hit.currencyId, note: `${field} "${ref}" -> ${hit.currencyId}` };
+}
+
+async function listPair(client: AdminClient, baseId: number, quoteId: number): Promise<ListPage> {
   // filters.py: with no filter set the list shows status=available only; any set filter disables
   // that default, so base_currency+quote_currency also finds unavailable and delisted markets.
-  const r = await client.get(PATHS.list, { base_currency: m.base_currency, quote_currency: m.quote_currency });
+  const r = await client.get(PATHS.list, { base_currency: baseId, quote_currency: quoteId });
   if (r.status !== 200) throw new StepAbort(`${SESSION_ERROR} (list returned ${r.status}${r.location ? ` -> ${r.location}` : ""})`);
   const page = parseListPage(r.text);
   if (!page) throw new StepAbort(`${SESSION_ERROR} (list page did not contain the market filter form)`);
@@ -190,13 +247,13 @@ async function resolveToken(client: AdminClient, m: Market): Promise<Resolved> {
  * quote_contract_address: the view requires it when base_token.native_currency != quote_currency and
  * overwrites it with '' otherwise; we fail instead of letting a provided value be dropped silently.
  */
-function buildBody(csrf: string, m: Market, tokenId: number, native: number): URLSearchParams {
-  const needsQuote = native !== m.quote_currency;
+function buildBody(csrf: string, m: Market, baseId: number, quoteId: number, tokenId: number, native: number): URLSearchParams {
+  const needsQuote = native !== quoteId;
   if (needsQuote && !m.quote_contract_address) {
-    throw new Error(`quote_contract_address is required: token native_currency ${native} != quote_currency ${m.quote_currency}`);
+    throw new Error(`quote_contract_address is required: token native_currency ${native} != quote_currency ${quoteId}`);
   }
   if (!needsQuote && m.quote_contract_address) {
-    throw new Error(`quote_contract_address must be omitted: token native_currency equals quote_currency ${m.quote_currency} (server would discard it)`);
+    throw new Error(`quote_contract_address must be omitted: token native_currency equals quote_currency ${quoteId} (server would discard it)`);
   }
   const b = new URLSearchParams();
   b.set("csrfmiddlewaretoken", csrf);
@@ -204,17 +261,17 @@ function buildBody(csrf: string, m: Market, tokenId: number, native: number): UR
   if (m.is_prelaunch) b.set("is_prelaunch", "on"); // unchecked checkbox is simply absent
   b.set("side", String(MARKET_SIDE[m.side]));
   b.set("base_token", String(tokenId));
-  b.set("base_currency", String(m.base_currency));
-  b.set("quote_currency", String(m.quote_currency));
+  b.set("base_currency", String(baseId));
+  b.set("quote_currency", String(quoteId));
   b.set("quote_contract_address", needsQuote ? m.quote_contract_address! : "");
   b.set("default_slippage_pct", String(m.default_slippage_pct));
   return b;
 }
 
-function pairLabel(m: Market, page: ListPage): string {
-  const b = page.currencies.get(m.base_currency);
-  const q = page.currencies.get(m.quote_currency);
-  return b && q ? `${b}/${q} (${m.base_currency}/${m.quote_currency})` : `${m.base_currency}/${m.quote_currency}`;
+function pairLabel(baseId: number, quoteId: number, page: ListPage): string {
+  const b = page.currencies.get(baseId);
+  const q = page.currencies.get(quoteId);
+  return b && q ? `${b}/${q} (${baseId}/${quoteId})` : `${baseId}/${quoteId}`;
 }
 
 function existingDetail(r: ListedMarket): string {
@@ -223,7 +280,8 @@ function existingDetail(r: ListedMarket): string {
 
 function summary(p: Plan): string {
   const m = p.m;
-  return `${p.tokenNote} status=${m.status} side=${m.side} prelaunch=${m.is_prelaunch} slippage=${m.default_slippage_pct}`;
+  const resolved = p.resolvedNote ? `${p.resolvedNote}; ` : "";
+  return `${resolved}${p.tokenNote} status=${m.status} side=${m.side} prelaunch=${m.is_prelaunch} slippage=${m.default_slippage_pct}`;
 }
 
 function titleOf(html: string): string {

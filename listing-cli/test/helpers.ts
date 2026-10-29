@@ -1,11 +1,13 @@
 import { cpSync, mkdtempSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { stringify } from "yaml";
 import { main } from "../src/cli.js";
 import { makePng, makeSvg } from "../scripts/pnggen.js";
 
-export const CDN_SAMPLE = process.env.CDN_SAMPLE ?? "/workspace/cdn-sample";
+const defaultCdnSample = path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtures/cdn-sample");
+export const CDN_SAMPLE = process.env.CDN_SAMPLE ?? defaultCdnSample;
 
 export type Fixture = { root: string; repo: string; out: string; logos: string };
 
@@ -38,7 +40,7 @@ export function makeFixture(): Fixture {
   return { root, repo, out: path.join(root, "out"), logos };
 }
 
-export type TokenIn = { symbol: string; png?: string; svg?: string };
+export type TokenIn = { symbol: string; png?: string; svg?: string | null };
 
 /** Writes a manifest (yaml or json) into the fixture root; logo paths relative to it. */
 export function writeManifest(fx: Fixture, tokens: TokenIn[], fmt: "yaml" | "json" = "yaml", name = "batch"): string {
@@ -50,7 +52,7 @@ export function writeManifest(fx: Fixture, tokens: TokenIn[], fmt: "yaml" | "jso
       chain: "ethereum",
       contractAddress: "0x0",
       decimals: 18,
-      logo: { png: `logos/${t.png ?? "good.png"}`, svg: `logos/${t.svg ?? "good.svg"}` },
+      logo: t.svg === null ? { png: `logos/${t.png ?? "good.png"}` } : { png: `logos/${t.png ?? "good.png"}`, svg: `logos/${t.svg ?? "good.svg"}` },
     })),
   };
   const file = path.join(fx.root, `${name}.${fmt}`);
