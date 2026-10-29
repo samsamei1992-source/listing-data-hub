@@ -58,12 +58,18 @@ export function OverviewBoard() {
           <h1 className="font-heading text-4xl font-medium tracking-tight">Coverage</h1>
           <p className="mt-2 max-w-2xl text-sm text-muted-foreground">
             Listed tokens by exchange and market, new listings over 7 and 30 days, and the last
-            successful collect for each source. The large number is distinct tokens. The smaller
-            gray number beside it is markets.
+            successful collect for each source. All markets counts each token once per exchange,
+            across spot, futures, margin, alpha and convert. In a market cell, the large number is
+            distinct tokens and the smaller gray number beside it is markets.
           </p>
         </div>
         <div className="text-sm text-muted-foreground sm:text-right">
           <div>Snapshot {data?.asOf ? formatDate(data.asOf) : "—"}</div>
+          {data && data.markets.length > 0 ? (
+            <div data-testid="overview-unique-total">
+              {data.totalTokens.toLocaleString("en-US")} unique tokens across {data.exchanges.length} exchanges
+            </div>
+          ) : null}
         </div>
       </header>
 
@@ -98,10 +104,11 @@ export function OverviewBoard() {
         </div>
       ) : (
         <div className="overflow-auto rounded-xl border bg-card" data-testid="overview-matrix">
-          <table className="w-full min-w-[980px] border-collapse text-left">
+          <table className="w-full min-w-[1100px] border-collapse text-left">
             <thead>
               <tr className="border-b text-[11px] tracking-wide text-muted-foreground uppercase">
                 <th className="px-3 py-2 font-medium">Exchange</th>
+                <th className="px-3 py-2 font-medium">All markets</th>
                 {MARKETS.map((market) => {
                   const header = MARKET_HEADERS[market] ?? { name: market, subtitle: null };
                   return (
@@ -131,6 +138,12 @@ export function OverviewBoard() {
                       ).toLocaleString("en-US")}
                     </Link>
                   </th>
+                  <td className="px-3 py-3" data-testid={`overview-tokens-${exchange}`}>
+                    <div className="font-mono text-lg text-foreground">
+                      {(data?.exchanges.find((item) => item.exchange === exchange)?.tokens ?? 0).toLocaleString("en-US")}
+                    </div>
+                    <div className="text-[12px] text-muted-foreground">unique tokens</div>
+                  </td>
                   {MARKETS.map((market) => {
                     const key = `${exchange}|${market}`;
                     if (!offered.has(key)) {

@@ -81,9 +81,19 @@ export type OverviewAnnouncements = {
   count: number;
 };
 
+/** Distinct active assets on one exchange, counted once across all of its markets. */
+export type OverviewExchange = {
+  exchange: string;
+  tokens: number;
+};
+
 export type OverviewResponse = {
   asOf: string | null;
   markets: OverviewMarket[];
+  /** One row per exchange. A token on several markets counts once. */
+  exchanges: OverviewExchange[];
+  /** Distinct active assets across every exchange. The ROLLUP total. */
+  totalTokens: number;
   sources: OverviewSource[];
   announcements7d: OverviewAnnouncements[];
 };

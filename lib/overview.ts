@@ -1,5 +1,32 @@
 import { getPool } from "./db";
-import type { OverviewResponse } from "./types";
+import type { OverviewExchange, OverviewResponse } from "./types";
+
+export type ListingIdentity = {
+  exchange: string;
+  market: string;
+  assetId: string;
+  /** Exchange symbol. 1000PEPE and PEPE can share one assetId. */
+  ticker: string;
+};
+
+/** Same rule as V3_EXCHANGE_TOKENS: distinct asset_id per exchange, and once across exchanges. */
+export function uniqueTokensFromListings(rows: ListingIdentity[]): {
+  exchanges: OverviewExchange[];
+  totalTokens: number;
+} {
+  const byExchange = new Map<string, Set<string>>();
+  const all = new Set<string>();
+  for (const row of rows) {
+    const assets = byExchange.get(row.exchange) ?? new Set<string>();
+    assets.add(row.assetId);
+    byExchange.set(row.exchange, assets);
+    all.add(row.assetId);
+  }
+  return {
+    exchanges: [...byExchange.entries()].map(([exchange, assets]) => ({ exchange, tokens: assets.size })),
+    totalTokens: all.size,
+  };
+}
 
 type MarketRow = {
   exchange: string;
@@ -60,6 +87,35 @@ const V3_MARKETS = `
   GROUP BY live.exchange, live.market, pair_counts.pairs, pair_counts.new7_pairs, pair_counts.new30_pairs
 `;
 
+const V3_EXCHANGE_TOKENS = `
+  SELECT e.name AS exchange, COUNT(DISTINCT t.asset_id)::text AS tokens
+  FROM v3.listing l
+  JOIN v3.market m ON m.id = l.market_id
+  JOIN v3.exchange e ON e.id = l.exchange_id
+  JOIN v3.exchange_ticker t ON t.id = l.exchange_ticker_id
+  WHERE l.status = 'active'
+  GROUP BY ROLLUP (e.name)
+`;
+
+type ExchangeTokenRow = {
+  exchange: string | null;
+  tokens: string;
+};
+
+function exchangesOf(rows: ExchangeTokenRow[]): { exchanges: OverviewExchange[]; totalTokens: number } {
+  let totalTokens = 0;
+  const exchanges: OverviewExchange[] = [];
+  for (const row of rows) {
+    const tokens = Number(row.tokens);
+    if (!row.exchange) {
+      totalTokens = tokens;
+      continue;
+    }
+    exchanges.push({ exchange: row.exchange, tokens });
+  }
+  return { exchanges, totalTokens };
+}
+
 function marketsOf(rows: MarketRow[]): OverviewResponse["markets"] {
   return rows.map((row) => ({
     exchange: row.exchange,
@@ -78,6 +134,8 @@ export async function loadOverview(): Promise<OverviewResponse> {
   const client = await pool.connect();
   try {
     const markets = await client.query<MarketRow>(V3_MARKETS);
+    const exchangeTokens = await client.query<ExchangeTokenRow>(V3_EXCHANGE_TOKENS);
+    const { exchanges, totalTokens } = exchangesOf(exchangeTokens.rows);
 
     const asOf = await client.query<{ as_of: string | null }>(
       `SELECT MAX(last_seen_on)::text AS as_of FROM v3.listing WHERE status = 'active'`,
@@ -115,6 +173,8 @@ export async function loadOverview(): Promise<OverviewResponse> {
     return {
       asOf: asOf.rows[0]?.as_of ? String(asOf.rows[0].as_of).slice(0, 10) : null,
       markets: marketsOf(markets.rows),
+      exchanges,
+      totalTokens,
       sources,
       announcements7d: announcements.rows.map((row) => ({
         exchange: row.exchange,
