@@ -1,11 +1,11 @@
 import { storedAnnouncementCategory } from "./category";
 import { getPool } from "../db";
-import { classifyAnnouncement, languageOf, outOfScopeTitle } from "./classify";
+import { languageOf, outOfScopeTitle } from "./classify";
+import { planAnnouncementTag, type PlannedTag, type RetagExample } from "./retag";
 import { preferDelistings } from "../v3/delist";
 import { attachRunSources } from "../v3/runs";
 import { NEWER_TICKER, labelSource } from "../../scripts/migrate-v3/rules";
 import { ANNOUNCEMENT_SOURCES } from "./sources";
-import { extractTokens } from "./tokens";
 import type { CursorState, RawNotice } from "./types";
 
 const BROAD_ONLY_EXCHANGES = new Set(
@@ -109,56 +109,204 @@ export async function finishAnnouncementRun(
   }
 }
 
-/** Apply the current keyword file to rows already stored, and drop listings that a broad feed kept. */
-export async function reclassifyStored(): Promise<{ updated: number; removed: number }> {
+export type RetagReport = {
+  scanned: number;
+  categoryChanges: number;
+  subcategoryChanges: number;
+  linksAdded: number;
+  linksRemoved: number;
+  confidenceChanges: number;
+  removedAnnouncements: number;
+  unchanged: number;
+  examples: RetagExample[];
+};
+
+type StoredAnnouncement = {
+  id: string;
+  exchange: string;
+  url: string;
+  title: string;
+  excerpt: string | null;
+  category: string;
+  subcategory: string | null;
+  source_category: string | null;
+};
+
+type StoredLink = {
+  announcement_id: string;
+  canonical: string;
+  matched: string;
+  confidence: string;
+};
+
+function linkKey(canonical: string, confidence: string, matched: string): string {
+  return matched.toUpperCase() === canonical ? `${canonical} ${confidence}` : `${canonical} ${confidence} (${matched})`;
+}
+
+/** Re-classify and re-link stored announcements. Dry-run reads only. */
+export async function retagStored(options: { apply: boolean; dropOutOfScope?: boolean }): Promise<RetagReport> {
   const pool = getPool();
   const canonicals = await loadKnownCanonicals();
-  const rows = await pool.query<{ id: string; exchange: string; title: string; excerpt: string | null }>(
-    `SELECT a.id::text, e.name AS exchange, a.title, a.excerpt
-     FROM v3.announcement a
-     JOIN v3.exchange e ON e.id = a.exchange_id`,
+  const column = await pool.query(
+    `SELECT 1
+     FROM information_schema.columns
+     WHERE table_schema = 'v3' AND table_name = 'announcement' AND column_name = 'source_category'`,
   );
-  let updated = 0;
-  let removed = 0;
+  const hasSourceCategory = (column.rowCount ?? 0) > 0;
+  const sourceCategorySql = hasSourceCategory ? "a.source_category" : "NULL::text";
+  const rows = await pool.query<StoredAnnouncement>(
+    `SELECT a.id::text, e.name AS exchange, a.url, a.title, a.excerpt,
+            a.category::text AS category, a.subcategory, ${sourceCategorySql} AS source_category
+     FROM v3.announcement a
+     JOIN v3.exchange e ON e.id = a.exchange_id
+     ORDER BY a.published_at DESC NULLS LAST, a.id DESC`,
+  );
+  const links = await pool.query<StoredLink>(
+    `SELECT t.announcement_id::text, asset.symbol AS canonical, t.matched_text AS matched, t.confidence::text AS confidence
+     FROM v3.announcement_asset t
+     JOIN v3.asset asset ON asset.id = t.asset_id`,
+  );
+  const linksByAnnouncement = new Map<string, StoredLink[]>();
+  for (const link of links.rows) {
+    const list = linksByAnnouncement.get(link.announcement_id) ?? [];
+    list.push(link);
+    linksByAnnouncement.set(link.announcement_id, list);
+  }
+
+  const report: RetagReport = {
+    scanned: rows.rows.length,
+    categoryChanges: 0,
+    subcategoryChanges: 0,
+    linksAdded: 0,
+    linksRemoved: 0,
+    confidenceChanges: 0,
+    removedAnnouncements: 0,
+    unchanged: 0,
+    examples: [],
+  };
+  const planned = new Map<string, PlannedTag>();
+  const drop = new Set<string>();
   for (const row of rows.rows) {
-    const classified = classifyAnnouncement(row.title, row.excerpt ?? "");
-    if (classified.category === "other" && (BROAD_ONLY_EXCHANGES.has(row.exchange) || outOfScopeTitle(row.title))) {
-      await pool.query("DELETE FROM v3.announcement WHERE id = $1", [row.id]);
-      removed += 1;
-      continue;
-    }
-    const category = storedCategory(classified.category);
-    const result = await pool.query(
-      `UPDATE v3.announcement
-       SET category = $2::v3.ann_category, subcategory = $3
-       WHERE id = $1
-         AND (category IS DISTINCT FROM $2::v3.ann_category OR subcategory IS DISTINCT FROM $3)`,
-      [row.id, category, classified.subcategory],
-    );
-    updated += result.rowCount ?? 0;
-    await pool.query("DELETE FROM v3.announcement_asset WHERE announcement_id = $1", [row.id]);
-    const client = await pool.connect();
-    try {
-      for (const token of extractTokens(row.title, row.excerpt ?? "", canonicals)) {
-        await linkToken(client, row.id, token.canonical, token.symbolAsWritten, token.market, token.matchConfidence);
-      }
-    } finally {
-      client.release();
+    const next = planAnnouncementTag(row.title, row.excerpt ?? "", canonicals, row.source_category);
+    planned.set(row.id, next);
+    if (options.dropOutOfScope && next.category === "other" && (BROAD_ONLY_EXCHANGES.has(row.exchange) || outOfScopeTitle(row.title))) {
+      drop.add(row.id);
     }
   }
-  if (updated || removed) console.log(`[reclassify] updated ${updated}, removed ${removed}`);
-  const client = await pool.connect();
+
+  const client = options.apply ? await pool.connect() : null;
   try {
-    await client.query("BEGIN");
-    await preferDelistings(client);
-    await client.query("COMMIT");
+    if (client) await client.query("BEGIN");
+    for (const row of rows.rows) {
+      const next = planned.get(row.id)!;
+      const currentLinks = linksByAnnouncement.get(row.id) ?? [];
+      if (drop.has(row.id)) {
+        report.removedAnnouncements += 1;
+        pushExample(report, row, next, currentLinks, [], true);
+        if (client) await client.query("DELETE FROM v3.announcement WHERE id = $1", [row.id]);
+        continue;
+      }
+      const categoryChanged = row.category !== next.category;
+      const subcategoryChanged = (row.subcategory ?? null) !== (next.subcategory ?? null);
+      const before = new Map(currentLinks.map((link) => [link.canonical, link]));
+      const after = new Map(next.tokens.map((token) => [token.canonical, token]));
+      const removed = [...before.keys()].filter((canonical) => !after.has(canonical));
+      const added = [...after.keys()].filter((canonical) => !before.has(canonical));
+      const changed = [...after.keys()].filter((canonical) => {
+        const previous = before.get(canonical);
+        const token = after.get(canonical)!;
+        return previous && (previous.confidence !== token.matchConfidence || previous.matched !== token.symbolAsWritten);
+      });
+      if (categoryChanged) report.categoryChanges += 1;
+      if (subcategoryChanged) report.subcategoryChanges += 1;
+      report.linksRemoved += removed.length;
+      report.linksAdded += added.length;
+      report.confidenceChanges += changed.length;
+      const touched = categoryChanged || subcategoryChanged || removed.length > 0 || added.length > 0 || changed.length > 0;
+      if (!touched) report.unchanged += 1;
+      else pushExample(report, row, next, currentLinks, next.tokens, false);
+      if (!client || !touched) continue;
+      if (categoryChanged || subcategoryChanged) {
+        await client.query(
+          `UPDATE v3.announcement
+           SET category = $2::v3.ann_category, subcategory = $3
+           WHERE id = $1`,
+          [row.id, storedCategory(next.category), next.subcategory],
+        );
+      }
+      if (removed.length || added.length || changed.length) {
+        await client.query("DELETE FROM v3.announcement_asset WHERE announcement_id = $1", [row.id]);
+        for (const token of next.tokens) {
+          await linkToken(client, row.id, token.canonical, token.symbolAsWritten, token.market, token.matchConfidence);
+        }
+      }
+    }
+    if (client) {
+      const dirty =
+        report.categoryChanges +
+        report.subcategoryChanges +
+        report.linksAdded +
+        report.linksRemoved +
+        report.confidenceChanges +
+        report.removedAnnouncements;
+      if (dirty) await preferDelistings(client);
+      await client.query("COMMIT");
+    }
   } catch (error) {
-    await client.query("ROLLBACK");
+    if (client) await client.query("ROLLBACK");
     throw error;
   } finally {
-    client.release();
+    client?.release();
   }
-  return { updated, removed };
+  return report;
+}
+
+function pushExample(
+  report: RetagReport,
+  row: StoredAnnouncement,
+  next: PlannedTag,
+  before: StoredLink[],
+  after: { canonical: string; matchConfidence: string; symbolAsWritten: string }[],
+  removedAnnouncement: boolean,
+) {
+  const interesting = /wallet maintenance|network upgrade|hard fork|deposit and withdrawal/i.test(row.title);
+  if (report.examples.length >= 8 && !interesting) return;
+  if (report.examples.some((example) => example.url === row.url)) return;
+  const beforeMap = new Map(before.map((link) => [link.canonical, link]));
+  const afterMap = new Map(after.map((token) => [token.canonical, token]));
+  const example: RetagExample = {
+    title: row.title,
+    url: row.url,
+    categoryFrom: `${row.category}/${row.subcategory ?? ""}`,
+    categoryTo: removedAnnouncement ? "removed" : `${next.category}/${next.subcategory ?? ""}`,
+    removed: before.filter((link) => !afterMap.has(link.canonical)).map((link) => linkKey(link.canonical, link.confidence, link.matched)),
+    added: after
+      .filter((token) => !beforeMap.has(token.canonical))
+      .map((token) => linkKey(token.canonical, token.matchConfidence, token.symbolAsWritten)),
+    changed: after
+      .filter((token) => {
+        const previous = beforeMap.get(token.canonical);
+        return previous && (previous.confidence !== token.matchConfidence || previous.matched !== token.symbolAsWritten);
+      })
+      .map((token) => {
+        const previous = beforeMap.get(token.canonical)!;
+        return `${token.canonical} ${previous.confidence} → ${token.matchConfidence}`;
+      }),
+  };
+  if (interesting) report.examples.unshift(example);
+  else report.examples.push(example);
+  if (report.examples.length > 12) report.examples.length = 12;
+}
+
+/** Apply the current keyword file to rows already stored, and drop listings that a broad feed kept. */
+export async function reclassifyStored(): Promise<{ updated: number; removed: number }> {
+  const report = await retagStored({ apply: true, dropOutOfScope: true });
+  if (report.categoryChanges || report.subcategoryChanges || report.removedAnnouncements || report.linksAdded || report.linksRemoved) {
+    console.log(
+      `[reclassify] category ${report.categoryChanges}, subcategory ${report.subcategoryChanges}, links +${report.linksAdded}/-${report.linksRemoved}, removed ${report.removedAnnouncements}`,
+    );
+  }
+  return { updated: report.categoryChanges + report.subcategoryChanges, removed: report.removedAnnouncements };
 }
 
 function storedCategory(category: string): string {
@@ -174,7 +322,7 @@ async function linkToken(
   market: string | null,
   confidence: string,
 ): Promise<void> {
-  if (confidence !== "high" && confidence !== "medium") return;
+  if (confidence !== "high" && confidence !== "medium" && confidence !== "low") return;
   const assetId = await assetForSymbol(client, canonical);
   if (!assetId) return;
   const marketType = market === "spot" || market === "futures" || market === "margin" ? market : null;
@@ -192,6 +340,7 @@ async function linkToken(
 export async function storeSource(input: {
   source: string;
   broad: boolean;
+  sourceCategory?: string | null;
   notices: RawNotice[];
   cursor: CursorState;
   canonicals: Set<string>;
@@ -204,14 +353,15 @@ export async function storeSource(input: {
     for (const item of input.notices) {
       if (seen.has(item.sourceUrl)) continue;
       seen.add(item.sourceUrl);
-      const classified = classifyAnnouncement(item.title, item.excerpt);
+      const sourceCategory = (item.sourceCategory || input.sourceCategory || "").trim() || null;
+      const classified = planAnnouncementTag(item.title, item.excerpt, input.canonicals, sourceCategory);
       if (input.broad && classified.category === "other") continue;
       const language = languageOf(item.title);
       const saved = await client.query<{ id: string }>(
         `INSERT INTO v3.announcement (
-           exchange_id, url, title, published_at, category, subcategory, language, excerpt, fetched_at
+           exchange_id, url, title, published_at, category, subcategory, source_category, language, excerpt, fetched_at
          )
-         SELECT e.id, $2, $3, $4, $5::v3.ann_category, $6, $7, $8, NOW()
+         SELECT e.id, $2, $3, $4, $5::v3.ann_category, $6, $7, $8, $9, NOW()
          FROM v3.exchange e
          WHERE e.name = $1
          ON CONFLICT (url) DO UPDATE SET
@@ -219,6 +369,7 @@ export async function storeSource(input: {
            published_at = COALESCE(EXCLUDED.published_at, v3.announcement.published_at),
            category = EXCLUDED.category,
            subcategory = EXCLUDED.subcategory,
+           source_category = COALESCE(EXCLUDED.source_category, v3.announcement.source_category),
            language = EXCLUDED.language,
            excerpt = EXCLUDED.excerpt,
            fetched_at = EXCLUDED.fetched_at
@@ -230,6 +381,7 @@ export async function storeSource(input: {
           item.publishedAt,
           storedCategory(classified.category),
           classified.subcategory,
+          sourceCategory,
           language === "fa" ? "fa" : "en",
           item.excerpt,
         ],
@@ -238,7 +390,7 @@ export async function storeSource(input: {
       if (!id) continue;
       kept += 1;
       await client.query("DELETE FROM v3.announcement_asset WHERE announcement_id = $1", [id]);
-      for (const token of extractTokens(item.title, item.excerpt, input.canonicals)) {
+      for (const token of classified.tokens) {
         await linkToken(client, id, token.canonical, token.symbolAsWritten, token.market, token.matchConfidence);
       }
     }

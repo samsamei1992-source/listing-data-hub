@@ -1,12 +1,48 @@
 import { EXCHANGES } from "../columns";
+import { DEPOSIT_SUBCATEGORIES } from "./classify";
 import type { AnnouncementCategory } from "./rules";
 
-const CATEGORIES = new Set<AnnouncementCategory>(["delisting", "rebrand", "market_change", "other"]);
+const CATEGORIES = new Set<AnnouncementCategory>(["delisting", "rebrand", "market_change", "listing", "other"]);
 
-/** Grouping the page offers. It follows stored category and subcategory, not a new label. */
-export type AnnouncementKind = "listing" | "delisting" | "futures" | "maintenance" | "other";
+/** Grouping the page offers. Deposit and market change are separate. */
+export type AnnouncementKind = "listing" | "delisting" | "futures" | "deposit_withdrawal" | "market_change" | "rebrand" | "other";
 
-const KINDS = new Set<AnnouncementKind>(["listing", "delisting", "futures", "maintenance", "other"]);
+const KINDS = new Set<AnnouncementKind>(["listing", "delisting", "futures", "deposit_withdrawal", "market_change", "rebrand", "other"]);
+
+const KIND_LABEL: Record<AnnouncementKind, string> = {
+  listing: "Listing",
+  delisting: "Delisting",
+  futures: "Futures",
+  deposit_withdrawal: "Deposit & withdrawal",
+  market_change: "Market change",
+  rebrand: "Rebrand",
+  other: "Other",
+};
+
+export function announcementKindOf(category: string, subcategory: string | null): AnnouncementKind {
+  const presented = category === "market_condition" ? "market_change" : category;
+  const sub = subcategory ?? "";
+  if (sub === "futures_delisting") return "futures";
+  if ((DEPOSIT_SUBCATEGORIES as readonly string[]).includes(sub)) return "deposit_withdrawal";
+  if (presented === "listing") return "listing";
+  if (presented === "delisting") return "delisting";
+  if (presented === "market_change") return "market_change";
+  if (presented === "rebrand") return "rebrand";
+  return "other";
+}
+
+export function announcementKindLabel(category: string, subcategory: string | null): string {
+  return KIND_LABEL[announcementKindOf(category, subcategory)];
+}
+
+/** Subcategory text that adds something the kind label does not already say. */
+export function announcementDetailLabel(category: string, subcategory: string | null): string | null {
+  if (!subcategory) return null;
+  const kind = announcementKindOf(category, subcategory);
+  if (kind === "deposit_withdrawal" || kind === "futures" || kind === "listing") return null;
+  if (subcategory === "delisting" || subcategory === "rebrand") return null;
+  return subcategory.replaceAll("_", " ");
+}
 
 export type AnnouncementFilter = {
   exchanges: string[];
@@ -44,6 +80,7 @@ export function defaultAnnouncementFilter(): AnnouncementFilter {
 export const NOBITEX_LISTED_MARKETS = ["spot", "margin", "convert"] as const;
 
 export function announcementKindClause(kind: AnnouncementKind): string {
+  const deposit = DEPOSIT_SUBCATEGORIES.map((item) => `'${item}'`).join(", ");
   switch (kind) {
     case "listing":
       return "a.category = 'listing'";
@@ -51,10 +88,14 @@ export function announcementKindClause(kind: AnnouncementKind): string {
       return "a.category = 'delisting' AND COALESCE(a.subcategory, '') <> 'futures_delisting'";
     case "futures":
       return "a.subcategory = 'futures_delisting'";
-    case "maintenance":
-      return "a.subcategory IN ('deposit_withdrawal', 'trading_halt')";
+    case "deposit_withdrawal":
+      return `a.subcategory IN (${deposit})`;
+    case "market_change":
+      return `a.category = 'market_condition' AND COALESCE(a.subcategory, '') NOT IN (${deposit})`;
+    case "rebrand":
+      return "a.category = 'rebrand'";
     case "other":
-      return "(a.category IN ('other', 'rebrand') OR (a.category = 'market_condition' AND COALESCE(a.subcategory, '') NOT IN ('deposit_withdrawal', 'trading_halt')))";
+      return "a.category = 'other'";
   }
 }
 
@@ -105,7 +146,8 @@ export function parseAnnouncementQuery(params: URLSearchParams): AnnouncementFil
   const categoryRaw = params.get("category");
   const category = categoryRaw && CATEGORIES.has(categoryRaw as AnnouncementCategory) ? (categoryRaw as AnnouncementCategory) : null;
   const kindRaw = params.get("kind");
-  const kind = kindRaw && KINDS.has(kindRaw as AnnouncementKind) ? (kindRaw as AnnouncementKind) : null;
+  const kindNormalized = kindRaw === "maintenance" ? "deposit_withdrawal" : kindRaw;
+  const kind = kindNormalized && KINDS.has(kindNormalized as AnnouncementKind) ? (kindNormalized as AnnouncementKind) : null;
   const listedParam = params.get("listed");
   const listedExchangeParam = params.get("listedExchange");
   const listedMarketParam = params.get("listedMarket");

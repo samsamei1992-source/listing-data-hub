@@ -5,7 +5,7 @@ one phrase in `any` is present. The first matching rule wins. Latin matching is
 case-insensitive. Persian is matched after optional ZWNJ characters are removed.
 */
 
-export type AnnouncementCategory = "delisting" | "rebrand" | "market_change" | "other";
+export type AnnouncementCategory = "delisting" | "rebrand" | "market_change" | "listing" | "other";
 
 export type AnnouncementRule = {
   category: Exclude<AnnouncementCategory, "other">;
@@ -66,6 +66,7 @@ export const RULES: AnnouncementRule[] = [
     subcategory: "token_swap",
     any: [
       "token swap",
+      "token merge",
       "token migration",
       "contract swap",
       "smart contract swap",
@@ -101,6 +102,21 @@ export const RULES: AnnouncementRule[] = [
   },
   {
     category: "market_change",
+    subcategory: "wallet_maintenance",
+    any: ["wallet maintenance"],
+  },
+  {
+    category: "market_change",
+    subcategory: "network_upgrade",
+    any: ["network upgrade", "network maintenance"],
+  },
+  {
+    category: "market_change",
+    subcategory: "hard_fork",
+    any: ["hard fork"],
+  },
+  {
+    category: "market_change",
     subcategory: "deposit_withdrawal",
     any: [
       "suspend deposit",
@@ -109,7 +125,6 @@ export const RULES: AnnouncementRule[] = [
       "withdrawals suspended",
       "deposit and withdrawal",
       "deposits and withdrawals",
-      "wallet maintenance",
       "توقف واریز",
       "توقف برداشت",
       "تعلیق واریز",

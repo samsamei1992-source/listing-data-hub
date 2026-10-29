@@ -10,6 +10,7 @@ function notice(input: {
   title: string;
   publishedAt: Date | null;
   excerpt?: string;
+  sourceCategory?: string | null;
 }): RawNotice | null {
   const sourceUrl = input.sourceUrl.trim();
   const title = plainText(input.title);
@@ -20,6 +21,7 @@ function notice(input: {
     title,
     publishedAt: input.publishedAt,
     excerpt: excerptOf(input.excerpt || title),
+    sourceCategory: input.sourceCategory?.trim() || null,
   };
 }
 
@@ -88,6 +90,7 @@ async function binanceCatalog(catalogId: number, page: number): Promise<PageBatc
       sourceUrl: code ? `https://www.binance.com/en/support/announcement/${code}` : "",
       title: text(row.title),
       publishedAt: msTime(row.releaseDate),
+      sourceCategory: text(catalog.catalogName),
     });
     return made ? [made] : [];
   });
@@ -373,38 +376,40 @@ function paged(
   exchange: string,
   broad: boolean,
   maxPages: number,
+  sourceCategory: string,
   fetchPage: (page: number) => Promise<PageBatch>,
 ): AnnouncementSource {
-  return { name, exchange, broad, maxPages, fetchPage };
+  return { name, exchange, broad, maxPages, sourceCategory, fetchPage };
 }
 
 export const ANNOUNCEMENT_SOURCES: AnnouncementSource[] = [
-  paged("Binance delisting", "Binance", false, 8, (page) => binanceCatalog(161, page)),
-  paged("Binance maintenance", "Binance", true, 4, (page) => binanceCatalog(157, page)),
-  paged("Binance news", "Binance", true, 4, (page) => binanceCatalog(49, page)),
-  paged("OKX delistings", "OKX", false, 6, (page) => okxType("announcements-delistings", page)),
-  paged("OKX trading updates", "OKX", true, 3, async (page) => okxType(await okxTradingAnnType(), page)),
-  paged("Bybit delistings", "Bybit", false, 4, (page) => bybitType("delistings", page)),
-  paged("Bybit maintenance", "Bybit", true, 3, (page) => bybitType("maintenance_updates", page)),
-  paged("Bybit news", "Bybit", true, 2, (page) => bybitType("latest_bybit_news", page)),
-  paged("CoinEx delisting", "CoinEx", false, 6, (page) => coinexSection("14108182730900", page)),
-  paged("CoinEx maintenance", "CoinEx", true, 3, (page) => coinexSection("14108132956692", page)),
-  paged("CoinEx market updates", "CoinEx", true, 3, (page) => coinexSection("360003738652", page)),
-  paged("LBank notices", "LBank", true, 6, lbankPage),
-  paged("Ourbit delisting", "Ourbit", false, 6, (page) => ourbitSection("15425930840736", page)),
-  paged("Ourbit spot", "Ourbit", true, 2, (page) => ourbitSection("15425930840733", page)),
-  paged("Ourbit futures", "Ourbit", true, 2, (page) => ourbitSection("15425930840734", page)),
-  paged("Ourbit wallet", "Ourbit", true, 2, (page) => ourbitSection("15425930840738", page)),
-  paged("Ourbit maintenance", "Ourbit", true, 2, (page) => ourbitSection("15425930840740", page)),
-  paged("Bitunix delisting", "Bitunix", false, 6, (page) => bitunixSection("47601070306585", page)),
-  paged("Bitunix maintenance", "Bitunix", true, 3, (page) => bitunixSection("13762058994073", page)),
-  paged("Bitunix derivatives", "Bitunix", true, 2, (page) => bitunixSection("17983093824153", page)),
-  paged("Nobitex delisted", "Nobitex", false, 6, (page) => nobitexType("delisted-coins", page)),
-  paged("Nobitex updates", "Nobitex", true, 4, (page) => nobitexType("updates", page)),
+  paged("Binance delisting", "Binance", false, 8, "Delisting", (page) => binanceCatalog(161, page)),
+  paged("Binance maintenance", "Binance", true, 4, "Maintenance Updates", (page) => binanceCatalog(157, page)),
+  paged("Binance news", "Binance", true, 4, "Latest Binance News", (page) => binanceCatalog(49, page)),
+  paged("OKX delistings", "OKX", false, 6, "Delistings", (page) => okxType("announcements-delistings", page)),
+  paged("OKX trading updates", "OKX", true, 3, "Trading updates", async (page) => okxType(await okxTradingAnnType(), page)),
+  paged("Bybit delistings", "Bybit", false, 4, "delistings", (page) => bybitType("delistings", page)),
+  paged("Bybit maintenance", "Bybit", true, 3, "maintenance_updates", (page) => bybitType("maintenance_updates", page)),
+  paged("Bybit news", "Bybit", true, 2, "latest_bybit_news", (page) => bybitType("latest_bybit_news", page)),
+  paged("CoinEx delisting", "CoinEx", false, 6, "Delisting", (page) => coinexSection("14108182730900", page)),
+  paged("CoinEx maintenance", "CoinEx", true, 3, "Project Maintenance", (page) => coinexSection("14108132956692", page)),
+  paged("CoinEx market updates", "CoinEx", true, 3, "Market Updates", (page) => coinexSection("360003738652", page)),
+  paged("LBank notices", "LBank", true, 6, "", lbankPage),
+  paged("Ourbit delisting", "Ourbit", false, 6, "Crypto Delisting", (page) => ourbitSection("15425930840736", page)),
+  paged("Ourbit spot", "Ourbit", true, 2, "Spot", (page) => ourbitSection("15425930840733", page)),
+  paged("Ourbit futures", "Ourbit", true, 2, "Futures", (page) => ourbitSection("15425930840734", page)),
+  paged("Ourbit wallet", "Ourbit", true, 2, "Deposit & Withdrawal", (page) => ourbitSection("15425930840738", page)),
+  paged("Ourbit maintenance", "Ourbit", true, 2, "Maintenance", (page) => ourbitSection("15425930840740", page)),
+  paged("Bitunix delisting", "Bitunix", false, 6, "Delisting", (page) => bitunixSection("47601070306585", page)),
+  paged("Bitunix maintenance", "Bitunix", true, 3, "Maintenance", (page) => bitunixSection("13762058994073", page)),
+  paged("Bitunix derivatives", "Bitunix", true, 2, "Derivatives", (page) => bitunixSection("17983093824153", page)),
+  paged("Nobitex delisted", "Nobitex", false, 6, "delisted-coins", (page) => nobitexType("delisted-coins", page)),
+  paged("Nobitex updates", "Nobitex", true, 4, "updates", (page) => nobitexType("updates", page)),
   {
     name: "Wallex blog",
     exchange: "Wallex",
     broad: true,
+    sourceCategory: "اطلاعیه",
     maxPages: 1,
     fetchOnce: (_known, cutoff) => wallexNotices(cutoff),
   },
@@ -412,6 +417,7 @@ export const ANNOUNCEMENT_SOURCES: AnnouncementSource[] = [
     name: "Bitpin academy",
     exchange: "Bitpin",
     broad: true,
+    sourceCategory: "",
     maxPages: 1,
     fetchOnce: (known, cutoff, deadline) => bitpinNotices(known, cutoff, deadline),
   },
@@ -419,6 +425,7 @@ export const ANNOUNCEMENT_SOURCES: AnnouncementSource[] = [
     name: "Tabdeal academy",
     exchange: "Tabdeal",
     broad: true,
+    sourceCategory: "",
     maxPages: 1,
     fetchOnce: (_known, cutoff) => tabdealSearch(cutoff),
   },

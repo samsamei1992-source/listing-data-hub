@@ -21,6 +21,8 @@ CREATE INDEX IF NOT EXISTS nobitex_content_canonical_idx ON v3.nobitex_content (
 
 ALTER TABLE v3.run ADD COLUMN IF NOT EXISTS error text;
 
+ALTER TABLE v3.announcement ADD COLUMN IF NOT EXISTS source_category text;
+
 CREATE TABLE IF NOT EXISTS v3.rango_token (
   blockchain  text NOT NULL,
   address     text NOT NULL,

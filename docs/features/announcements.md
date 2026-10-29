@@ -9,7 +9,7 @@ As the PM of Alpha, I want a feed of exchange announcements about delistings, ti
 - `GET /api/cron/announcements` collects public announcements for every tracked exchange, deduped by exchange + URL, and stays inside a 60 second run by paging a slice of each source.
 - The first runs walk backward about 90 days. A cursor remembers the next page when the time budget runs out, and later runs continue. Once a source is caught up, a run only reads new pages until it hits a URL already stored.
 - Each row has a `source_url` that opens the original announcement. Tokens are matched against canonicals already in `instruments`. Keyword rules for English and Persian live in `lib/announcements/rules.ts`.
-- `/announcements` is newest first and pages through every stored row. The default, `listed=Nobitex`, keeps notices that name an asset with an active Nobitex spot, margin, or convert listing. The exchange name is case-insensitive. `all=1` is every stored announcement, including ones with no linked token. `kind` is listing, delisting, futures (`futures_delisting`), maintenance (`deposit_withdrawal`, `trading_halt`), or other.
+- `/announcements` is newest first and pages through every stored row. The default, `listed=Nobitex`, keeps notices that name an asset with an active Nobitex spot, margin, or convert listing. The exchange name is case-insensitive. `all=1` is every stored announcement, including ones with no linked token. `kind` is listing, delisting, futures (`futures_delisting`), deposit & withdrawal (`wallet_maintenance`, `network_upgrade`, `hard_fork`, `deposit_withdrawal`), market change, rebrand, or other. `kind=maintenance` is the old name for deposit & withdrawal. Low-confidence token links are stored and hidden from chips, token search, and the Nobitex filter.
 - A token page links to `?token=`. `/overview` shows an Announcements (7d) count per exchange.
 - The schema is created by the same migration as the rest of the desk.
 
@@ -19,7 +19,7 @@ As the PM of Alpha, I want a feed of exchange announcements about delistings, ti
 
 `announcements`: `id`, `exchange`, `source_url` (required, unique with exchange), `title`, `published_at`, `category` (`delisting`, `rebrand`, `market_change`, `other`), `subcategory`, `language` (`en` or `fa`), `raw_excerpt`, `fetched_at`.
 
-`announcement_tokens`: `announcement_id`, `canonical`, `symbol_as_written`, `market` (spot, futures, or margin when the title says so), `match_confidence` (`high` or `medium`).
+`announcement_tokens`: `announcement_id`, `canonical`, `symbol_as_written`, `market` (spot, futures, or margin when the title says so), `match_confidence` (`high`, `medium`, or `low`). `low` is kept and hidden. `announcement.source_category` is the exchange's own catalog or annType when the collector saw it.
 
 `announcement_cursors`: per source, `next_page` and `backfill_done`.
 
@@ -27,9 +27,11 @@ A delisting catalog stores every article in the window, including ones the keywo
 
 ### Classification
 
-Rules are ordered. The first match wins. Delisting beats a rebrand or a halt in the same title. Titles that read like an explainer (`چیست`, `what is`, `how to`, `چک‌لیست`) or a new listing (`will launch`, `will list`) stay `other` unless the title itself has a delist or halt verb. A broad feed then drops those rows. A later run reclassifies rows already stored.
+Rules are ordered. The first match wins. Delisting beats a rebrand or a halt in the same title. Wallet maintenance, network upgrade, and hard fork are deposit & withdrawal, not market change. A token merge or contract swap stays a rebrand. Titles that read like an explainer (`چیست`, `what is`, `how to`, `چک‌لیست`) or a new listing (`will launch`, `will list`) stay `other` unless the title itself has a delist or halt verb. A broad feed then drops those rows. When the title has no rule, a single-purpose source category can fill it: a delisting catalog, a new-listing catalog, or a deposit-and-withdrawal section. Mixed catalogs such as Binance "Maintenance Updates" and OKX "Trading updates" do not force a kind.
 
-Persian names for the largest assets (بیت‌کوین, اتریوم, تتر, and the same kind of name) map to canonicals only when that canonical is already in the book. Latin tickers match the known set. A one-letter ticker is ignored. Common English words match only inside a pair such as `FORUSDT`.
+Persian names for the largest assets (بیت‌کوین, اتریوم, تتر, and the same kind of name) map to canonicals only when that canonical is already in the book. Explicit tickers are `(ETH)`, a pair such as `FORUSDT`, and `$TICKER`. A bare word counts only when it is already uppercase. Common English words (`WALLET`, `NETWORK`, `MAINTENANCE`, `UPGRADE`, `SPOT`, `FUTURES`, `NEW`, `AI`, `ONE`) are not linked. A title-case name such as `Storj` is stored as `low` and hidden. A deposit or network notice links the network asset (the parenthetical ticker, or Ethereum → ETH) and does not link the surrounding English words.
+
+Re-tag rows already stored with `npx tsx scripts/retag-announcements.ts`. That is a dry-run. `npx tsx scripts/retag-announcements.ts --apply` writes. It does not delete announcements.
 
 ### Schedule
 
@@ -53,6 +55,6 @@ Persian names for the largest assets (بیت‌کوین, اتریوم, تتر, a
 
 ### Page
 
-`/announcements` shows the Tehran time, the source exchange, the title (new tab), and token chips with a logo and a Nobitex badge when that asset has an active Nobitex spot, margin, or convert market. A chip opens `/token/{canonical}`. Filters: Only tokens Nobitex has, source exchange, type, token search, and a Tehran date range. The summary counts notices that name no token. Empty, loading, and error states are on the page. Older and Newer walk every stored row, 30 at a time.
+`/announcements` shows the Tehran time, the source exchange, our kind, the exchange's own category when it was stored, the title (new tab), and token chips with a logo and a Nobitex badge when that asset has an active Nobitex spot, margin, or convert market. A chip opens `/token/{canonical}`. Filters: Only tokens Nobitex has, source exchange, type (including Deposit & withdrawal), token search, and a Tehran date range. The summary counts notices that name no visible token. Empty, loading, and error states are on the page. Older and Newer walk every stored row, 30 at a time.
 
 The default query is shareable: `/announcements?listed=Nobitex`. `all=1` is the full list.
