@@ -1,4 +1,6 @@
 import { CollectError, HTTP_TIMEOUT_MS, arr, getJson, obj, text } from "../collector/http";
+import { classifyAnnouncement } from "./classify";
+import { fetchLbankExcerpt, plainLbankBody } from "./lbank";
 import { excerptOf, isoTime, metaContent, msTime, plainText } from "./text";
 import type { AnnouncementSource, PageBatch, RawNotice } from "./types";
 
@@ -205,17 +207,29 @@ async function lbankPage(page: number): Promise<PageBatch> {
     pageSize: PAGE,
   });
   const list = arr(obj(obj(payload).data).resultList);
-  const notices = list.flatMap((item) => {
+  const notices = [];
+  for (const item of list) {
     const row = obj(item);
+    const title = text(row.articleTitle);
+    const code = text(row.noticeCode);
+    let excerpt = plainLbankBody(text(row.summary));
+    // The list summary is a stale snippet shared across notices. The body file is the real text.
+    if (code && classifyAnnouncement(plainLbankBody(title)).category !== "other") {
+      try {
+        excerpt = (await fetchLbankExcerpt(code)) || excerpt;
+      } catch {
+        // The list summary stays when the body file cannot be read.
+      }
+    }
     const made = notice({
       exchange: "LBank",
       sourceUrl: text(row.articleUrl),
-      title: text(row.articleTitle),
+      title,
       publishedAt: msTime(row.contentShowTime),
-      excerpt: text(row.summary),
+      excerpt,
     });
-    return made ? [made] : [];
-  });
+    if (made) notices.push(made);
+  }
   return { notices, hasMore: list.length >= PAGE };
 }
 

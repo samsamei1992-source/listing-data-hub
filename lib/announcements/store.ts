@@ -1,6 +1,7 @@
 import { storedAnnouncementCategory } from "./category";
 import { getPool } from "../db";
 import { languageOf, outOfScopeTitle } from "./classify";
+import { sharedExcerptIds } from "./excerpts";
 import { planAnnouncementTag, type PlannedTag, type RetagExample } from "./retag";
 import { preferDelistings } from "../v3/delist";
 import { attachRunSources } from "../v3/runs";
@@ -109,6 +110,10 @@ export async function finishAnnouncementRun(
   }
 }
 
+export type ExcerptLookup = (row: { url: string; title: string; excerpt: string | null }) => Promise<
+  { excerpt: string } | { error: string } | null
+>;
+
 export type RetagReport = {
   scanned: number;
   categoryChanges: number;
@@ -117,6 +122,8 @@ export type RetagReport = {
   linksRemoved: number;
   confidenceChanges: number;
   removedAnnouncements: number;
+  excerptChanges: number;
+  excerptUnreachable: { url: string; title: string; error: string }[];
   unchanged: number;
   examples: RetagExample[];
 };
@@ -143,8 +150,12 @@ function linkKey(canonical: string, confidence: string, matched: string): string
   return matched.toUpperCase() === canonical ? `${canonical} ${confidence}` : `${canonical} ${confidence} (${matched})`;
 }
 
-/** Re-classify and re-link stored announcements. Dry-run reads only. */
-export async function retagStored(options: { apply: boolean; dropOutOfScope?: boolean }): Promise<RetagReport> {
+/** Re-classify and re-link stored announcements. Dry-run reads only, except excerpt lookups the caller asks for. */
+export async function retagStored(options: {
+  apply: boolean;
+  dropOutOfScope?: boolean;
+  fetchExcerpt?: ExcerptLookup;
+}): Promise<RetagReport> {
   const pool = getPool();
   const canonicals = await loadKnownCanonicals();
   const column = await pool.query(
@@ -181,13 +192,35 @@ export async function retagStored(options: { apply: boolean; dropOutOfScope?: bo
     linksRemoved: 0,
     confidenceChanges: 0,
     removedAnnouncements: 0,
+    excerptChanges: 0,
+    excerptUnreachable: [],
     unchanged: 0,
     examples: [],
   };
+  const refreshed = new Map<string, string>();
+  if (options.fetchExcerpt) {
+    const shared = sharedExcerptIds(rows.rows);
+    for (const row of rows.rows) {
+      if (!shared.has(row.id)) continue;
+      let result: { excerpt: string } | { error: string } | null;
+      try {
+        result = await options.fetchExcerpt(row);
+      } catch (error) {
+        result = { error: error instanceof Error ? error.message : String(error) };
+      }
+      if (!result) continue;
+      if ("error" in result) {
+        report.excerptUnreachable.push({ url: row.url, title: row.title, error: result.error });
+        continue;
+      }
+      if (result.excerpt && result.excerpt !== (row.excerpt ?? "")) refreshed.set(row.id, result.excerpt);
+    }
+  }
+  report.excerptChanges = refreshed.size;
   const planned = new Map<string, PlannedTag>();
   const drop = new Set<string>();
   for (const row of rows.rows) {
-    const next = planAnnouncementTag(row.title, row.excerpt ?? "", canonicals, row.source_category);
+    const next = planAnnouncementTag(row.title, refreshed.get(row.id) ?? row.excerpt ?? "", canonicals, row.source_category);
     planned.set(row.id, next);
     if (options.dropOutOfScope && next.category === "other" && (BROAD_ONLY_EXCHANGES.has(row.exchange) || outOfScopeTitle(row.title))) {
       drop.add(row.id);
@@ -223,8 +256,12 @@ export async function retagStored(options: { apply: boolean; dropOutOfScope?: bo
       report.linksAdded += added.length;
       report.confidenceChanges += changed.length;
       const touched = categoryChanged || subcategoryChanged || removed.length > 0 || added.length > 0 || changed.length > 0;
-      if (!touched) report.unchanged += 1;
+      if (!touched && !refreshed.has(row.id)) report.unchanged += 1;
       else pushExample(report, row, next, currentLinks, next.tokens, false);
+      const excerpt = refreshed.get(row.id);
+      if (client && excerpt) {
+        await client.query(`UPDATE v3.announcement SET excerpt = $2 WHERE id = $1 AND excerpt IS DISTINCT FROM $2`, [row.id, excerpt]);
+      }
       if (!client || !touched) continue;
       if (categoryChanged || subcategoryChanged) {
         await client.query(
