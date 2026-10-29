@@ -14,7 +14,7 @@ export type TokenHit = {
 const QUOTES = ["USDT", "USDC", "FDUSD", "USD", "BTC", "ETH", "BNB", "IRT", "TMN", "RLS", "IRR", "TRY", "EUR"];
 const FIAT = new Set(["USD", "IRT", "TMN", "RLS", "IRR", "TRY", "EUR"]);
 
-/** English words that matched a ticker only because the title was title case. */
+/** Title-case project names in brackets, such as (Gensyn) or (Crypto Burger). All-caps GENSYN stays a ticker. */
 const NOISE = new Set(["BASED", "STANDARD", "TRADE", "GOLD", "BURGER", "GENSYN", "RONIN", "INU"]);
 
 /**
@@ -111,6 +111,11 @@ function looseWord(symbol: string): boolean {
   return GENERIC.has(symbol) || STOP.has(symbol) || FIAT.has(symbol) || NOISE.has(symbol);
 }
 
+/** All-caps boilerplate. Project-name noise does not apply: GENSYN in a delist list is the ticker. */
+function looseAllCaps(symbol: string): boolean {
+  return GENERIC.has(symbol) || STOP.has(symbol) || FIAT.has(symbol);
+}
+
 /** Trading pairs name the base. The quote (USDT in XXXUSDT or XXX/USDT) is not a second asset. BTC/ETH/BNB are not stripped off a glued ticker such as PUMPBTC. */
 function takeQuotePairs(hits: Map<string, TokenHit>, known: Set<string>, text: string, market: string | null): string {
   const quoteGroup = QUOTES.join("|");
@@ -123,9 +128,14 @@ function takeQuotePairs(hits: Map<string, TokenHit>, known: Set<string>, text: s
     rememberBase(base);
     return " ".repeat(full.length);
   });
-  return separated.replace(new RegExp(`\\b([A-Z0-9]{1,15})(${stableGroup})\\b`, "gi"), (full, base: string) => {
+  return separated.replace(new RegExp(`\\b([A-Z0-9]{1,15})(${stableGroup})\\b`, "gi"), (full, base: string, suffix: string) => {
     const whole = full.toUpperCase();
+    const token = base.toUpperCase();
+    const quote = suffix.toUpperCase();
     if (QUOTES.includes(whole) || (STABLES as readonly string[]).includes(whole)) return full;
+    if (known.has(whole) || known.has(canonicalBase(whole))) return full;
+    // TUSD, PYUSD, and RLUSD end in USD and would otherwise leave a 1-2 letter scrap.
+    if (quote === "USD" && token.length <= 2) return full;
     rememberBase(base);
     return " ".repeat(full.length);
   });
@@ -150,10 +160,13 @@ function addNetworkNames(hits: Map<string, TokenHit>, known: Set<string>, text: 
   }
 }
 
-/** (USDT) after Value/Amount/Price, and a trailing "0.00 USDT", names the unit. */
+/** (USDT) after Value/Amount/Price, a cut-off "(USDT…", and a trailing "0.00 USDT", name the unit. */
 function maskUnitQuotes(text: string): string {
   const quotes = QUOTES.join("|");
-  const unitParen = new RegExp(`\\b(?:${UNIT_WORDS})\\s*\\(\\s*(?:${quotes})\\s*\\)`, "gi");
+  const unitParen = new RegExp(
+    `\\b(?:${UNIT_WORDS})\\s*\\(\\s*(?:${quotes})(?![A-Za-z0-9])(?:\\s*\\)|\\s*(?:…|\\.{2,}))?`,
+    "gi",
+  );
   const afterNumber = new RegExp(`(\\d[\\d,]*(?:\\.\\d+)?)(\\s+)(${quotes})\\b`, "gi");
   const afterSettlement = new RegExp(`\\bsettlement\\s+price\\b[^.\\n]{0,40}\\b(?:${quotes})\\b`, "gi");
   return text
@@ -200,8 +213,17 @@ function takeWords(hits: Map<string, TokenHit>, known: Set<string>, text: string
   }
   for (const match of text.matchAll(/\b[A-Z][A-Z0-9]{1,19}\b/g)) {
     const symbol = match[0] ?? "";
-    if (looseWord(symbol)) continue;
+    if (looseAllCaps(symbol)) continue;
     remember(hits, known, symbol, market, symbol.length <= 3 ? "medium" : "high");
+  }
+  const listItem = "[A-Z][A-Z0-9]{1,14}";
+  const listSep = "\\s*(?:,|，|、|&|\\band\\b)\\s*";
+  for (const match of text.matchAll(new RegExp(`\\b${listItem}(?:${listSep}${listItem})+\\b`, "g"))) {
+    for (const part of match[0].split(/\s*(?:,|，|、|&|\band\b)\s*/)) {
+      const symbol = part.toUpperCase();
+      if (FIAT.has(symbol) || (GENERIC.has(symbol) && !STOP.has(symbol))) continue;
+      remember(hits, known, symbol, market, "high");
+    }
   }
   for (const match of text.matchAll(/\b([A-Z][A-Za-z0-9]{1,14})\s+\(/g)) {
     const word = match[1] ?? "";
@@ -234,6 +256,13 @@ export function extractTokens(
   takeSubjects(hits, known, text, market);
   if (networkOnly) addNetworkNames(hits, known, text, market);
   takeWords(hits, known, text, market);
+  if (/[\u0600-\u06FF]/.test(title)) {
+    for (const match of title.matchAll(/\b[A-Z][a-z][A-Za-z0-9]{1,18}\b/g)) {
+      const symbol = (match[0] ?? "").toUpperCase();
+      if (GENERIC.has(symbol) || STOP.has(symbol) || FIAT.has(symbol)) continue;
+      remember(hits, known, symbol, market, "high");
+    }
+  }
   const folded = foldAnnouncementText(raw);
   for (const entry of PERSIAN_TOKEN_NAMES) {
     if (!folded.includes(foldAnnouncementText(entry.name))) continue;

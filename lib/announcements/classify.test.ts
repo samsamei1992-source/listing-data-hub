@@ -348,6 +348,30 @@ test("sentence words are not tickers, and a quote in a table is a unit", () => {
   assert.deepEqual(found("LBank Has Suspended the Deposit and Withdrawal of PUMPBTC-BEP20(BSC)"), ["PUMPBTC"]);
   assert.equal(found("Delisting of XTER,SCA,TOKEN,HPOS10I,PUMPBTC,AFC,INTER,XAVA,AO").includes("PUMPBTC"), true);
   assert.equal(found("Delisting of XTER,SCA,TOKEN,HPOS10I,PUMPBTC,AFC,INTER,XAVA,AO").includes("PUMP"), false);
+  assert.equal(found("Risk limits", "Tier Value (USDT…").includes("USDT"), false);
+  assert.equal(found("Risk limits", "Before After Tier Value (USDT...").includes("USDT"), false);
+});
+
+test("persian title-case, whole stables, list stopwords, and all-caps names stay linked", () => {
+  const book = new Set([
+    ...NETWORK_BOOK,
+    "STORJ", "TUSD", "PYUSD", "RLUSD", "FDUSD", "USDE", "COIN", "AMZN", "INTC", "SNDK", "GENSYN", "MLN", "XEM",
+    "ELIZAOS", "PRCL",
+  ]);
+  const found = (title: string, excerpt = "") =>
+    planAnnouncementTag(title, excerpt, book)
+      .tokens.filter((hit) => isVisibleConfidence(hit.matchConfidence))
+      .map((hit) => hit.canonical);
+  assert.equal(found("حذف (دی‌لیست شدن) Storj").includes("STORJ"), true);
+  assert.equal(found("Delist Storj from spot").includes("STORJ"), false);
+  assert.equal(found("Delisting of ELIZAOS,PRCL,TUSD").includes("TUSD"), true);
+  assert.equal(found("Delisting of ELIZAOS,PRCL,TUSD").includes("T"), false);
+  assert.equal(found("Will delist PYUSD and RLUSD").includes("PYUSD"), true);
+  assert.equal(found("Will delist PYUSD and RLUSD").includes("RLUSD"), true);
+  assert.equal(found("Leverage update for AMZN, COIN, INTC, SNDK").includes("COIN"), true);
+  assert.equal(found("The Coin listing follows the rules.").includes("COIN"), false);
+  assert.equal(found("Delist MLN, XEM, GENSYN, and MORE").includes("GENSYN"), true);
+  assert.equal(found("LBank has suspended Deposit and Withdrawal of AIGENSYN (Gensyn)").includes("GENSYN"), false);
 });
 
 test("an LBank body file is the excerpt, and a reused summary is shared", () => {
