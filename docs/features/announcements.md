@@ -9,7 +9,7 @@ As the PM of Alpha, I want a feed of exchange announcements about delistings, ti
 - `GET /api/cron/announcements` collects public announcements for every tracked exchange, deduped by exchange + URL, and stays inside a 60 second run by paging a slice of each source.
 - The first runs walk backward about 90 days. A cursor remembers the next page when the time budget runs out, and later runs continue. Once a source is caught up, a run only reads new pages until it hits a URL already stored.
 - Each row has a `source_url` that opens the original announcement. Tokens are matched against canonicals already in `instruments`. Keyword rules for English and Persian live in `lib/announcements/rules.ts`.
-- `/announcements` is newest first. The default filter, written into the URL as `exclude=Nobitex&listed=Nobitex`, is every exchange except Nobitex, limited to tokens on the Nobitex content list. Until that list has been fetched, the filter uses tokens with a fresh Nobitex market snapshot. `listed=Nobitex:spot` stays on the snapshot. The page sends `listed`. `listedExchange` and `listedMarket` are aliases of that parameter. Reset restores the default URL. `all=1` clears it.
+- `/announcements` is newest first and pages through every stored row. The default, `listed=Nobitex`, keeps notices that name an asset with an active Nobitex spot, margin, or convert listing. The exchange name is case-insensitive. `all=1` is every stored announcement, including ones with no linked token. `kind` is listing, delisting, futures (`futures_delisting`), maintenance (`deposit_withdrawal`, `trading_halt`), or other.
 - A token page links to `?token=`. `/overview` shows an Announcements (7d) count per exchange.
 - The schema is created by the same migration as the rest of the desk.
 
@@ -40,7 +40,7 @@ Persian names for the largest assets (بیت‌کوین, اتریوم, تتر, a
 | Exchange | Endpoint | What is collected |
 | --- | --- | --- |
 | Binance | `GET https://www.binance.com/bapi/composite/v1/public/cms/article/list/query` catalogs 161 Delisting, 157 Maintenance Updates, 49 Latest Binance News | Delisting catalog kept whole. Maintenance and news kept when a keyword matches. Article URL `https://www.binance.com/en/support/announcement/{code}`. |
-| OKX | `GET https://www.okx.com/api/v5/support/announcements` | `announcements-delistings` kept whole. `trading-updates-us-aus` is the only trading-updates type this API returns and is keyword-filtered. |
+| OKX | `GET https://www.okx.com/api/v5/support/announcements` | `announcements-delistings` kept whole. Trading updates use the `annType` whose description is "Trading updates" on that host (`announcements-trading-updates` in the EEA, `trading-updates-us-aus` on the global host). The hardcoded US id is rejected with `Parameter annType error` from EEA. |
 | Bybit | `GET https://api.bybit.com/v5/announcements/index` then `api.bytick.com` | Types `delistings`, `maintenance_updates`, `latest_bybit_news`. This host receives HTTP 403 (Bybit’s US/cloud block). The failure is stored and the cursor does not advance. |
 | CoinEx | Zendesk `https://coinex-announcement.zendesk.com/api/v2/help_center/en-us/sections/{id}/articles.json` | Delisting `14108182730900`, Project Maintenance `14108132956692`, Market Updates `360003738652`. Public page `https://www.coinex.com/announcements/detail/{id}`. |
 | LBank | `GET https://ccapi.lbank.com/huamao-media-center/notice-classify/page` | One newest-first list. Category filters on that path are ignored, so the collector keeps keyword matches only. |
@@ -53,6 +53,6 @@ Persian names for the largest assets (بیت‌کوین, اتریوم, تتر, a
 
 ### Page
 
-`/announcements` shows exchange, a category badge, the title (new tab), the Tehran time, and token chips linking to `/token/{canonical}`. Filters: exchange, hide Nobitex, category, from, to, token, and listed on an exchange and optional market. Empty, loading, and error states are on the page.
+`/announcements` shows the Tehran time, the source exchange, the title (new tab), and token chips with a logo and a Nobitex badge when that asset has an active Nobitex spot, margin, or convert market. A chip opens `/token/{canonical}`. Filters: Only tokens Nobitex has, source exchange, type, token search, and a Tehran date range. The summary counts notices that name no token. Empty, loading, and error states are on the page. Older and Newer walk every stored row, 30 at a time.
 
-The default query is shareable: `/announcements?exclude=Nobitex&listed=Nobitex`.
+The default query is shareable: `/announcements?listed=Nobitex`. `all=1` is the full list.

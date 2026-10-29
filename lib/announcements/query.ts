@@ -1,23 +1,14 @@
 import { presentedAnnouncementCategory, storedAnnouncementCategory } from "./category";
 import { getPool } from "../db";
-import { PAGE_SIZE, type AnnouncementFilter } from "./filter";
-
-/** Official Nobitex token list. Null when the table is missing or still empty, so the check stays on market snapshots. */
-async function nobitexCatalogCanonicals(): Promise<string[] | null> {
-  const pool = getPool();
-  const count = await pool.query<{ n: string }>("SELECT COUNT(*)::text AS n FROM v3.nobitex_content");
-  if (Number(count.rows[0]?.n ?? 0) === 0) return null;
-  const rows = await pool.query<{ canonical: string }>(
-    "SELECT DISTINCT canonical FROM v3.nobitex_content WHERE symbol <> 'rls'",
-  );
-  return rows.rows.map((row) => row.canonical);
-}
+import { NOBITEX_LISTED_MARKETS, PAGE_SIZE, announcementKindClause, type AnnouncementFilter } from "./filter";
 
 export type AnnouncementTokenView = {
   canonical: string;
   symbolAsWritten: string;
   market: string | null;
   matchConfidence: string;
+  logoPart: "png" | "svg" | null;
+  onNobitex: boolean;
 };
 
 export type AnnouncementView = {
@@ -62,6 +53,7 @@ function toViews(rows: AnnouncementRow[], tokens: Map<string, AnnouncementTokenV
 
 export async function loadAnnouncements(filter: AnnouncementFilter): Promise<{
   total: number;
+  unlinked: number;
   page: number;
   pageSize: number;
   items: AnnouncementView[];
@@ -71,6 +63,7 @@ export async function loadAnnouncements(filter: AnnouncementFilter): Promise<{
 
 async function loadAnnouncementsV3(filter: AnnouncementFilter): Promise<{
   total: number;
+  unlinked: number;
   page: number;
   pageSize: number;
   items: AnnouncementView[];
@@ -91,12 +84,17 @@ async function loadAnnouncementsV3(filter: AnnouncementFilter): Promise<{
   if (filter.category) {
     where.push(`a.category = ${add(storedAnnouncementCategory(filter.category))}::v3.ann_category`);
   }
+  if (filter.kind) {
+    where.push(announcementKindClause(filter.kind));
+  }
   if (filter.token) {
+    const needle = add(`%${filter.token}%`);
     where.push(`EXISTS (
       SELECT 1
       FROM v3.announcement_asset t
       JOIN v3.asset asset ON asset.id = t.asset_id
-      WHERE t.announcement_id = a.id AND asset.symbol = ${add(filter.token)}
+      WHERE t.announcement_id = a.id
+        AND (asset.symbol ILIKE ${needle} OR t.matched_text ILIKE ${needle})
     )`);
   }
   if (filter.from) {
@@ -105,41 +103,43 @@ async function loadAnnouncementsV3(filter: AnnouncementFilter): Promise<{
   if (filter.to) {
     where.push(`(a.published_at AT TIME ZONE 'Asia/Tehran')::date <= ${add(filter.to)}::date`);
   }
+  const sharedClause = where.length ? `WHERE ${where.join(" AND ")}` : "";
+  const sharedParamCount = params.length;
   if (filter.listedExchange && !filter.all) {
-    const catalog = filter.listedExchange === "Nobitex" && !filter.listedMarket ? await nobitexCatalogCanonicals() : null;
-    if (catalog) {
-      where.push(`EXISTS (
-        SELECT 1
-        FROM v3.announcement_asset t
-        JOIN v3.asset asset ON asset.id = t.asset_id
-        WHERE t.announcement_id = a.id
-          AND asset.symbol = ANY(${add(catalog)}::text[])
-      )`);
-    } else {
-      const exchange = add(filter.listedExchange);
-      const marketClause = filter.listedMarket ? `AND m.type = ${add(filter.listedMarket)}::v3.market_type` : "";
-      where.push(`EXISTS (
-        SELECT 1
-        FROM v3.announcement_asset t
-        JOIN v3.asset asset ON asset.id = t.asset_id
-        WHERE t.announcement_id = a.id
-          AND asset.id IN (
-            SELECT t2.asset_id
-            FROM v3.listing l
-            JOIN v3.market m ON m.id = l.market_id
-            JOIN v3.exchange listed_exchange ON listed_exchange.id = l.exchange_id
-            JOIN v3.exchange_ticker t2 ON t2.id = l.exchange_ticker_id
-            WHERE l.status = 'active'
-              AND listed_exchange.name = ${exchange}
-              ${marketClause}
-          )
-      )`);
-    }
+    const exchange = add(filter.listedExchange);
+    const marketClause = filter.listedMarket
+      ? `AND m.type = ${add(filter.listedMarket)}::v3.market_type`
+      : filter.listedExchange === "Nobitex"
+        ? `AND m.type = ANY(${add([...NOBITEX_LISTED_MARKETS])}::v3.market_type[])`
+        : "";
+    where.push(`EXISTS (
+      SELECT 1
+      FROM v3.announcement_asset t
+      JOIN v3.asset asset ON asset.id = t.asset_id
+      WHERE t.announcement_id = a.id
+        AND asset.id IN (
+          SELECT t2.asset_id
+          FROM v3.listing l
+          JOIN v3.market m ON m.id = l.market_id
+          JOIN v3.exchange listed_exchange ON listed_exchange.id = l.exchange_id
+          JOIN v3.exchange_ticker t2 ON t2.id = l.exchange_ticker_id
+          WHERE l.status = 'active'
+            AND listed_exchange.name = ${exchange}
+            ${marketClause}
+        )
+    )`);
   }
 
   const from = `FROM v3.announcement a JOIN v3.exchange e ON e.id = a.exchange_id`;
   const clause = where.length ? `WHERE ${where.join(" AND ")}` : "";
+  const unlinkedClause = [sharedClause.replace(/^WHERE /, ""), "NOT EXISTS (SELECT 1 FROM v3.announcement_asset t WHERE t.announcement_id = a.id)"]
+    .filter(Boolean)
+    .join(" AND ");
   const count = await pool.query<{ n: string }>(`SELECT COUNT(*)::text AS n ${from} ${clause}`, params);
+  const unlinked = await pool.query<{ n: string }>(
+    `SELECT COUNT(*)::text AS n ${from} WHERE ${unlinkedClause}`,
+    params.slice(0, sharedParamCount),
+  );
   const limit = add(PAGE_SIZE);
   const offset = add((filter.page - 1) * PAGE_SIZE);
   const rows = await pool.query<AnnouncementRow>(
@@ -160,14 +160,36 @@ async function loadAnnouncementsV3(filter: AnnouncementFilter): Promise<{
       symbol_as_written: string;
       market: string | null;
       match_confidence: string;
+      logo_part: "png" | "svg" | null;
+      on_nobitex: boolean;
     }>(
       `SELECT t.announcement_id::text, asset.symbol AS canonical, t.matched_text AS symbol_as_written,
-              t.market_type::text AS market, t.confidence::text AS match_confidence
+              t.market_type::text AS market, t.confidence::text AS match_confidence,
+              (
+                SELECT CASE
+                  WHEN bool_or(l.variant = 'png' AND l.logo_file_id IS NOT NULL) THEN 'png'
+                  WHEN bool_or(l.variant = 'svg' AND l.logo_file_id IS NOT NULL) THEN 'svg'
+                  ELSE NULL
+                END
+                FROM v3.logo l
+                WHERE l.asset_id = asset.id
+              ) AS logo_part,
+              EXISTS (
+                SELECT 1
+                FROM v3.listing listed
+                JOIN v3.exchange listed_exchange ON listed_exchange.id = listed.exchange_id
+                JOIN v3.market listed_market ON listed_market.id = listed.market_id
+                JOIN v3.exchange_ticker listed_ticker ON listed_ticker.id = listed.exchange_ticker_id
+                WHERE listed_ticker.asset_id = asset.id
+                  AND listed.status = 'active'
+                  AND listed_exchange.name = 'Nobitex'
+                  AND listed_market.type = ANY($2::v3.market_type[])
+              ) AS on_nobitex
        FROM v3.announcement_asset t
        JOIN v3.asset asset ON asset.id = t.asset_id
        WHERE t.announcement_id = ANY($1::bigint[])
        ORDER BY asset.symbol`,
-      [ids],
+      [ids, [...NOBITEX_LISTED_MARKETS]],
     );
     for (const row of tokenRows.rows) {
       const list = tokens.get(row.announcement_id) ?? [];
@@ -176,12 +198,15 @@ async function loadAnnouncementsV3(filter: AnnouncementFilter): Promise<{
         symbolAsWritten: row.symbol_as_written,
         market: row.market,
         matchConfidence: row.match_confidence,
+        logoPart: row.logo_part,
+        onNobitex: row.on_nobitex,
       });
       tokens.set(row.announcement_id, list);
     }
   }
   return {
     total: Number(count.rows[0]?.n ?? 0),
+    unlinked: Number(unlinked.rows[0]?.n ?? 0),
     page: filter.page,
     pageSize: PAGE_SIZE,
     items: toViews(rows.rows, tokens),
