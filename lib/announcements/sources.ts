@@ -95,6 +95,36 @@ async function binanceCatalog(catalogId: number, page: number): Promise<PageBatc
   return { notices, hasMore: Number.isFinite(total) && page * PAGE < total };
 }
 
+/** Regional hosts publish different ids for the same "Trading updates" feed. */
+export function pickOkxTradingType(types: { annType: string; annTypeDesc: string }[]): string | null {
+  const described = types.find((type) => type.annTypeDesc.trim().toLowerCase() === "trading updates");
+  if (described?.annType) return described.annType;
+  const named = types.find((type) => /trading-updates/i.test(type.annType));
+  return named?.annType ?? null;
+}
+
+let okxTradingType: Promise<string> | null = null;
+
+function okxTradingAnnType(): Promise<string> {
+  if (!okxTradingType) {
+    okxTradingType = announcementJson("https://www.okx.com/api/v5/support/announcement-types")
+      .then((payload) => {
+        const types = arr(obj(payload).data).map((item) => {
+          const row = obj(item);
+          return { annType: text(row.annType), annTypeDesc: text(row.annTypeDesc) };
+        });
+        const chosen = pickOkxTradingType(types);
+        if (!chosen) throw new CollectError("OKX published no trading-updates announcement type");
+        return chosen;
+      })
+      .catch((error: unknown) => {
+        okxTradingType = null;
+        throw error;
+      });
+  }
+  return okxTradingType;
+}
+
 async function okxType(annType: string, page: number): Promise<PageBatch> {
   const payload = await announcementJson("https://www.okx.com/api/v5/support/announcements", { annType, page });
   const record = obj(arr(obj(payload).data)[0]);
@@ -353,7 +383,7 @@ export const ANNOUNCEMENT_SOURCES: AnnouncementSource[] = [
   paged("Binance maintenance", "Binance", true, 4, (page) => binanceCatalog(157, page)),
   paged("Binance news", "Binance", true, 4, (page) => binanceCatalog(49, page)),
   paged("OKX delistings", "OKX", false, 6, (page) => okxType("announcements-delistings", page)),
-  paged("OKX trading updates", "OKX", true, 3, (page) => okxType("trading-updates-us-aus", page)),
+  paged("OKX trading updates", "OKX", true, 3, async (page) => okxType(await okxTradingAnnType(), page)),
   paged("Bybit delistings", "Bybit", false, 4, (page) => bybitType("delistings", page)),
   paged("Bybit maintenance", "Bybit", true, 3, (page) => bybitType("maintenance_updates", page)),
   paged("Bybit news", "Bybit", true, 2, (page) => bybitType("latest_bybit_news", page)),

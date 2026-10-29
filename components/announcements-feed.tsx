@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 
 import { SiteNav } from "@/components/site-nav";
+import { TokenMark } from "@/components/token-mark";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -17,24 +18,35 @@ import {
   parseAnnouncementQuery,
   serializeAnnouncementQuery,
   type AnnouncementFilter,
+  type AnnouncementKind,
 } from "@/lib/announcements/filter";
-import type { AnnouncementCategory } from "@/lib/announcements/rules";
-import { EXCHANGES, marketsFor } from "@/lib/columns";
+import { EXCHANGES } from "@/lib/columns";
 import { formatTehran } from "@/lib/format";
 
 type FeedResponse = {
   total: number;
+  unlinked: number;
   page: number;
   pageSize: number;
   items: AnnouncementView[];
 };
 
 const CATEGORY_LABEL: Record<string, string> = {
+  listing: "Listing",
   delisting: "Delisting",
   rebrand: "Rebrand",
   market_change: "Market change",
   other: "Other",
 };
+
+const KIND_OPTIONS: { value: AnnouncementKind | "any"; label: string }[] = [
+  { value: "any", label: "Any type" },
+  { value: "listing", label: "Listing" },
+  { value: "delisting", label: "Delisting" },
+  { value: "futures", label: "Futures" },
+  { value: "maintenance", label: "Maintenance" },
+  { value: "other", label: "Other" },
+];
 
 const CATEGORY_VARIANT = {
   delisting: "destructive",
@@ -74,17 +86,104 @@ function Choice({
   );
 }
 
-function draftFrom(filter: AnnouncementFilter) {
+function draftFrom(filter: AnnouncementFilter): {
+  exchange: string;
+  kind: AnnouncementKind | "any";
+  token: string;
+  from: string;
+  to: string;
+} {
   return {
     exchange: filter.exchanges[0] ?? "any",
-    hideNobitex: filter.excludeExchanges.includes("Nobitex"),
-    category: filter.category ?? "any",
+    kind: filter.kind ?? "any",
     token: filter.token ?? "",
     from: filter.from ?? "",
     to: filter.to ?? "",
-    listedExchange: filter.listedExchange ?? "any",
-    listedMarket: filter.listedMarket ?? "any",
   };
+}
+
+function AnnouncementFilters({
+  filter,
+  onApply,
+}: {
+  filter: AnnouncementFilter;
+  onApply: (next: AnnouncementFilter) => void;
+}) {
+  const [draft, setDraft] = useState(() => draftFrom(filter));
+  return (
+    <form
+      className="grid gap-3 rounded-xl border bg-card p-3"
+      onSubmit={(event) => {
+        event.preventDefault();
+        onApply({
+          ...filter,
+          exchanges: draft.exchange === "any" ? [] : [draft.exchange],
+          excludeExchanges: [],
+          category: null,
+          kind: draft.kind === "any" ? null : draft.kind,
+          token: draft.token.trim().toUpperCase() || null,
+          from: draft.from || null,
+          to: draft.to || null,
+          page: 1,
+        });
+      }}
+    >
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+        <Choice
+          label="Source"
+          value={draft.exchange}
+          onChange={(value) => setDraft((current) => ({ ...current, exchange: value }))}
+          options={[{ value: "any", label: "Any exchange" }, ...EXCHANGES.map((item) => ({ value: item, label: item }))]}
+        />
+        <Choice
+          label="Type"
+          value={draft.kind}
+          onChange={(value) => setDraft((current) => ({ ...current, kind: value as AnnouncementKind | "any" }))}
+          options={KIND_OPTIONS}
+        />
+        <div className="grid gap-1">
+          <Label htmlFor="announcement-token">Token</Label>
+          <Input
+            id="announcement-token"
+            value={draft.token}
+            onChange={(event) => setDraft((current) => ({ ...current, token: event.target.value }))}
+            placeholder="BTC"
+            aria-label="Token"
+          />
+        </div>
+        <div className="grid gap-1">
+          <Label htmlFor="announcement-from">From</Label>
+          <Input
+            id="announcement-from"
+            type="date"
+            value={draft.from}
+            onChange={(event) => setDraft((current) => ({ ...current, from: event.target.value }))}
+            aria-label="From date"
+          />
+        </div>
+        <div className="grid gap-1">
+          <Label htmlFor="announcement-to">To</Label>
+          <Input
+            id="announcement-to"
+            type="date"
+            value={draft.to}
+            onChange={(event) => setDraft((current) => ({ ...current, to: event.target.value }))}
+            aria-label="To date"
+          />
+        </div>
+      </div>
+      <div className="flex flex-wrap gap-2">
+        <Button type="submit">Apply</Button>
+        <Button type="button" variant="outline" onClick={() => onApply(defaultReset())}>
+          Reset
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+function defaultReset(): AnnouncementFilter {
+  return { ...parseAnnouncementQuery(new URLSearchParams("")), page: 1 };
 }
 
 export function AnnouncementsFeed() {
@@ -92,15 +191,10 @@ export function AnnouncementsFeed() {
   const searchParams = useSearchParams();
   const query = searchParams.toString();
   const filter = useMemo(() => parseAnnouncementQuery(new URLSearchParams(query)), [query]);
-  const [draft, setDraft] = useState(() => draftFrom(filter));
   const [data, setData] = useState<FeedResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [attempt, setAttempt] = useState(0);
-
-  useEffect(() => {
-    setDraft(draftFrom(filter));
-  }, [filter]);
 
   useEffect(() => {
     if (query === "") {
@@ -130,28 +224,16 @@ export function AnnouncementsFeed() {
     return () => controller.abort();
   }, [query, attempt]);
 
-  function applyDraft() {
-    const next: AnnouncementFilter = {
-      exchanges: draft.exchange === "any" ? [] : [draft.exchange],
-      excludeExchanges: draft.exchange === "any" && draft.hideNobitex ? ["Nobitex"] : [],
-      category: draft.category === "any" ? null : (draft.category as AnnouncementCategory),
-      token: draft.token.trim().toUpperCase() || null,
-      from: draft.from || null,
-      to: draft.to || null,
-      listedExchange: draft.listedExchange === "any" ? null : draft.listedExchange,
-      listedMarket:
-        draft.listedExchange !== "any" && draft.listedMarket !== "any" ? draft.listedMarket : null,
-      all: false,
-      page: 1,
-    };
-    router.push(`/announcements?${serializeAnnouncementQuery(next)}`);
+  function applyFilter(next: AnnouncementFilter) {
+    const cleared = !next.listedExchange && next.exchanges.length === 0 && !next.kind && !next.token && !next.from && !next.to && next.excludeExchanges.length === 0;
+    router.push(`/announcements?${serializeAnnouncementQuery({ ...next, all: cleared ? true : next.all && !next.listedExchange, page: 1 })}`);
   }
 
   function goToPage(page: number) {
     router.push(`/announcements?${serializeAnnouncementQuery({ ...filter, page })}`);
   }
 
-  const listedMarkets = draft.listedExchange === "any" ? [] : marketsFor(draft.listedExchange);
+  const nobitexOnly = !filter.all && filter.listedExchange === "Nobitex" && filter.listedMarket == null;
   const total = data?.total ?? 0;
   const page = data?.page ?? filter.page;
   const fromRow = total === 0 ? 0 : (page - 1) * PAGE_SIZE + 1;
@@ -165,121 +247,40 @@ export function AnnouncementsFeed() {
         <p className="mt-3 text-xs font-medium tracking-[0.18em] text-primary uppercase">listing desk</p>
         <h1 className="font-heading text-4xl font-medium tracking-tight">Announcements</h1>
         <p className="max-w-2xl text-sm text-muted-foreground">
-          Delistings, ticker changes, and market-condition notices from the tracked exchanges. Dates are Tehran time.
-          The opening view is every exchange except Nobitex, limited to tokens Nobitex currently lists.
+          Every stored notice, newest first. Dates are Tehran time. Only tokens Nobitex has keeps notices that name an
+          asset with an active Nobitex spot, margin, or convert market.
         </p>
       </header>
 
-      <form
-        className="grid gap-3 rounded-xl border bg-card p-3"
-        onSubmit={(event) => {
-          event.preventDefault();
-          applyDraft();
-        }}
-      >
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          <Choice
-            label="Exchange"
-            value={draft.exchange}
-            onChange={(value) => setDraft((current) => ({ ...current, exchange: value }))}
-            options={[{ value: "any", label: "Any" }, ...EXCHANGES.map((item) => ({ value: item, label: item }))]}
-          />
-          <Choice
-            label="Category"
-            value={draft.category}
-            onChange={(value) => setDraft((current) => ({ ...current, category: value }))}
-            options={[
-              { value: "any", label: "Any" },
-              { value: "delisting", label: "Delisting" },
-              { value: "rebrand", label: "Rebrand" },
-              { value: "market_change", label: "Market change" },
-              { value: "other", label: "Other" },
-            ]}
-          />
-          <div className="grid gap-1">
-            <Label htmlFor="announcement-token">Token</Label>
-            <Input
-              id="announcement-token"
-              value={draft.token}
-              onChange={(event) => setDraft((current) => ({ ...current, token: event.target.value }))}
-              placeholder="BTC"
-              aria-label="Token"
-            />
-          </div>
-          <div className="grid gap-1">
-            <Label htmlFor="hide-nobitex" className="cursor-pointer">
-              <input
-                id="hide-nobitex"
-                type="checkbox"
-                className="size-4 accent-primary"
-                checked={draft.hideNobitex}
-                disabled={draft.exchange !== "any"}
-                onChange={(event) => setDraft((current) => ({ ...current, hideNobitex: event.target.checked }))}
-              />
-              Hide Nobitex
-            </Label>
-            <p className="text-xs text-muted-foreground">Ignored when one exchange is selected.</p>
-          </div>
-          <div className="grid gap-1">
-            <Label htmlFor="announcement-from">From</Label>
-            <Input
-              id="announcement-from"
-              type="date"
-              value={draft.from}
-              onChange={(event) => setDraft((current) => ({ ...current, from: event.target.value }))}
-              aria-label="From date"
-            />
-          </div>
-          <div className="grid gap-1">
-            <Label htmlFor="announcement-to">To</Label>
-            <Input
-              id="announcement-to"
-              type="date"
-              value={draft.to}
-              onChange={(event) => setDraft((current) => ({ ...current, to: event.target.value }))}
-              aria-label="To date"
-            />
-          </div>
-          <Choice
-            label="Tokens listed on"
-            value={draft.listedExchange}
-            onChange={(value) =>
-              setDraft((current) => ({ ...current, listedExchange: value, listedMarket: "any" }))
+      <label className="flex items-start gap-3 rounded-xl border bg-card px-4 py-3 text-sm" data-testid="nobitex-toggle">
+        <input
+          type="checkbox"
+          className="mt-0.5 size-4 accent-primary"
+          checked={nobitexOnly}
+          onChange={(event) => {
+            if (event.target.checked) {
+              applyFilter({ ...filter, listedExchange: "Nobitex", listedMarket: null, all: false, excludeExchanges: [] });
+              return;
             }
-            options={[{ value: "any", label: "Any book" }, ...EXCHANGES.map((item) => ({ value: item, label: item }))]}
-          />
-          <Choice
-            label="Market"
-            value={draft.listedMarket}
-            onChange={(value) => setDraft((current) => ({ ...current, listedMarket: value }))}
-            options={[
-              { value: "any", label: "Any market" },
-              ...listedMarkets.map((item) => ({ value: item, label: item })),
-            ]}
-          />
-        </div>
-        <div className="flex flex-wrap gap-2">
-          <Button type="submit">Apply</Button>
-          <Button
-            type="button"
-            variant="outline"
-            onClick={() => router.push("/announcements?exclude=Nobitex&listed=Nobitex")}
-          >
-            Reset
-          </Button>
-          <Button type="button" variant="ghost" onClick={() => router.push("/announcements?all=1")}>
-            All announcements
-          </Button>
-        </div>
-      </form>
+            applyFilter({ ...filter, listedExchange: null, listedMarket: null, all: true });
+          }}
+        />
+        <span>
+          <span className="font-medium">Only tokens Nobitex has</span>
+          <span className="mt-0.5 block text-xs text-muted-foreground">
+            Notices with no linked token stay in the full list and drop out of this view.
+          </span>
+        </span>
+      </label>
+
+      <AnnouncementFilters key={query} filter={filter} onApply={applyFilter} />
 
       <p className="text-sm text-muted-foreground" data-testid="announcements-summary">
-        {defaultView
-          ? "Default · exchanges other than Nobitex · tokens listed on Nobitex"
-          : filter.all
-            ? "Every stored announcement"
-            : "Custom filter"}
+        {defaultView ? "Tokens on Nobitex" : filter.all ? "Every stored announcement" : "Custom filter"}
         {data ? ` · ${total.toLocaleString("en-US")} match${total === 1 ? "" : "es"}` : ""}
+        {data && data.unlinked > 0
+          ? ` · ${data.unlinked.toLocaleString("en-US")} with no linked token${nobitexOnly ? " (hidden here)" : ""}`
+          : ""}
       </p>
 
       {loading ? (
@@ -307,10 +308,10 @@ export function AnnouncementsFeed() {
       ) : data && data.items.length === 0 ? (
         <div className="rounded-xl border bg-card px-4 py-8 text-sm" data-testid="announcements-empty">
           <p className="font-medium">No announcements in this view.</p>
-          {defaultView ? (
+          {nobitexOnly ? (
             <p className="mt-1 text-muted-foreground">
-              This filter hides Nobitex posts and keeps only notices that name a token currently listed on Nobitex.
-              A fresh collect may still be paging the last 90 days.
+              This view keeps notices that name a token with an active Nobitex spot, margin, or convert market.
+              Notices with no linked token are in the full list.
             </p>
           ) : (
             <p className="mt-1 text-muted-foreground">Widen the dates or clear a filter.</p>
@@ -351,12 +352,14 @@ export function AnnouncementsFeed() {
                   <div className="mt-2 flex flex-wrap gap-1.5">
                     {chips.map((token) => (
                       <Link
-                        key={token.canonical}
+                        key={`${token.canonical}-${token.symbolAsWritten}`}
                         href={`/token/${encodeURIComponent(token.canonical)}`}
-                        className="rounded-full border px-2 py-0.5 font-mono text-xs hover:bg-primary/10"
+                        className="inline-flex items-center gap-1.5 rounded-full border py-0.5 pr-2 pl-0.5 text-xs hover:bg-primary/10"
                         data-testid="announcement-token"
                       >
-                        {token.canonical}
+                        <TokenMark token={token.canonical} logoPart={token.logoPart} size="sm" />
+                        <span className="font-mono">{token.canonical}</span>
+                        {token.onNobitex ? <Badge variant="secondary">Nobitex</Badge> : null}
                       </Link>
                     ))}
                     {extra > 0 ? <span className="px-1 text-xs text-muted-foreground">+{extra}</span> : null}
@@ -370,8 +373,10 @@ export function AnnouncementsFeed() {
 
       {data && total > PAGE_SIZE ? (
         <div className="flex items-center justify-between gap-3 text-sm">
-          <span className="text-muted-foreground">
+            <span className="text-muted-foreground">
             {fromRow.toLocaleString("en-US")}–{toRow.toLocaleString("en-US")} of {total.toLocaleString("en-US")}
+            {" · page "}
+            {page.toLocaleString("en-US")} of {Math.max(1, Math.ceil(total / PAGE_SIZE)).toLocaleString("en-US")}
           </span>
           <div className="flex gap-2">
             <Button type="button" variant="outline" disabled={page <= 1} onClick={() => goToPage(page - 1)}>

@@ -3,7 +3,8 @@ import test from "node:test";
 
 import { presentedAnnouncementCategory, storedAnnouncementCategory } from "./category";
 import { classifyAnnouncement } from "./classify";
-import { parseAnnouncementQuery, serializeAnnouncementQuery } from "./filter";
+import { announcementKindClause, parseAnnouncementQuery, serializeAnnouncementQuery } from "./filter";
+import { pickOkxTradingType } from "./sources";
 import { extractTokens } from "./tokens";
 
 test("stored market_change is market_condition", () => {
@@ -63,17 +64,26 @@ test("tickers match the known book and persian names do too", () => {
   assert.deepEqual(prose.map((hit) => hit.canonical).sort(), ["MITO", "PTB"]);
 });
 
-test("the default filter is the shareable Nobitex view", () => {
+test("the default filter is every source, limited to tokens on a Nobitex market", () => {
   const parsed = parseAnnouncementQuery(new URLSearchParams("exclude=Nobitex&listed=Nobitex"));
   assert.deepEqual(parsed.excludeExchanges, ["Nobitex"]);
   assert.equal(parsed.listedExchange, "Nobitex");
-  assert.equal(parsed.listedMarket, null);
   assert.equal(serializeAnnouncementQuery(parsed), "exclude=Nobitex&listed=Nobitex");
   const empty = parseAnnouncementQuery(new URLSearchParams(""));
-  assert.equal(serializeAnnouncementQuery(empty), "exclude=Nobitex&listed=Nobitex");
+  assert.equal(empty.listedExchange, "Nobitex");
+  assert.equal(empty.excludeExchanges.length, 0);
+  assert.equal(serializeAnnouncementQuery(empty), "listed=Nobitex");
+  const lower = parseAnnouncementQuery(new URLSearchParams("listed=nobitex"));
+  assert.equal(lower.listedExchange, "Nobitex");
+  assert.equal(lower.listedMarket, null);
+  assert.equal(serializeAnnouncementQuery(lower), "listed=Nobitex");
+  const kind = parseAnnouncementQuery(new URLSearchParams("kind=futures&listed=nobitex"));
+  assert.equal(kind.kind, "futures");
+  assert.match(announcementKindClause("futures"), /futures_delisting/);
+  assert.match(announcementKindClause("maintenance"), /deposit_withdrawal/);
   const cleared = parseAnnouncementQuery(new URLSearchParams("all=1"));
   assert.equal(cleared.all, true);
-  assert.equal(cleared.excludeExchanges.length, 0);
+  assert.equal(cleared.listedExchange, null);
   assert.equal(serializeAnnouncementQuery(cleared), "all=1");
   const listed = parseAnnouncementQuery(new URLSearchParams("listed=Wallex:margin"));
   assert.equal(listed.listedExchange, "Wallex");
@@ -87,4 +97,22 @@ test("the default filter is the shareable Nobitex view", () => {
   assert.equal(aliasMarket.listedMarket, "spot");
   const listedWins = parseAnnouncementQuery(new URLSearchParams("listed=Wallex&listedExchange=Nobitex"));
   assert.equal(listedWins.listedExchange, "Wallex");
+});
+
+test("OKX trading updates follow the type list for that host", () => {
+  assert.equal(
+    pickOkxTradingType([
+      { annType: "announcements-delistings", annTypeDesc: "Delistings" },
+      { annType: "trading-updates-us-aus", annTypeDesc: "Trading updates" },
+    ]),
+    "trading-updates-us-aus",
+  );
+  assert.equal(
+    pickOkxTradingType([
+      { annType: "announcements-delistings", annTypeDesc: "Delistings" },
+      { annType: "announcements-trading-updates", annTypeDesc: "Trading updates" },
+    ]),
+    "announcements-trading-updates",
+  );
+  assert.equal(pickOkxTradingType([{ annType: "announcements-api", annTypeDesc: "API" }]), null);
 });
