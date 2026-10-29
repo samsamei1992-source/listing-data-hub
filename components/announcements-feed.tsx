@@ -14,6 +14,9 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import type { AnnouncementView } from "@/lib/announcements/query";
 import {
   PAGE_SIZE,
+  announcementDetailLabel,
+  announcementKindLabel,
+  announcementKindOf,
   isDefaultAnnouncementFilter,
   parseAnnouncementQuery,
   serializeAnnouncementQuery,
@@ -31,27 +34,24 @@ type FeedResponse = {
   items: AnnouncementView[];
 };
 
-const CATEGORY_LABEL: Record<string, string> = {
-  listing: "Listing",
-  delisting: "Delisting",
-  rebrand: "Rebrand",
-  market_change: "Market change",
-  other: "Other",
-};
-
 const KIND_OPTIONS: { value: AnnouncementKind | "any"; label: string }[] = [
   { value: "any", label: "Any type" },
   { value: "listing", label: "Listing" },
   { value: "delisting", label: "Delisting" },
   { value: "futures", label: "Futures" },
-  { value: "maintenance", label: "Maintenance" },
+  { value: "deposit_withdrawal", label: "Deposit & withdrawal" },
+  { value: "market_change", label: "Market change" },
+  { value: "rebrand", label: "Rebrand" },
   { value: "other", label: "Other" },
 ];
 
-const CATEGORY_VARIANT = {
+const KIND_VARIANT = {
   delisting: "destructive",
+  futures: "destructive",
   rebrand: "default",
+  deposit_withdrawal: "default",
   market_change: "outline",
+  listing: "secondary",
   other: "secondary",
 } as const;
 
@@ -323,17 +323,18 @@ export function AnnouncementsFeed() {
       ) : (
         <ol className="grid gap-3">
           {data?.items.map((item) => {
-            const variant = CATEGORY_VARIANT[item.category as keyof typeof CATEGORY_VARIANT] ?? "secondary";
-            const chips = item.tokens.slice(0, 8);
+            const kind = announcementKindOf(item.category, item.subcategory);
+            const variant = KIND_VARIANT[kind];
+            const detail = announcementDetailLabel(item.category, item.subcategory);
+            const chips = item.tokens.filter((token) => token.matchConfidence !== "low").slice(0, 8);
             const extra = item.tokens.length - chips.length;
             return (
               <li key={item.id} className="rounded-xl border bg-card px-4 py-3" data-testid="announcement-row">
                 <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                   <span className="font-medium text-foreground">{item.exchange}</span>
-                  <Badge variant={variant}>{CATEGORY_LABEL[item.category] ?? item.category}</Badge>
-                  {item.subcategory ? (
-                    <span className="capitalize">{item.subcategory.replaceAll("_", " ")}</span>
-                  ) : null}
+                  <Badge variant={variant}>{announcementKindLabel(item.category, item.subcategory)}</Badge>
+                  {item.sourceCategory ? <span>{item.sourceCategory}</span> : null}
+                  {detail ? <span className="capitalize">{detail}</span> : null}
                   <span className="ml-auto">{formatTehran(item.publishedAt)}</span>
                 </div>
                 <a

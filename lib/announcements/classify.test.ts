@@ -2,10 +2,17 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { presentedAnnouncementCategory, storedAnnouncementCategory } from "./category";
-import { classifyAnnouncement } from "./classify";
-import { announcementKindClause, parseAnnouncementQuery, serializeAnnouncementQuery } from "./filter";
+import { classificationFromSource, classifyAnnouncement } from "./classify";
+import {
+  announcementDetailLabel,
+  announcementKindClause,
+  announcementKindLabel,
+  parseAnnouncementQuery,
+  serializeAnnouncementQuery,
+} from "./filter";
+import { planAnnouncementTag } from "./retag";
 import { pickOkxTradingType } from "./sources";
-import { extractTokens } from "./tokens";
+import { extractTokens, isVisibleConfidence } from "./tokens";
 
 test("stored market_change is market_condition", () => {
   assert.equal(storedAnnouncementCategory("market_change"), "market_condition");
@@ -80,7 +87,13 @@ test("the default filter is every source, limited to tokens on a Nobitex market"
   const kind = parseAnnouncementQuery(new URLSearchParams("kind=futures&listed=nobitex"));
   assert.equal(kind.kind, "futures");
   assert.match(announcementKindClause("futures"), /futures_delisting/);
-  assert.match(announcementKindClause("maintenance"), /deposit_withdrawal/);
+  assert.match(announcementKindClause("deposit_withdrawal"), /wallet_maintenance/);
+  assert.match(announcementKindClause("deposit_withdrawal"), /network_upgrade/);
+  assert.match(announcementKindClause("market_change"), /market_condition/);
+  assert.equal(announcementKindClause("other").includes("market_condition"), false);
+  const maintenanceAlias = parseAnnouncementQuery(new URLSearchParams("kind=maintenance&all=1"));
+  assert.equal(maintenanceAlias.kind, "deposit_withdrawal");
+  assert.equal(serializeAnnouncementQuery(maintenanceAlias), "kind=deposit_withdrawal");
   const cleared = parseAnnouncementQuery(new URLSearchParams("all=1"));
   assert.equal(cleared.all, true);
   assert.equal(cleared.listedExchange, null);
@@ -115,4 +128,96 @@ test("OKX trading updates follow the type list for that host", () => {
     "announcements-trading-updates",
   );
   assert.equal(pickOkxTradingType([{ annType: "announcements-api", annTypeDesc: "API" }]), null);
+});
+
+const BOOK = new Set([
+  "ETH", "WALLET", "NETWORK", "MAINTENANCE", "UPGRADE", "FIL", "VELODROME", "AERO", "MU", "TIA", "STORJ", "BTC", "FOR",
+  "PTB", "PEPE", "USDT", "IOTX", "RONIN", "STG", "ZRO",
+]);
+
+test("wallet maintenance names the network asset and not the English words", () => {
+  const title = "Wallet Maintenance for Ethereum Network (ETH) - 2026-10-28";
+  const planned = planAnnouncementTag(title, "", BOOK, "Maintenance Updates");
+  assert.equal(planned.category, "market_condition");
+  assert.equal(planned.subcategory, "wallet_maintenance");
+  assert.deepEqual(
+    planned.tokens.map((hit) => hit.canonical),
+    ["ETH"],
+  );
+  assert.equal(planned.tokens[0]?.matchConfidence, "high");
+  assert.equal(announcementKindLabel("market_condition", planned.subcategory), "Deposit & withdrawal");
+  assert.equal(announcementDetailLabel("market_condition", planned.subcategory), null);
+  assert.equal(classificationFromSource("Maintenance Updates"), null);
+});
+
+test("network upgrades, token merges, and dividends keep their own kinds", () => {
+  const fork = planAnnouncementTag(
+    "Binance Will Support the Filecoin (FIL) Network Upgrade & Hard Fork - 2026-10-19",
+    "",
+    BOOK,
+    "Maintenance Updates",
+  );
+  assert.equal(fork.subcategory, "network_upgrade");
+  assert.deepEqual(fork.tokens.map((hit) => hit.canonical), ["FIL"]);
+  assert.equal(announcementKindLabel(fork.category, fork.subcategory), "Deposit & withdrawal");
+
+  const merge = planAnnouncementTag(
+    "Binance Will Support the Velodrome Finance (VELODROME) Token Merge to Aerodrome (AERO) and the AERO Contract Swap",
+    "",
+    BOOK,
+    "Maintenance Updates",
+  );
+  assert.equal(merge.category, "rebrand");
+  assert.equal(merge.subcategory, "token_swap");
+  assert.deepEqual(merge.tokens.map((hit) => hit.canonical).sort(), ["AERO", "VELODROME"]);
+  assert.equal(merge.tokens.every((hit) => hit.matchConfidence === "high"), true);
+
+  const dividend = planAnnouncementTag(
+    "Binance Will Support Micron Technology (MU) Cash Dividend Distribution via bStocks",
+    "",
+    BOOK,
+    "Maintenance Updates",
+  );
+  assert.equal(dividend.category, "other");
+  assert.deepEqual(dividend.tokens.map((hit) => hit.canonical), ["MU"]);
+
+  const stock = planAnnouncementTag(
+    "Binance Will Support Scheduled Upgrade for Stock Trading Services - 2026-10-10",
+    "",
+    BOOK,
+    "Maintenance Updates",
+  );
+  assert.equal(stock.category, "other");
+  assert.equal(stock.tokens.length, 0);
+
+  const iotx = planAnnouncementTag("Binance Will Support the IoTeX (IOTX) Network Upgrade & Hard Fork - 2026-10-19", "", BOOK);
+  assert.deepEqual(iotx.tokens.map((hit) => hit.canonical), ["IOTX"]);
+  const ronin = planAnnouncementTag("Binance Will Support the Ronin (RONIN) Network Upgrade & Hard Fork - 2026-10-07", "", BOOK);
+  assert.deepEqual(ronin.tokens.map((hit) => hit.canonical), ["RONIN"]);
+});
+
+test("a deposit notice keeps an explicit ticker and a source catalog can fill a blank title", () => {
+  const suspended = planAnnouncementTag("LBank has suspended Deposit and Withdrawal of TIA", "", BOOK);
+  assert.equal(suspended.subcategory, "deposit_withdrawal");
+  assert.equal(suspended.tokens.find((hit) => hit.canonical === "TIA")?.matchConfidence, "high");
+  assert.equal(suspended.tokens.some((hit) => hit.canonical === "DEPOSIT"), false);
+
+  const named = classifyAnnouncement("Service notice", "", "Deposit & Withdrawal");
+  assert.equal(named.subcategory, "deposit_withdrawal");
+  const catalog = classifyAnnouncement("Notice of the pair adjustment", "", "Delistings");
+  assert.equal(catalog.category, "delisting");
+  assert.equal(classifyAnnouncement("What is a hard fork", "", "Delistings").category, "other");
+  assert.equal(classificationFromSource("Trading updates"), null);
+  assert.equal(classificationFromSource("delistings")?.category, "delisting");
+  assert.equal(classificationFromSource("New Cryptocurrency Listing")?.category, "listing");
+});
+
+test("a title-case name is low confidence and stays off the visible chips", () => {
+  const storj = extractTokens("حذف (دی‌لیست شدن) Storj", "", new Set(["STORJ"]));
+  assert.equal(storj[0]?.canonical, "STORJ");
+  assert.equal(storj[0]?.matchConfidence, "low");
+  assert.equal(isVisibleConfidence("low"), false);
+  assert.equal(isVisibleConfidence("high"), true);
+  const dollar = extractTokens("Listing $WALLET today", "", new Set(["WALLET"]));
+  assert.equal(dollar[0]?.matchConfidence, "high");
 });

@@ -17,7 +17,7 @@ export async function preferDelistings(client: PoolClient): Promise<void> {
       JOIN v3.market m ON m.id = l.market_id
       JOIN v3.exchange_ticker t ON t.id = l.exchange_ticker_id
       JOIN v3.announcement a ON a.exchange_id = l.exchange_id AND a.category = 'delisting'
-      JOIN v3.announcement_asset aa ON aa.announcement_id = a.id AND aa.asset_id = t.asset_id
+      JOIN v3.announcement_asset aa ON aa.announcement_id = a.id AND aa.asset_id = t.asset_id AND aa.confidence IN ('high', 'medium')
       JOIN asset_markets am ON am.asset_id = t.asset_id AND am.exchange_id = l.exchange_id
       WHERE a.published_at IS NOT NULL
         AND (

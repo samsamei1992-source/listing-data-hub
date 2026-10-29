@@ -1,5 +1,4 @@
 import { messageOf } from "../collector/http";
-import { classifyAnnouncement } from "./classify";
 import { ANNOUNCEMENT_SOURCES } from "./sources";
 import {
   finishAnnouncementRun,
@@ -53,11 +52,13 @@ async function pullPaged(
         crossed = true;
         break;
       }
-      if (next.backfillDone && known.has(item.sourceUrl)) {
-        caughtUp = true;
-        break;
+      if (known.has(item.sourceUrl)) {
+        if (next.backfillDone) {
+          notices.push(item);
+          caughtUp = true;
+        }
+        continue;
       }
-      if (!next.backfillDone && known.has(item.sourceUrl)) continue;
       notices.push(item);
       known.add(item.sourceUrl);
     }
@@ -97,6 +98,7 @@ async function collectSource(
     const stored = await storeSource({
       source: source.name,
       broad: source.broad,
+      sourceCategory: source.sourceCategory,
       notices,
       cursor: next,
       canonicals,

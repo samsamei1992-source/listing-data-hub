@@ -208,6 +208,7 @@ CREATE TABLE announcement (
   language      text NOT NULL CHECK (language IN ('en','fa')),
   category      ann_category NOT NULL,
   subcategory   text,
+  source_category text,                                                -- the exchange's own catalog, annType, or section
   excerpt       text,
   published_at  timestamptz,
   fetched_at    timestamptz NOT NULL DEFAULT now()

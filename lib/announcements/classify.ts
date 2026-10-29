@@ -5,6 +5,13 @@ export type Classification = {
   subcategory: string | null;
 };
 
+/** Network, wallet, and deposit notices. One page kind, several stored subcategories. */
+export const DEPOSIT_SUBCATEGORIES = ["wallet_maintenance", "network_upgrade", "hard_fork", "deposit_withdrawal"] as const;
+
+export function isDepositSubcategory(value: string | null | undefined): boolean {
+  return !!value && (DEPOSIT_SUBCATEGORIES as readonly string[]).includes(value);
+}
+
 export function foldAnnouncementText(value: string): string {
   return value.replace(/\u200c/g, "").toLowerCase();
 }
@@ -18,10 +25,7 @@ export function outOfScopeTitle(title: string): boolean {
   return (EDUCATIONAL_TITLE.test(title) || LISTING_TITLE.test(title)) && !STRONG_TITLE.test(title);
 }
 
-export function classifyAnnouncement(title: string, excerpt = ""): Classification {
-  if (outOfScopeTitle(title)) {
-    return { category: "other", subcategory: null };
-  }
+function classifyTitle(title: string, excerpt: string): Classification {
   const text = foldAnnouncementText(`${title}\n${excerpt}`);
   for (const rule of RULES) {
     const required = (rule.all ?? []).every((phrase) => contains(text, phrase));
@@ -31,6 +35,30 @@ export function classifyAnnouncement(title: string, excerpt = ""): Classificatio
     }
   }
   return { category: "other", subcategory: null };
+}
+
+/**
+ * Map a feed's own category onto ours when the title has no specific rule.
+ * Mixed catalogs (Binance "Maintenance Updates", OKX "Trading updates", Bybit
+ * maintenance_updates) stay unmapped so the title decides.
+ */
+export function classificationFromSource(sourceCategory: string | null | undefined): Classification | null {
+  if (!sourceCategory?.trim()) return null;
+  const folded = sourceCategory.trim().toLowerCase().replace(/[_-]+/g, " ").replace(/\s+/g, " ");
+  if (/\bdelist/.test(folded)) return { category: "delisting", subcategory: "delisting" };
+  if (/\bnew (cryptocurrency )?listings?\b/.test(folded)) return { category: "listing", subcategory: "listing" };
+  if (/\bdeposits?\b/.test(folded) && /\bwithdrawals?\b/.test(folded)) {
+    return { category: "market_change", subcategory: "deposit_withdrawal" };
+  }
+  if (/\bwallet maintenance\b/.test(folded)) return { category: "market_change", subcategory: "wallet_maintenance" };
+  return null;
+}
+
+export function classifyAnnouncement(title: string, excerpt = "", sourceCategory?: string | null): Classification {
+  if (outOfScopeTitle(title)) return { category: "other", subcategory: null };
+  const fromTitle = classifyTitle(title, excerpt);
+  if (fromTitle.category !== "other") return fromTitle;
+  return classificationFromSource(sourceCategory) ?? fromTitle;
 }
 
 export function languageOf(text: string): "fa" | "en" {

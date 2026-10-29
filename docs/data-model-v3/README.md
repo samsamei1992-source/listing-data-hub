@@ -175,7 +175,7 @@ Lookup tables: `exchange`, `market`, `chain`, `data_source`. `chain_source_ref` 
 | `announcement_tokens` | `canonical` | `announcement_asset.asset_id` | The one asset for that canonical string. |
 | `announcement_tokens` | `symbol_as_written` | `announcement_asset.matched_text` | Copy. Latin hits are the stripped ticker. Persian hits (`lib/announcements/rules.ts`, `PERSIAN_TOKEN_NAMES`) keep the Persian name. |
 | `announcement_tokens` | `market` | `announcement_asset.market_type` | `spot`, `futures`, `margin`, or null, which is all `inferMarket` writes. Any other text → null and an exception. `alpha` and `convert` are not inferred today. |
-| `announcement_tokens` | `match_confidence` | `announcement_asset.confidence` | `high` and `medium` copy (`lib/announcements/tokens.ts`). Any other text skips the link. `low` exists on the enum and is unused by the current writer. |
+| `announcement_tokens` | `match_confidence` | `announcement_asset.confidence` | `high`, `medium`, and `low` copy (`lib/announcements/tokens.ts`). `low` is stored and hidden from chips, token search, and the Nobitex filter. Any other text skips the link. |
 | `announcement_cursors` | `source` | `source_cursor.data_source_id` and `source_cursor.feed` | Loaded. The cursor is one per feed (`Binance delisting`, `OKX trading updates`, … in `ANNOUNCEMENT_SOURCES`). `feed` is that source name. `data_source_id` is the exchange the feed belongs to. `job` is `announcements`. The primary key is `(data_source_id, job, feed)`. |
 | `announcement_cursors` | `next_page` | `source_cursor.cursor` | The page number as text. |
 | `announcement_cursors` | `backfill_done` | `source_cursor.backfill_done` | Copy. |

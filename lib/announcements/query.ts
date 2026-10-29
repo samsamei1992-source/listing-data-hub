@@ -2,6 +2,9 @@ import { presentedAnnouncementCategory, storedAnnouncementCategory } from "./cat
 import { getPool } from "../db";
 import { NOBITEX_LISTED_MARKETS, PAGE_SIZE, announcementKindClause, type AnnouncementFilter } from "./filter";
 
+/** Chips, token search, the Nobitex filter, and the unlinked count ignore low. */
+export const VISIBLE_CONFIDENCE_SQL = "t.confidence IN ('high', 'medium')";
+
 export type AnnouncementTokenView = {
   canonical: string;
   symbolAsWritten: string;
@@ -19,6 +22,7 @@ export type AnnouncementView = {
   publishedAt: string | null;
   category: string;
   subcategory: string | null;
+  sourceCategory: string | null;
   language: string;
   excerpt: string;
   tokens: AnnouncementTokenView[];
@@ -32,6 +36,7 @@ type AnnouncementRow = {
   published_at: Date | null;
   category: string;
   subcategory: string | null;
+  source_category: string | null;
   language: string;
   raw_excerpt: string;
 };
@@ -45,6 +50,7 @@ function toViews(rows: AnnouncementRow[], tokens: Map<string, AnnouncementTokenV
     publishedAt: row.published_at ? row.published_at.toISOString() : null,
     category: presentedAnnouncementCategory(row.category),
     subcategory: row.subcategory,
+    sourceCategory: row.source_category,
     language: row.language,
     excerpt: row.raw_excerpt,
     tokens: tokens.get(row.id) ?? [],
@@ -94,6 +100,7 @@ async function loadAnnouncementsV3(filter: AnnouncementFilter): Promise<{
       FROM v3.announcement_asset t
       JOIN v3.asset asset ON asset.id = t.asset_id
       WHERE t.announcement_id = a.id
+        AND ${VISIBLE_CONFIDENCE_SQL}
         AND (asset.symbol ILIKE ${needle} OR t.matched_text ILIKE ${needle})
     )`);
   }
@@ -117,6 +124,7 @@ async function loadAnnouncementsV3(filter: AnnouncementFilter): Promise<{
       FROM v3.announcement_asset t
       JOIN v3.asset asset ON asset.id = t.asset_id
       WHERE t.announcement_id = a.id
+        AND ${VISIBLE_CONFIDENCE_SQL}
         AND asset.id IN (
           SELECT t2.asset_id
           FROM v3.listing l
@@ -132,7 +140,10 @@ async function loadAnnouncementsV3(filter: AnnouncementFilter): Promise<{
 
   const from = `FROM v3.announcement a JOIN v3.exchange e ON e.id = a.exchange_id`;
   const clause = where.length ? `WHERE ${where.join(" AND ")}` : "";
-  const unlinkedClause = [sharedClause.replace(/^WHERE /, ""), "NOT EXISTS (SELECT 1 FROM v3.announcement_asset t WHERE t.announcement_id = a.id)"]
+  const unlinkedClause = [
+    sharedClause.replace(/^WHERE /, ""),
+    `NOT EXISTS (SELECT 1 FROM v3.announcement_asset t WHERE t.announcement_id = a.id AND ${VISIBLE_CONFIDENCE_SQL})`,
+  ]
     .filter(Boolean)
     .join(" AND ");
   const count = await pool.query<{ n: string }>(`SELECT COUNT(*)::text AS n ${from} ${clause}`, params);
@@ -144,7 +155,7 @@ async function loadAnnouncementsV3(filter: AnnouncementFilter): Promise<{
   const offset = add((filter.page - 1) * PAGE_SIZE);
   const rows = await pool.query<AnnouncementRow>(
     `SELECT a.id::text, e.name AS exchange, a.url AS source_url, a.title, a.published_at,
-            a.category::text AS category, a.subcategory, a.language, COALESCE(a.excerpt, '') AS raw_excerpt
+            a.category::text AS category, a.subcategory, a.source_category, a.language, COALESCE(a.excerpt, '') AS raw_excerpt
      ${from}
      ${clause}
      ORDER BY a.published_at DESC NULLS LAST, a.id DESC
@@ -188,6 +199,7 @@ async function loadAnnouncementsV3(filter: AnnouncementFilter): Promise<{
        FROM v3.announcement_asset t
        JOIN v3.asset asset ON asset.id = t.asset_id
        WHERE t.announcement_id = ANY($1::bigint[])
+         AND ${VISIBLE_CONFIDENCE_SQL}
        ORDER BY asset.symbol`,
       [ids, [...NOBITEX_LISTED_MARKETS]],
     );
