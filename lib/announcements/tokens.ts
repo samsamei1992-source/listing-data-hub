@@ -14,6 +14,16 @@ export type TokenHit = {
 const QUOTES = ["USDT", "USDC", "FDUSD", "USD", "BTC", "ETH", "BNB", "IRT", "TMN", "RLS", "IRR", "TRY", "EUR"];
 const FIAT = new Set(["USD", "IRT", "TMN", "RLS", "IRR", "TRY", "EUR"]);
 
+/** English words that matched a ticker only because the title was title case. */
+const NOISE = new Set(["BASED", "STANDARD", "TRADE", "GOLD", "BURGER", "GENSYN", "RONIN", "INU"]);
+
+/** Right-hand side of TICKER-CHAIN. The token is the left side. */
+const CHAIN_LABELS = new Set([
+  "OPTIMISM", "SOLANA", "SUI", "ERC20", "BEP20", "TRC20", "BSC", "BASE", "TERRA", "MAINNET", "ARBITRUM", "POLYGON", "AVAX", "TON",
+]);
+
+const CHAIN_ASSET: Record<string, string> = { ERC20: "ETH", TRC20: "TRX", BEP20: "BNB" };
+
 /**
  * English words and announcement boilerplate. They are not tickers unless the
  * title writes a pair (FORUSDT) or a $TICKER. A known asset with the same
@@ -83,34 +93,75 @@ function remember(
   if (!current || CONFIDENCE_RANK[current.matchConfidence] < CONFIDENCE_RANK[confidence]) hits.set(canonical, next);
 }
 
-function addExplicit(hits: Map<string, TokenHit>, known: Set<string>, text: string, market: string | null) {
-  const upper = text.toUpperCase();
+/** Trading pairs name the base. The quote (USDT in XXXUSDT or XXX/USDT) is not a second asset. */
+function takeQuotePairs(hits: Map<string, TokenHit>, known: Set<string>, text: string, market: string | null): string {
   const quoteGroup = QUOTES.join("|");
-  const pair = new RegExp(`\\b([A-Z0-9]{2,15})(?:[_/-])?(${quoteGroup})\\b`, "g");
-  for (const match of upper.matchAll(pair)) {
-    const base = match[1] ?? "";
-    if (!base || QUOTES.includes(base)) continue;
-    remember(hits, known, base, market, "high");
-  }
-  for (const match of text.matchAll(/\$([A-Za-z][A-Za-z0-9]{1,14})\b/g)) {
-    remember(hits, known, match[1] ?? "", market, "high");
-  }
-  for (const match of text.matchAll(/\(([A-Z][A-Z0-9]{1,14})\)/g)) {
-    const token = match[1] ?? "";
-    if (GENERIC.has(token)) continue;
-    remember(hits, known, token, market, "high");
-  }
-  for (const match of text.matchAll(/\b(?:of|for)\s+([A-Z][A-Z0-9]{1,14})\b/g)) {
-    const token = match[1] ?? "";
-    if (GENERIC.has(token)) continue;
-    remember(hits, known, token, market, "high");
-  }
+  const pair = new RegExp(`\\b([A-Z0-9]{2,15})(?:[_/-])?(${quoteGroup})\\b`, "gi");
+  return text.replace(pair, (full, base: string) => {
+    const token = base.toUpperCase();
+    if (token && !FIAT.has(token)) remember(hits, known, token, market, "high");
+    return " ".repeat(full.length);
+  });
+}
+
+/** TICKER-CHAIN, including a CJK or fullwidth comma between pairs. The chain label is not a second asset. */
+function takeTickerChains(hits: Map<string, TokenHit>, known: Set<string>, text: string, market: string | null): string {
+  const pair = /\b([A-Z0-9]{2,15})-([A-Za-z0-9]{2,20})\b/g;
+  return text.replace(pair, (full, left: string, right: string) => {
+    const base = left.toUpperCase();
+    const chain = right.toUpperCase();
+    if (!GENERIC.has(base) && !NOISE.has(base)) remember(hits, known, base, market, "high");
+    if (!CHAIN_LABELS.has(chain) && !GENERIC.has(chain) && !NOISE.has(chain)) remember(hits, known, chain, market, "high");
+    return " ".repeat(full.length);
+  });
 }
 
 function addNetworkNames(hits: Map<string, TokenHit>, known: Set<string>, text: string, market: string | null) {
   for (const entry of NETWORK_ASSETS) {
     if (!entry.pattern.test(text)) continue;
     remember(hits, known, entry.canonical, market, "high");
+  }
+}
+
+function takeSubjects(hits: Map<string, TokenHit>, known: Set<string>, text: string, market: string | null) {
+  for (const match of text.matchAll(/\(([A-Z][A-Z0-9]{1,14})(?:\s+Network)?\)/g)) {
+    const token = match[1] ?? "";
+    if (GENERIC.has(token)) continue;
+    remember(hits, known, token, market, "high");
+  }
+  for (const match of text.matchAll(/\b([A-Z][A-Z0-9]{1,14})\s+Networks?\b/g)) {
+    const token = match[1] ?? "";
+    if (GENERIC.has(token)) continue;
+    remember(hits, known, token, market, "high");
+  }
+  for (const match of text.matchAll(/\b(ERC20|BEP20|TRC20)\b/g)) {
+    const code = match[1] ?? "";
+    const start = match.index ?? 0;
+    if (start > 0 && text[start - 1] === "-") continue;
+    const asset = CHAIN_ASSET[code];
+    if (asset) remember(hits, known, asset, market, "high");
+  }
+  for (const match of text.matchAll(/\b(?:of|for)\s+([A-Z][A-Z0-9]{1,14})\b/g)) {
+    const token = match[1] ?? "";
+    if (GENERIC.has(token) || NOISE.has(token)) continue;
+    remember(hits, known, token, market, "high");
+  }
+  for (const match of text.matchAll(/\$([A-Za-z][A-Za-z0-9]{1,14})\b/g)) {
+    remember(hits, known, match[1] ?? "", market, "high");
+  }
+}
+
+function takeWords(hits: Map<string, TokenHit>, known: Set<string>, text: string, market: string | null) {
+  for (const match of text.matchAll(/\b[A-Za-z][A-Za-z0-9]{1,19}\b/g)) {
+    const word = match[0] ?? "";
+    const symbol = word.toUpperCase();
+    if (GENERIC.has(symbol) || FIAT.has(symbol)) continue;
+    const allCaps = word === symbol;
+    const mixed = /[a-z]/.test(word) && /[A-Z]/.test(word);
+    const titleCase = /^[A-Z][a-z0-9]+$/.test(word);
+    if (!allCaps && !mixed && !titleCase) continue;
+    if (!allCaps && NOISE.has(symbol)) continue;
+    remember(hits, known, symbol, market, !allCaps || symbol.length > 3 ? "high" : "medium");
   }
 }
 
@@ -122,25 +173,15 @@ export function extractTokens(
   options?: { networkOnly?: boolean },
 ): TokenHit[] {
   const hits = new Map<string, TokenHit>();
-  const text = `${title}\n${excerpt}`;
-  const market = inferMarket(text);
+  const raw = `${title}\n${excerpt}`.replace(/\[\[\/?\d+\]\]/g, "");
+  const market = inferMarket(raw);
   const networkOnly = options?.networkOnly ?? isDepositSubcategory(classifyAnnouncement(title, excerpt).subcategory);
-  addExplicit(hits, known, text, market);
+  let text = takeQuotePairs(hits, known, raw, market);
+  text = takeTickerChains(hits, known, text, market);
+  takeSubjects(hits, known, text, market);
   if (networkOnly) addNetworkNames(hits, known, text, market);
-  if (!networkOnly) {
-    for (const match of text.matchAll(/\b[A-Z][A-Z0-9]{1,14}\b/g)) {
-      const token = match[0];
-      if (QUOTES.includes(token) && token !== "USDT" && token !== "BTC" && token !== "ETH" && token !== "BNB") continue;
-      if (GENERIC.has(token)) continue;
-      remember(hits, known, token, market, token.length <= 3 ? "medium" : "high");
-    }
-    for (const match of text.matchAll(/\b[A-Z][a-z][A-Za-z0-9]{2,13}\b/g)) {
-      const token = match[0] ?? "";
-      if (GENERIC.has(token.toUpperCase())) continue;
-      remember(hits, known, token, market, "low");
-    }
-  }
-  const folded = foldAnnouncementText(text);
+  takeWords(hits, known, text, market);
+  const folded = foldAnnouncementText(raw);
   for (const entry of PERSIAN_TOKEN_NAMES) {
     if (!folded.includes(foldAnnouncementText(entry.name))) continue;
     if (!known.has(entry.canonical)) continue;

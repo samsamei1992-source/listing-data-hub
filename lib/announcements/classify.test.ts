@@ -10,6 +10,8 @@ import {
   parseAnnouncementQuery,
   serializeAnnouncementQuery,
 } from "./filter";
+import { sharedExcerptIds } from "./excerpts";
+import { lbankContentTarget, lbankNoticeCode, plainLbankBody } from "./lbank";
 import { planAnnouncementTag } from "./retag";
 import { pickOkxTradingType } from "./sources";
 import { extractTokens, isVisibleConfidence } from "./tokens";
@@ -212,12 +214,133 @@ test("a deposit notice keeps an explicit ticker and a source catalog can fill a 
   assert.equal(classificationFromSource("New Cryptocurrency Listing")?.category, "listing");
 });
 
-test("a title-case name is low confidence and stays off the visible chips", () => {
-  const storj = extractTokens("حذف (دی‌لیست شدن) Storj", "", new Set(["STORJ"]));
-  assert.equal(storj[0]?.canonical, "STORJ");
-  assert.equal(storj[0]?.matchConfidence, "low");
+test("a dollar ticker stays high and low confidence stays hidden", () => {
   assert.equal(isVisibleConfidence("low"), false);
   assert.equal(isVisibleConfidence("high"), true);
   const dollar = extractTokens("Listing $WALLET today", "", new Set(["WALLET"]));
   assert.equal(dollar[0]?.matchConfidence, "high");
+});
+
+const NETWORK_BOOK = new Set([
+  ...BOOK,
+  "WLD", "CYBER", "WCT", "OP", "AP3X", "ETHW", "TAC", "CHZ", "CORE", "CRO", "SONIC", "SUI", "MMT", "HAEDAL",
+  "CETUS", "GLDX", "SPYX", "XTZ", "ZKSYNC", "BERA", "CFX", "ICP", "ONG", "ONT", "TRX", "HBAR", "ATOM", "MANTA",
+  "ALGO", "GROVE", "CAW", "IVVON", "SNAI", "GLMR", "MOVR", "LUNC", "USTC", "USDC", "STBL", "HFT", "ONDO", "SPCXON",
+  "SEI", "APT", "MITO", "APEX", "CRAT",
+  "CRYPTOBURG", "AIGENSYN", "MAME", "RON", "BNB", "SOL", "BASE",
+]);
+
+function symbols(title: string, excerpt = ""): string[] {
+  return planAnnouncementTag(title, excerpt, NETWORK_BOOK).tokens.filter((hit) => isVisibleConfidence(hit.matchConfidence)).map((hit) => hit.canonical).sort();
+}
+
+test("network notices keep every ticker in a pair list or a comma list", () => {
+  assert.deepEqual(
+    symbols("LBank Has Suspended Deposit and Withdrawal of ETH-OPTIMISM, OP-OPTIMISM, WLD-OPTIMISM, CYBER-OPTIMISM, WCT-OPTIMISM, VELODROME-OPTIMISM, APT-APT"),
+    ["APT", "CYBER", "ETH", "OP", "VELODROME", "WCT", "WLD"],
+  );
+  assert.deepEqual(
+    symbols("LBank Has Suspended Deposit and Withdrawal of AP3X-APEX、CRAT-CRATD2C"),
+    ["AP3X", "APEX", "CRAT"],
+  );
+  assert.deepEqual(
+    symbols("Wallet Maintenance for ETHW, TAC, CHZ, CORE, CRO and SONIC Networks"),
+    ["CHZ", "CORE", "CRO", "ETHW", "SONIC", "TAC"],
+  );
+  assert.deepEqual(
+    symbols("LBank has suspended Deposit and Withdrawal of CETUS-sui, SUI-sui, MMT-sui, HAEDAL-sui"),
+    ["CETUS", "HAEDAL", "MMT", "SUI"],
+  );
+  assert.deepEqual(
+    symbols("LBank has suspended Deposit and Withdrawal of GLDX-SOLANA，SPYX-SOLANA"),
+    ["GLDX", "SPYX"],
+  );
+  assert.equal(symbols("LBank has suspended Deposit and Withdrawal of SNAI-SOLANA").includes("SOL"), false);
+  assert.equal(symbols("LBank Has Suspended Deposit and Withdrawal of GLMR-BASE MAINNET").includes("BASE"), false);
+  assert.deepEqual(
+    symbols("LBank has suspended Deposit and Withdrawal of CAW-ERC20, ITOTON-ERC20, IVVON-ERC20, SNAI-SOLANA"),
+    ["CAW", "IVVON", "SNAI"],
+  );
+  assert.deepEqual(
+    symbols("LBank Has Suspended Deposit and Withdrawal of GLMR-BASE MAINNET, MOVR-BASE MAINNET"),
+    ["GLMR", "MOVR"],
+  );
+  assert.deepEqual(
+    symbols("LBank has suspended Deposit and Withdrawal of USTC-TERRA CLASSIC, LUNC-TERRA CLASSIC"),
+    ["LUNC", "USTC"],
+  );
+});
+
+test("chain names and parenthetical network names keep the network asset", () => {
+  assert.deepEqual(symbols("Announcement Regarding Wallet Maintenance on the ERC20 Chain (ETH Network)"), ["ETH"]);
+  assert.deepEqual(symbols("Announcement Regarding Wallet Maintenance on the TRC20 Chain (TRX Network)"), ["TRX"]);
+  assert.deepEqual(symbols("CoinEx Will Support BSC (BEP20) Network Upgrade & Hard Fork"), ["BNB"]);
+  assert.deepEqual(symbols("Announcement on LBank Supporting the SEI (Sei) Network Upgrade"), ["SEI"]);
+  assert.deepEqual(symbols("Announcement Regarding LBank Support for the HBAR Network Upgrade"), ["HBAR"]);
+  assert.deepEqual(symbols("Announcement Regarding LBank Support for the ATOM Network Upgrade"), ["ATOM"]);
+  assert.deepEqual(symbols("Announcement Regarding LBank Support for the MANTA (Manta Network) Network Upgrade"), ["MANTA"]);
+  assert.deepEqual(symbols("Bitunix Has Completed Algo (Algorand) Network Wallet Service Upgrade"), ["ALGO"]);
+  assert.deepEqual(symbols("Bybit supports GROVE deposits and withdrawals on Mantle Network"), ["GROVE"]);
+  assert.deepEqual(
+    symbols("Completion of Wallet Upgrade for BERA, XTZ and zkSync Networks"),
+    ["BERA", "XTZ", "ZKSYNC"],
+  );
+  assert.deepEqual(symbols("Wallet Maintenance for ONT, ONG and ONE Networks"), ["ONG", "ONT"]);
+  assert.deepEqual(
+    symbols("Wallet Maintenance for ICP, CFX, Tezos (XTZ), Vaulta (A), Bera (BERA) and zkSync Networks"),
+    ["BERA", "CFX", "ICP", "XTZ", "ZKSYNC"],
+  );
+});
+
+test("quote assets are linked only when they are the subject, not the pair quote", () => {
+  assert.deepEqual(symbols("Bitunix to Adjust Risk Limits for the STBLUSDT and HFT/USDT pairs"), ["HFT", "STBL"]);
+  assert.deepEqual(symbols("Delist ETHUSDT"), ["ETH"]);
+  assert.deepEqual(symbols("Wallet Maintenance for USDC Withdrawals on SEIEVM Network"), ["USDC"]);
+  assert.deepEqual(symbols("Wallet Maintenance for USDT Network"), ["USDT"]);
+  assert.deepEqual(symbols("(USDT) deposits resume"), ["USDT"]);
+});
+
+test("project names in brackets and boilerplate words are not tokens", () => {
+  assert.deepEqual(symbols("LBank has suspended Trading, Deposit and Withdrawal of CRYPTOBURG (Crypto Burger)"), ["CRYPTOBURG"]);
+  assert.deepEqual(symbols("LBank has suspended Deposit and Withdrawal of AIGENSYN (Gensyn)"), ["AIGENSYN"]);
+  assert.deepEqual(symbols("LBank Has Suspended Deposit and Withdrawal of RON (Ronin)"), ["RON"]);
+  assert.deepEqual(symbols("LBank Will Delist the Trading of MAME (Mame Inu)"), ["MAME"]);
+  assert.deepEqual(symbols("LBank has suspended Deposit and Withdrawal of GLDX (SPDR Gold Shares)"), ["GLDX"]);
+  const based = symbols(
+    "Bitunix to Delist PTBUSDT, MITOUSDT Perpetual Futures Trading Pair",
+    "Digital assets listed on the platform are regularly evaluated. Based on the review, projects that no longer meet the standard are removed.",
+  );
+  assert.equal(based.includes("BASED"), false);
+  assert.equal(based.includes("USDT"), false);
+  assert.deepEqual(based, ["MITO", "PTB"]);
+  assert.equal(symbols("Announcement Regarding the Conversion of OURA Pre-Market Contract to Standard Contract").includes("STANDARD"), false);
+  assert.equal(symbols("Binance Will Close UAH Deposits and Withdrawals via Fiat Trade UAH and Delist USDT/UAH Spot Trading Pair").includes("TRADE"), false);
+  assert.equal(
+    symbols("Ourbit to Support the SpaceX (SPAX) Token Swap to SpaceX (Ondo Tokenized) (SPCXON)").includes("ONDO"),
+    true,
+  );
+  const ondo = planAnnouncementTag("Ourbit to Support the SpaceX (SPAX) Token Swap to SpaceX (Ondo Tokenized) (SPCXON)", "", NETWORK_BOOK);
+  assert.equal(ondo.tokens.find((hit) => hit.canonical === "ONDO")?.matchConfidence, "high");
+});
+
+test("an LBank body file is the excerpt, and a reused summary is shared", () => {
+  const html =
+    '<p>Dear LBank users, LBank will suspend deposit and withdrawal services for [[0]]ERC20[[/0]] chain tokens at [[2]]05:30 on October 28, 2026 (UTC)[[/2]] to support wallet upgrade.</p>';
+  const plain = plainLbankBody(html);
+  assert.match(plain, /ERC20/);
+  assert.match(plain, /October 28, 2026/);
+  assert.equal(plain.includes("[[0]]"), false);
+  assert.equal(lbankNoticeCode("https://www.lbank.com/en-US/support/articles/2114925564996354048"), "2114925564996354048");
+  assert.equal(
+    lbankContentTarget("https://jiz.lbank.com/notice/2114925564996354048/37c_1027114202772.stxt"),
+    "https://jiz.lbank.com/notice/2114925564996354048/37c_1027114202772.stxt",
+  );
+  assert.equal(lbankContentTarget("https://evil.example/notice.stxt"), null);
+  const bep20 = "Dear LBank users, LBank will suspend deposit and withdrawal services for BEP20 chain tokens at 05:00 (UTC) on March 2, 2026";
+  const shared = sharedExcerptIds([
+    { id: "1", excerpt: bep20 },
+    { id: "2", excerpt: bep20 },
+    { id: "3", excerpt: "Dear LBank users, LBank has suspended the deposit and withdrawal of AIA-BEP20 at 10:15 on October 27, 2026 (UTC)." },
+  ]);
+  assert.deepEqual([...shared].sort(), ["1", "2"]);
 });
