@@ -22,8 +22,8 @@ export const TokenSchema = z.strictObject({
   contractAddress: z.string().optional(),
   decimals: z.number().int().nonnegative().optional(),
   logo: z.strictObject({
-    png: relPath, // relative to the manifest file
-    svg: relPath,
+    png: relPath, // relative to the manifest file; required
+    svg: relPath.optional(), // optional: a PNG-only token is a valid logo batch
   }),
 });
 
@@ -53,9 +53,25 @@ const slippage = z
   .max(30, "default_slippage_pct must be <= 30")
   .refine((n) => /^\d+(\.\d{1,4})?$/.test(String(n)), "default_slippage_pct allows at most 4 decimals");
 
+/**
+ * Admin currency id, or a currency symbol resolved by the market step against the network_currency
+ * list (`currencies/?search=`). A digit-only string is refused so a quoted id is never read as a symbol.
+ */
+const currencySymbol = z
+  .string()
+  .max(255, "must be at most 255 characters")
+  .refine((s) => s.length > 0, "must not be empty")
+  .refine((s) => !/[\r\n]/.test(s), "must be a single line")
+  .refine((s) => s === s.trim(), "must not start or end with spaces")
+  .refine((s) => !/^\d+$/.test(s), "write a currency id as a number, not a string");
+export const CurrencyRefSchema = z.union([id, currencySymbol], {
+  error: "must be a currency id (number) or a currency symbol (string)",
+});
+export type CurrencyRef = z.infer<typeof CurrencyRefSchema>;
+
 const marketFields = {
-  base_currency: id,
-  quote_currency: id,
+  base_currency: CurrencyRefSchema,
+  quote_currency: CurrencyRefSchema,
   base_token: BaseTokenRefSchema,
   status: z.enum(Object.keys(MARKET_STATUS) as [keyof typeof MARKET_STATUS]),
   side: z.enum(Object.keys(MARKET_SIDE) as [keyof typeof MARKET_SIDE]),
@@ -132,7 +148,7 @@ const currencyFields = {
   symbol: requiredText, // kept as written: the server does no case normalisation
   name: requiredText,
   display_precision: SMALLINT, // base-10 exponent, e.g. -2 = two decimals; always sent (the help text's "defaults to 0" is not implemented)
-  ucid: INT32,
+  ucid: INT32, // CoinMarketCap ID, entered by a person. The server stores it as an int; this tool does not look it up.
   binance_symbol: text255.optional(), // sent blank when absent
   scale: SMALLINT, // base-10 exponent: 0 = scale 1, 3 = 1000
   default_network: networkRef.optional(), // Network pk or symbol; omitted when absent (= no default network)
@@ -170,6 +186,16 @@ export const CurrencyDefaultsSchema = z.strictObject(currencyFields).partial();
 export type NetworkLink = z.infer<typeof NetworkLinkSchema>;
 export type Currency = Omit<z.infer<typeof CurrencyEntrySchema>, "network_links"> & { network_links: NetworkLink[] };
 
+/** Persian fields kept with the batch. The translation step does not send them anywhere yet. */
+export const FaTranslationSchema = z.strictObject({
+  fa_name: z.string().min(1, "fa_name must not be empty"),
+  fa_symbol: z.string().min(1, "fa_symbol must not be empty"),
+});
+export const TranslationsSchema = z.strictObject({
+  fa: z.record(z.string().min(1, "translation key must not be empty"), FaTranslationSchema).optional(),
+});
+export type Translations = z.infer<typeof TranslationsSchema>;
+
 /** The key that identifies a link on one currency: (network, contract_address, alias). blank == null. */
 export const linkKey = (l: { network: NetworkRef; contract_address: string; alias?: string }) =>
   JSON.stringify([l.network, l.contract_address, l.alias ?? ""]);
@@ -185,8 +211,9 @@ const RootSchema = z
     currency_defaults: CurrencyDefaultsSchema.optional(),
     network_link_defaults: NetworkLinkDefaultsSchema.optional(),
     currencies: z.array(z.record(z.string(), z.unknown())).min(1, "currencies[] must contain at least one currency").optional(),
-    // TODO(translation step): placeholder, not validated until the translation API spec is known.
-    translations: z.unknown().optional(),
+    // Persian copy for the content panel. Validated and stored only: the translation step is still a stub
+    // (the content-panel write API is unknown). Unknown locales and unknown fields are rejected.
+    translations: TranslationsSchema.optional(),
   })
   .superRefine((m, ctx) => {
     if (!m.tokens && !m.markets && !m.currencies) ctx.addIssue({ code: "custom", path: [], message: "manifest needs tokens[], currencies[] or markets[]" });
@@ -203,7 +230,7 @@ const RootSchema = z
     });
   });
 
-export type Manifest = { batch?: string; tokens: Token[]; currencies: Currency[]; markets: Market[]; translations?: unknown };
+export type Manifest = { batch?: string; tokens: Token[]; currencies: Currency[]; markets: Market[]; translations?: Translations };
 export type Token = z.infer<typeof TokenSchema>;
 
 const fmtIssue = (path: PropertyKey[], msg: string) =>
@@ -227,8 +254,9 @@ export function parseManifest(raw: unknown): { manifest?: Manifest; errors: stri
       return;
     }
     const m = res.data;
-    if (m.base_currency === m.quote_currency) errors.push(fmtIssue(["markets", i], `base_currency and quote_currency are both ${m.base_currency}`));
-    const key = `${m.base_currency}/${m.quote_currency}`;
+    const refKey = (v: CurrencyRef) => (typeof v === "string" ? v.toLowerCase() : String(v));
+    if (refKey(m.base_currency) === refKey(m.quote_currency)) errors.push(fmtIssue(["markets", i], `base_currency and quote_currency are both ${m.base_currency}`));
+    const key = `${refKey(m.base_currency)}/${refKey(m.quote_currency)}`;
     const prev = pairs.get(key);
     if (prev !== undefined) errors.push(fmtIssue(["markets", i], `duplicate pair base_currency/quote_currency ${key} (also markets[${prev}])`));
     else pairs.set(key, i);

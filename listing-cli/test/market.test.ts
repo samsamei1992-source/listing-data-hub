@@ -90,6 +90,7 @@ describe("market: manifest validation (each rule; nothing sent)", () => {
     ["slippage 5 decimals", { markets: [M({ default_slippage_pct: 1.23456 })] }, /at most 4 decimals/],
     ["slippage as string", { markets: [M({ default_slippage_pct: "1" })] }, /default_slippage_pct/],
     ["currency not int", { markets: [M({ base_currency: 1.5 })] }, /markets\.0\.base_currency/],
+    ["currency id written as a string", { markets: [M({ base_currency: "500" })] }, /write a currency id as a number/],
     ["currency <= 0", { markets: [M({ quote_currency: 0 })] }, /markets\.0\.quote_currency/],
     ["base == quote", { markets: [M({ base_currency: 10 })] }, /both 10/],
     ["duplicate pair", { markets: [M(), M({ base_token: 12 })] }, /duplicate pair .*500\/10 \(also markets\[0\]\)/],
@@ -302,13 +303,76 @@ describe("market: units", () => {
   });
 });
 
+describe("market: currency symbol resolves on the network_currency list", () => {
+  it("dry-run shows the resolved id and the POST uses that id; a re-run skips", async () => {
+    const doc = { markets: [M({ base_currency: "democoin" })] };
+    const r = await market(manifest(doc));
+    assert.equal(r.code, 0, r.stdout + r.stderr);
+    assert.match(r.stdout, /resolved currency "democoin" -> 500 \(network_currency pk=\d+, symbol "DemoCoin"\)/);
+    assert.match(r.stdout, /base_currency "democoin" -> 500/);
+    assert.match(r.stdout, /base_currency=500&quote_currency=10/);
+    assert.match(r.stdout, /DemoCoin\/Ether \(500\/10\)\s+market\s+would-create/);
+    assert.equal(mock.posts().length, 0);
+    const searches = mock.requests.filter((q) => q.path.startsWith("/network-currency/currencies/"));
+    assert.ok(searches.length >= 1);
+    assert.match(searches[0]!.path, /search=democoin/);
+    const applied = await market(manifest(doc), true);
+    assert.equal(applied.code, 0, applied.stdout + applied.stderr);
+    assert.equal(mock.markets[0]?.base_currency, 500);
+    assert.match(applied.stdout, /market\s+created/);
+    const again = await market(manifest(doc), true);
+    assert.match(again.stdout, /skipped\s+exists: id=/);
+    assert.equal(mock.posts().length, 1, "re-run sent no POST");
+  });
+
+  it("quote symbol and market_defaults symbol resolve; substring hits do not count", async () => {
+    const r = await market(manifest({
+      market_defaults: { quote_currency: "Tether", status: "available", side: "both", is_prelaunch: false, default_slippage_pct: 1 },
+      markets: [{ base_currency: "DemoCoin", base_token: 11, quote_contract_address: "0xdAC17F958D2ee523a2206206994597C13D831ec7" }],
+    }));
+    assert.equal(r.code, 0, r.stdout + r.stderr);
+    assert.match(r.stdout, /quote_currency "Tether" -> 13/);
+    assert.match(r.stdout, /base_currency=500&quote_currency=13/);
+    const searches = mock.requests.filter((q) => q.path.includes("search=DemoCoin"));
+    assert.equal(searches.length, 1, "DemoCoinExtra must not become a second match");
+  });
+
+  it("fails the batch before any POST when the currency is missing, not launched, or ambiguous", async () => {
+    const cases: Array<[string, string, RegExp]> = [
+      ["missing", "NoSuchCoin", /currency NoSuchCoin was not found in the network_currency list/],
+      ["not launched", "DraftCoin", /currency DraftCoin not launched yet: launch it in the panel first/],
+      ["ambiguous", "Twin", /2 currencies have symbol "Twin"/],
+    ];
+    for (const [name, symbol, re] of cases) {
+      mock.requests.length = 0;
+      const r = await market(manifest({ markets: [M({ base_currency: 501 }), M({ base_currency: symbol })] }), true);
+      assert.equal(r.code, 1, `${name}: ${r.stdout}\n${r.stderr}`);
+      assert.match(r.stdout, re);
+      assert.match(r.stdout, /not sent: batch has failures/);
+      assert.equal(mock.posts().length, 0, name);
+      assert.equal(mock.markets.length, 0, name);
+    }
+  });
+
+  it("two writings of the same launched currency are a duplicate pair after resolution", async () => {
+    const r = await market(manifest({ markets: [M({ base_currency: 500 }), M({ base_currency: "DemoCoin", base_token: 12 })] }), true);
+    assert.equal(r.code, 1, r.stdout + r.stderr);
+    assert.match(r.stdout, /duplicate pair after resolving currency symbols: 500\/10 \(also markets\[0\]\)/);
+    assert.equal(mock.posts().length, 0);
+  });
+});
+
 describe("market: examples", () => {
   it("examples/markets.example.yaml validates and only uses placeholder ids", async () => {
     const { loadManifest } = await import("../src/manifest.js");
     const lm = loadManifest(new URL("../examples/markets.example.yaml", import.meta.url).pathname);
     assert.equal(lm.manifest.markets.length, 3);
     for (const m of lm.manifest.markets) {
-      for (const v of [m.base_currency, m.quote_currency, typeof m.base_token === "number" ? m.base_token : 999000]) assert.ok(v >= 999000, `placeholder id ${v}`);
+      for (const v of [m.base_currency, m.quote_currency]) {
+        assert.equal(typeof v, "number");
+        assert.ok(typeof v === "number" && v >= 999000, `placeholder id ${v}`);
+      }
+      if (typeof m.base_token === "number") assert.ok(m.base_token >= 999000);
     }
   });
 });

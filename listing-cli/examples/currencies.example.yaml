@@ -21,7 +21,7 @@ network_link_defaults:
 currencies:
   - symbol: ZZEXA
     name: Example Token A
-    ucid: 9999001
+    ucid: 9999001            # CoinMarketCap ID (placeholder)
     binance_symbol: ""
     default_network: ZZNETA        # a Network symbol (exact, unique match on the network list) ...
     network_links:

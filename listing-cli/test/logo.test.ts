@@ -178,6 +178,52 @@ describe("logo step: dry-run, apply, idempotency", () => {
     assert.ok(listFiles(fx.out).every((f) => !f.includes("black")));
   });
 
+  it("PNG-only token is valid: dry-run and apply write just the png", async () => {
+    const fx = fresh();
+    const m = writeManifest(fx, [{ symbol: "pngonly", svg: null }]);
+    let r = await run(logoArgs(fx, m));
+    assert.equal(r.code, 0, r.stderr);
+    assert.match(r.stdout, /logos\/good\.png -> .*out\/crypto\/pngonly\.png/);
+    assert.doesNotMatch(r.stdout, /pngonly\.svg/);
+    assert.equal(existsSync(fx.out), false);
+    r = await run(logoArgs(fx, m, true));
+    assert.equal(r.code, 0, r.stdout + r.stderr);
+    assert.deepEqual(listFiles(fx.out), ["crypto/pngonly.png"]);
+  });
+
+  it("PNG-only skips when that png is already in the repo, and ignores an extra svg", async () => {
+    const fx = fresh();
+    // eth.png and eth.svg are both in the fixture. A PNG-only manifest still skips: every provided file exists.
+    const m = writeManifest(fx, [{ symbol: "ETH", png: "small.png", svg: null }]);
+    const r = await run(logoArgs(fx, m, true));
+    assert.equal(r.code, 0, r.stdout + r.stderr);
+    assert.match(r.stdout, /eth\s+logo\s+skipped\s+already exists in CDN repo: crypto\/eth\.png/);
+    assert.doesNotMatch(r.stdout, /eth\.svg/);
+    assert.deepEqual(listFiles(fx.out), []);
+  });
+
+  it("PNG-only does not conflict when the repo has only the svg we are not adding", async () => {
+    const fx = fresh();
+    unlinkSync(path.join(fx.repo, "crypto/btc.png"));
+    const m = writeManifest(fx, [{ symbol: "btc", svg: null }]);
+    const r = await run(logoArgs(fx, m, true));
+    assert.equal(r.code, 0, r.stdout + r.stderr);
+    assert.match(r.stdout, /btc\s+logo\s+created/);
+    assert.deepEqual(listFiles(fx.out), ["crypto/btc.png"]);
+  });
+
+  it("tethergold.png alone skips a PNG-only token and still conflicts when an svg is also requested", async () => {
+    const fx = fresh();
+    const only = writeManifest(fx, [{ symbol: "tethergold", svg: null }]);
+    const skipped = await run(logoArgs(fx, only));
+    assert.equal(skipped.code, 0, skipped.stdout + skipped.stderr);
+    assert.match(skipped.stdout, /tethergold\s+logo\s+skipped\s+already exists in CDN repo: crypto\/tethergold\.png/);
+    const both = writeManifest(fx, [{ symbol: "tethergold" }], "yaml", "both");
+    const conflict = await run(logoArgs(fx, both));
+    assert.equal(conflict.code, 1);
+    assert.match(conflict.stdout, /conflict: CDN repo has crypto\/tethergold\.png but not crypto\/tethergold\.svg/);
+  });
+
   it("PNG exactly at the 150 KB limit fails (must be strictly less)", async () => {
     const fx = fresh();
     const base = makePng(256, 256);

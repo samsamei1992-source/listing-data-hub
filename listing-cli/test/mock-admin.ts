@@ -9,6 +9,8 @@ import { deflateSync } from "node:zlib";
 
 export type MockToken = { id: number; symbol: string; name: string; network: string; contract_address: string; native_currency: number | null; precision: number; usd_price: string | null };
 export type MockMarket = { id: number; status: number; side: number; base_token: number; base_currency: number; quote_currency: number; quote_contract_address: string; is_prelaunch: boolean; default_slippage_pct: string };
+/** A row of the network_currency currency list. currencyId null means the draft has not been launched. */
+export type MockNcCurrency = { pk: number; symbol: string; name: string; currencyId: number | null };
 export type Seen = { method: string; path: string; headers: IncomingMessage["headers"]; body: string };
 
 export const SESSION = "s3ss10nSECRETvalue0123456789abcd";
@@ -26,6 +28,8 @@ export type Mock = {
   tokens: MockToken[];
   markets: MockMarket[];
   currencies: Map<number, string>;
+  /** network_currency currencies/?search= stand-in. Seeded from `currencies` plus a few extra rows. */
+  ncCurrencies: MockNcCurrency[];
   sessions: Set<string>;
   /** Runs when a create POST arrives, before the view logic (e.g. simulate a concurrent create). */
   beforeCreate?: () => void;
@@ -46,8 +50,10 @@ export async function startMock(): Promise<Mock> {
     currencies: new Map<number, string>([
       [10, "Ether"], [13, "Tether"], [20, "BNB"], [30, "Solana"], [500, "DemoCoin"], [501, "DupCoin"], [502, "SolToken"], [503, "Old"], [504, "Paused"],
     ]),
+    ncCurrencies: [] as MockNcCurrency[],
     sessions: new Set([SESSION]),
   } as Omit<Mock, "base" | "close" | "posts">;
+  mock.ncCurrencies = seedNcCurrencies(mock.currencies);
 
   const server: Server = createServer((req, res) => {
     let body = "";
@@ -112,6 +118,14 @@ function route(mock: Mock, req: IncomingMessage, res: ServerResponse, body: stri
     const t = mock.tokens.find((x) => String(x.id) === url.searchParams.get("id"));
     if (!t) return json(404, { error: "not found" });
     return json(200, { native_currency: t.native_currency, name: t.name });
+  }
+  if (url.pathname === "/network-currency/currencies/" && req.method === "GET") {
+    if (!mock.sessions.has(c.get("sessionid") ?? "")) {
+      res.writeHead(302, { location: `/accounts/login/?next=${encodeURIComponent(url.pathname + url.search)}` }).end();
+      return;
+    }
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(renderNcCurrencyList(mock, url));
+    return;
   }
   if (url.pathname === "/alpha/alpha-market/create/" && req.method === "POST") {
     const form = new URLSearchParams(body);
@@ -195,6 +209,40 @@ export function djangoMessagesCookie(msgs: Array<[number, string]>, forceCompres
   const ts = Math.floor(Date.now() / 1000).toString(36);
   const sig = createHmac("sha256", SECRET_KEY).update(`${value}:${ts}`).digest("base64url");
   return `${value}:${ts}:${sig}`;
+}
+
+function seedNcCurrencies(currencies: Map<number, string>): MockNcCurrency[] {
+  const rows: MockNcCurrency[] = [];
+  let pk = 1;
+  for (const [id, name] of currencies) rows.push({ pk: pk++, symbol: name, name, currencyId: id });
+  // A draft with no currency_id, two spellings of one symbol, and a search substring that must not count.
+  rows.push({ pk: pk++, symbol: "DraftCoin", name: "Draft Coin", currencyId: null });
+  rows.push({ pk: pk++, symbol: "Twin", name: "Twin A", currencyId: 880 });
+  rows.push({ pk: pk++, symbol: "twin", name: "Twin B", currencyId: 881 });
+  rows.push({ pk: pk++, symbol: "DemoCoinExtra", name: "Not DemoCoin", currencyId: 882 });
+  return rows;
+}
+
+/** currencies/?search= table, same headers the network_currency parser requires. One page; search is icontains. */
+function renderNcCurrencyList(mock: Mock, url: URL): string {
+  const q = (url.searchParams.get("search") ?? "").trim().toLowerCase();
+  const hits = mock.ncCurrencies.filter((row) => !q || row.symbol.toLowerCase().includes(q) || row.name.toLowerCase().includes(q));
+  const body = hits
+    .map(
+      (row) => `<tr>
+        <td>${row.pk}</td>
+        <td>${row.currencyId === null ? "—" : String(row.currencyId)}</td>
+        <td>${esc(row.symbol)}</td>
+        <td>${esc(row.name)}</td>
+        <td>${row.currencyId === null ? "Draft" : "Active"}</td>
+        <td><a href="/network-currency/currencies/${row.pk}/" class="btn btn-sm btn-info">مشاهده</a></td>
+      </tr>`,
+    )
+    .join("");
+  return `<html><body><table>
+    <thead><tr><th>ردیف</th><th>شناسه ارز</th><th>نماد</th><th>نام</th><th>وضعیت</th><th>عملیات</th></tr></thead>
+    <tbody>${body}</tbody>
+  </table></body></html>`;
 }
 
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
