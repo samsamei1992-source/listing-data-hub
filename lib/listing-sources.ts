@@ -27,6 +27,8 @@ export const LISTING_SOURCE: Record<string, string> = {
   "Tabdeal|spot": "Tabdeal spot",
   "Tabdeal|futures": "Tabdeal futures",
   "Tabdeal|alpha": "Tabdeal alpha",
+  "Tabdeal|margin": "Tabdeal margin",
+  "Tabdeal|convert": "Tabdeal convert",
 };
 
 export function listingSourceName(exchange: string, market: string): string | null {

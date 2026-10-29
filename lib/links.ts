@@ -142,5 +142,11 @@ export function marketUrl(exchange: string, market: string, input: LinkInput): s
   if (exchange === "Tabdeal" && market === "alpha") {
     return "https://tabdeal.org/tdex";
   }
+  if (exchange === "Tabdeal" && market === "margin") {
+    return "https://tabdeal.org/margin";
+  }
+  if (exchange === "Tabdeal" && market === "convert") {
+    return "https://tabdeal.org/swap";
+  }
   return null;
 }

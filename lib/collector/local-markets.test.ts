@@ -5,6 +5,8 @@ import {
   bitpinConvertRows,
   bitpinMarginRows,
   nobitexMarginRows,
+  tabdealConvertRows,
+  tabdealMarginRows,
   tdexRows,
   wallexMarginRows,
 } from "./local-markets";
@@ -74,6 +76,63 @@ test("bitpin convert keeps otc markets and the order-book quote turnover", () =>
   assert.equal(rows.length, 1);
   assert.equal(rows[0]?.market, "convert");
   assert.equal(rows[0]?.volumeQuote, 1000);
+});
+
+test("tabdeal margin keeps the published pair and leverage", () => {
+  const rows = tabdealMarginRows(
+    [
+      {
+        pair: { symbol: "BTC_USDT", symbol_fa: "بیت کوین-تتر" },
+        leverage: "10",
+        first_currency_config: { currency: { symbol: "BTC" } },
+        second_currency_config: { currency: { symbol: "USDT" } },
+      },
+      {
+        pair: { symbol: "USDT_IRT" },
+        leverage: "5",
+        first_currency_config: { currency: { symbol: "USDT" } },
+        second_currency_config: { currency: { symbol: "IRT" } },
+      },
+      { pair: { symbol: "NO_PAIR" }, leverage: "3" },
+    ],
+    when,
+  );
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0]?.exchange, "Tabdeal");
+  assert.equal(rows[0]?.market, "margin");
+  assert.equal(rows[0]?.symbol, "BTC_USDT");
+  assert.equal(rows[0]?.base, "BTC");
+  assert.equal(rows[0]?.quote, "USDT");
+  assert.equal(rows[0]?.maxLeverage, 10);
+  assert.equal(rows[1]?.maxLeverage, 5);
+});
+
+test("tabdeal convert follows the swap genre graph and the forbidden list", () => {
+  const payload = {
+    currencies: [
+      { symbol: "BTC", genre: "COIN", active: true, swappable: true, show_for_swap: true },
+      { symbol: "USDT", genre: "USDT", active: true, swappable: true, show_for_swap: true },
+      { symbol: "IRT", genre: "IRT", active: true, swappable: true, show_for_swap: true },
+      { symbol: "DEAD", genre: "COIN", active: false, swappable: true, show_for_swap: true },
+      { symbol: "USTC", genre: "COIN", active: true, swappable: true, show_for_swap: true },
+      { symbol: "LUNA", genre: "LUNA", active: true, swappable: true, show_for_swap: true },
+    ],
+    pairs_as_dict: {
+      IRT: ["COIN"],
+      USDT: ["COIN", "LUNA"],
+      COIN: ["USDT", "IRT"],
+      LUNA: ["USDT"],
+    },
+    forbidden_swaps: [
+      { from_currency: null, to_currency: { symbol: "USTC" } },
+      { from_currency: { symbol: "USDT" }, to_currency: { symbol: "IRT" } },
+    ],
+  };
+  const rows = tabdealConvertRows(payload, when);
+  const symbols = rows.map((row) => row.symbol).sort();
+  assert.deepEqual(symbols, ["BTC_IRT", "BTC_USDT", "LUNA_USDT"]);
+  assert.ok(rows.every((row) => row.market === "convert" && row.exchange === "Tabdeal"));
+  assert.equal(rows[0]?.volumeQuote, null);
 });
 
 test("tdex is tabdeal alpha, one row per base asset", () => {

@@ -11,7 +11,8 @@ As the PM deciding what Alpha should list, I want margin (تعهدی, leveraged 
 - Wallex, Bitpin, and Nobitex margin catalogs are collected from the public endpoints below, with max leverage when the payload has it.
 - Bitpin convert is collected as market `convert` from the public OTC market list.
 - Tabdeal Tdex is collected as market `alpha` and labeled Tdex / تی‌دکس in the UI.
-- The existing Tabdeal `fapi` source stays `futures`. Tabdeal’s own docs title that endpoint اهرم حرفه‌ای and place isolated margin (`margin/allAssets`, authenticated) in a different section. The UI subtitles that column اهرم حرفه‌ای.
+- The existing Tabdeal `fapi` source stays `futures`. Tabdeal’s own docs title that endpoint اهرم حرفه‌ای. The UI subtitles that column اهرم حرفه‌ای.
+- Tabdeal اهرم کلاسیک is market `margin`, subtitled اهرم کلاسیک. Tabdeal خرید آسان is market `convert`, subtitled خرید آسان.
 - These calls stay inside the existing listing cron. Each is one public GET, run in parallel with the other sources, under the same 60 second cap.
 
 ## Design
@@ -31,6 +32,8 @@ Desk column headers:
 | Wallex, Bitpin, Nobitex | margin | margin · تعهدی |
 | Tabdeal | futures | futures · اهرم حرفه‌ای |
 | Tabdeal | alpha | Tdex · تی‌دکس |
+| Tabdeal | margin | margin · اهرم کلاسیک |
+| Tabdeal | convert | convert · خرید آسان |
 
 Overview column order: spot, futures, margin, alpha, convert. The Margin header carries تعهدی. The Tabdeal futures and Tdex cells repeat their product name.
 
@@ -44,6 +47,8 @@ Overview column order: spot, futures, margin, alpha, convert. The Margin header 
 | Bitpin convert | `GET https://api.bitpin.ir/v5/mkt/markets/?limit=2000` | Markets with `otc_tradable`. Quote turnover is `order_book_info.value` when present. `volume_24h` is present but not used: for BTC/IRT it implies an impossible base turnover. |
 | Tabdeal Tdex | `GET https://api1.tabdeal.org/r/swap/dex_swap_prices/` | Keys are the base assets ETH, BNB, and S. Each entry is one token. Inactive pairs are skipped. No volume. |
 | Tabdeal اهرم حرفه‌ای | `GET https://api1.tabdeal.org/r/fapi/v1/exchangeInfo` | Already collected. USDT pairs, no expiry, Binance-futures shape. Stays `futures`. |
+| Tabdeal اهرم کلاسیک | `GET https://api-web.tabdeal.org/margin/isolated-margin-config/` | The swap page's sibling call `fetchIsolatedMarginConfig`. `pair.symbol`, base and quote currencies, `leverage`. No volume. |
+| Tabdeal خرید آسان | `GET https://api-web.tabdeal.org/swap/currencies/v2/` | `fetchSwapCurrenciesInfo`. A coin against IRT or USDT when `pairs_as_dict` allows that quote to pay for the coin. Forbidden destinations are skipped. No volume. |
 
 ### Deep links
 
@@ -58,4 +63,4 @@ Overview column order: spot, futures, margin, alpha, convert. The Margin header 
 
 ### Not collected
 
-Tabdeal isolated margin (`GET /api/v1/margin/allAssets`) requires a trade signature. It is a different product from اهرم حرفه‌ای and is not guessed into the margin column.
+`GET https://api1.tabdeal.org/api/v1/margin/allAssets` is a signed account call (`TRADE`), not the market list. اهرم آسان (`/special_leverage/markets/`, `/special-margin/currencies/`) is a different product from اهرم کلاسیک and is not stored as margin.

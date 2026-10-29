@@ -260,7 +260,7 @@ Seed these from code, not from a guess about venue metadata.
 
 `exchange` — one row per `EXCHANGES` entry in `lib/columns.ts`. `code` is the lowercase name (`binance`). `name` is the stored text (`Binance`). Tier 1 → `tier1`, tier 2 → `tier2`, tier 3 → `local` (`tierLabel` already calls tier 3 "Local"). `country` and `website_url` stay null.
 
-`market` — one row per `COLUMNS` entry. `type` is the market string. `local_name` comes from `marketLabel`: margin → `تعهدی`, Tabdeal futures → `اهرم حرفه‌ای`, Tabdeal alpha → `Tdex`. Every other market has null `local_name`. `url_pattern` is the pattern behind `marketUrl` in `lib/links.ts`: `{BASE}` and `{QUOTE}` (and `{chain}` / `{contract}` for Binance alpha) stand in for the pair, with the same default quote and the same lower-case or upper-case the function uses. A market where `marketUrl` returns null, including Nobitex convert, Wallex margin, Wallex convert, and Tabdeal convert, keeps `url_pattern` null. Fixed pages are stored as written: Nobitex margin `https://nobitex.ir/margin`, Tabdeal alpha `https://tabdeal.org/tdex`.
+`market` — one row per `COLUMNS` entry. `type` is the market string. `local_name` comes from `marketLabel`: margin → `تعهدی`, except Tabdeal margin → `اهرم کلاسیک` and Tabdeal convert → `خرید آسان`. Tabdeal futures → `اهرم حرفه‌ای`, Tabdeal alpha → `Tdex`. Every other market has null `local_name`. `url_pattern` is the pattern behind `marketUrl` in `lib/links.ts`: `{BASE}` and `{QUOTE}` (and `{chain}` / `{contract}` for Binance alpha) stand in for the pair, with the same default quote and the same lower-case or upper-case the function uses. A market where `marketUrl` returns null, including Nobitex convert, Wallex margin, and Wallex convert, keeps `url_pattern` null. Fixed pages are stored as written: Nobitex margin `https://nobitex.ir/margin`, Tabdeal alpha `https://tabdeal.org/tdex`, Tabdeal margin `https://tabdeal.org/margin`, Tabdeal convert `https://tabdeal.org/swap`.
 
 `chain` — display name to id:
 
@@ -447,7 +447,7 @@ After the catalog rows, each asset that already had a contract or a listing, has
 | `Nobitex content` | `nobitex-content-api` |
 | `Wallex spot`, `Wallex margin`, `Wallex convert` | `wallex` |
 | `Bitpin spot`, `Bitpin margin`, `Bitpin convert` | `bitpin` |
-| `Tabdeal spot`, `Tabdeal futures`, `Tabdeal alpha`, `Tabdeal convert` | `tabdeal` |
+| `Tabdeal spot`, `Tabdeal futures`, `Tabdeal alpha`, `Tabdeal margin`, `Tabdeal convert` | `tabdeal` |
 | `Binance Alpha contracts` | `binance-alpha` |
 | `Gate currencies` | `gate` |
 | `Bitget coins` | `bitget` |

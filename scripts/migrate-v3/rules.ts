@@ -262,6 +262,7 @@ const LABEL_SOURCE: Record<string, string> = {
   "Tabdeal spot": "tabdeal",
   "Tabdeal futures": "tabdeal",
   "Tabdeal alpha": "tabdeal",
+  "Tabdeal margin": "tabdeal",
   "Tabdeal convert": "tabdeal",
   "Binance Alpha contracts": "binance-alpha",
   "Gate currencies": "gate",

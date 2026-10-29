@@ -56,7 +56,7 @@ export function CoverageStrip({ row }: { row: TokenRow }) {
       {COVERAGE_GROUPS.map((group) => (
         <div key={group.id} className="flex gap-1.5 border-l border-border/80 pl-2 first:border-l-0 first:pl-0">
           {group.exchanges.map((exchange) => (
-            <div key={exchange} className="flex w-8 flex-col items-center gap-0.5">
+            <div key={exchange} className="flex w-max min-w-8 flex-col items-center gap-0.5">
               <span className="text-[9px] leading-none tracking-wide text-muted-foreground uppercase">
                 {exchangeAbbrev(exchange)}
               </span>

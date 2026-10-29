@@ -42,6 +42,8 @@ Checked with GET and a browser user agent on 18 Oct 2026. “Stay” means the f
 | Tabdeal | spot | `https://tabdeal.org/panel/trade/{BASE}_{QUOTE}` | 200 |
 | Tabdeal | futures | `https://tabdeal.org/panel/futures/{BASE}{QUOTE}` | 200. This is اهرم حرفه‌ای, not margin. |
 | Tabdeal | alpha | `https://tabdeal.org/tdex` | 200. One Tdex page, not one URL per token. |
+| Tabdeal | margin | `https://tabdeal.org/margin` | 200. One اهرم کلاسیک page, not one URL per pair. |
+| Tabdeal | convert | `https://tabdeal.org/swap` | 200. One خرید آسان page. |
 
 Quote defaults: USDT on international books, TMN on Wallex, IRT on Bitpin and Tabdeal spot, RLS on Nobitex when the cell has no quote. The cell’s own quote wins when the collector stored one.
 
