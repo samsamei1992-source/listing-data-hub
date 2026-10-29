@@ -75,7 +75,7 @@ curl -H "Authorization: Bearer $CRON_SECRET" http://127.0.0.1:43123/api/cron
 Tests:
 
 ```bash
-npx tsx --test lib/collector/normalize.test.ts lib/collector/networks.test.ts lib/collector/decimals.test.ts lib/collector/local-markets.test.ts lib/filter.test.ts lib/links.test.ts lib/db.test.ts lib/announcements/classify.test.ts lib/logos/logos.test.ts lib/alpha/text.test.ts
+npx tsx --test lib/collector/normalize.test.ts lib/collector/networks.test.ts lib/collector/decimals.test.ts lib/collector/local-markets.test.ts lib/filter.test.ts lib/links.test.ts lib/db.test.ts lib/announcements/classify.test.ts lib/logos/logos.test.ts lib/alpha/text.test.ts lib/alpha/bundle.test.ts
 ```
 
 ## Vercel

@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useEffect, useState } from "react";
 
+import { ListingBundleForm, downloadListingBundle } from "@/components/listing-bundle-form";
 import { SiteNav } from "@/components/site-nav";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -50,6 +51,8 @@ export function AlphaChecklist() {
   const [loading, setLoading] = useState(Boolean(selectionId));
   const [busy, setBusy] = useState<"run" | "reset" | null>(null);
   const [progress, setProgress] = useState("");
+  const [bundleReasons, setBundleReasons] = useState<string[]>([]);
+  const [bundleError, setBundleError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!selectionId) return;
@@ -132,6 +135,21 @@ export function AlphaChecklist() {
           >
             Download CSV
           </Button>
+          <Button
+            type="button"
+            variant="outline"
+            data-testid="listing-bundle-download"
+            disabled={!selectionId}
+            onClick={() => {
+              if (!selectionId) return;
+              void downloadListingBundle(selectionId).then((result) => {
+                setBundleReasons(result.reasons);
+                setBundleError(result.error ?? null);
+              });
+            }}
+          >
+            Download listing bundle
+          </Button>
         </div>
       </header>
 
@@ -146,6 +164,8 @@ export function AlphaChecklist() {
           {error}
         </p>
       ) : null}
+      {selectionId ? <ListingBundleForm selectionId={selectionId} reasons={bundleReasons} /> : null}
+      {bundleError ? <p className="text-sm text-destructive">{bundleError}</p> : null}
       {data ? (
         <div className="grid gap-3">
           <p className="text-sm" data-testid="alpha-summary">

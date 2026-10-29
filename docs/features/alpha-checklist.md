@@ -126,4 +126,10 @@ Then `onchain_symbol`, `exchange_name`, `checked_at`.
 
 ### Desk
 
-The selection bar links to `/alpha?sel=<id>`. The page has its own empty state when `sel` is missing, a loading state, an error state, Run checks, Recheck, and Download CSV. Links from a row go to the chain explorer, DexScreener’s token page, the Kyber swap page for that chain, and the Rango app. Rango does not document a stable per-token URL that this desk verified, so that link is the app home.
+The selection bar links to `/alpha?sel=<id>`. The page has its own empty state when `sel` is missing, a loading state, an error state, Run checks, Recheck, Download CSV, and Download listing bundle.
+
+### Listing bundle
+
+`GET /api/alpha/bundle?sel=` returns a ZIP: `manifest.yaml` (listing-cli schema), `crypto/<symbol>.png` and `.svg` when an SVG exists, and `desk-review.json` for flags and DEX checks. The CSV route is unchanged. The form on the page stores per-selection defaults and per-token ucid (CoinMarketCap ID) in `v3.app_setting` (`listing_bundle:<id>`). The chain id → admin network symbol map is the same table under `listing_chain_map` and starts empty. A 409 lists every reason the bundle was refused. No new migration: `ensureSchema` already creates `app_setting`.
+
+Links from a row go to the chain explorer, DexScreener’s token page, the Kyber swap page for that chain, and the Rango app. Rango does not document a stable per-token URL that this desk verified, so that link is the app home.
