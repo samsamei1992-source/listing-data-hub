@@ -2,6 +2,8 @@
 
 Listing Desk is a cross-exchange map of where a token trades. A TypeScript collector takes a daily snapshot of public markets. A Next.js site shows one row per token, a column per exchange and market, and a filter that combines conditions with AND.
 
+Standalone CLI (separate package, not part of this Next.js app): [listing-cli/README.md](listing-cli/README.md).
+
 Markets covered: spot, USDT-margined futures (Bybit linear is stored as `futures`), margin (leveraged spot borrowing, Persian تعهدی — not futures), Binance Alpha, Bybit Alpha, Tabdeal Tdex (stored as `alpha`), and convert/OTC where a public catalog exists.
 
 ## Exchanges

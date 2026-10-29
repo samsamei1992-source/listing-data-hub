@@ -1,0 +1,31 @@
+# One manifest per listing batch. Paths under logo: are relative to this file.
+batch: 2026-10-example
+tokens:
+  - symbol: DemoAlpha          # lowercased to "demoalpha"; must match ^[a-z0-9_]+$
+    name: Demo Alpha
+    chain: ethereum
+    contractAddress: "0x0000000000000000000000000000000000000001"
+    decimals: 18
+    logo:
+      png: logos/demoalpha.png   # 256x256, < 150 KB
+      svg: logos/demoalpha.svg   # needs viewBox; no script/on*/foreignObject/external refs
+  - symbol: demobeta
+    name: Demo Beta
+    chain: bsc
+    contractAddress: "0x0000000000000000000000000000000000000002"
+    decimals: 8
+    logo:
+      png: logos/demobeta.png
+      svg: logos/demobeta.svg
+  - symbol: eth                # already in the CDN repo -> skipped, never overwritten
+    name: Ether
+    chain: ethereum
+    decimals: 18
+    logo:
+      png: logos/eth.png
+      svg: logos/eth.svg
+
+# TODO(market step): shape not defined until the market API spec is available.
+# markets: []
+# TODO(translation step): shape not defined until the translation API spec is available.
+# translations: {}

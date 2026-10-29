@@ -1,0 +1,32 @@
+# Market batch for `listing-cli market`. ALL IDS BELOW ARE PLACEHOLDERS (9990xx): replace them with
+# the real currency ids (from the admin "Base Currency" dropdown) and alpha token ids before running.
+batch: example-markets
+
+# Merged into every market below; a field set on a market wins. The tool itself defaults nothing:
+# every field must be set either here or on the market.
+market_defaults:
+  quote_currency: 999001        # PLACEHOLDER quote currency id
+  status: available             # available | unavailable | delisted
+  side: both                    # both | buy_only | sell_only | closed
+  is_prelaunch: false
+  default_slippage_pct: 1       # 0.1 .. 30, at most 4 decimals
+
+markets:
+  # base_token as an alpha token id
+  - base_currency: 999101       # PLACEHOLDER
+    base_token: 999201          # PLACEHOLDER alpha token id
+  # base_token looked up by contract (exact match; EVM addresses compared case-insensitively).
+  # network / native_currency narrow the match when the contract exists on several networks.
+  - base_currency: 999102       # PLACEHOLDER
+    base_token:
+      contract_address: "0x0000000000000000000000000000000000000000"   # PLACEHOLDER
+      network: Ethereum
+    side: buy_only
+  # quote_contract_address is required when the token's native_currency != quote_currency,
+  # and must be left out when they are equal (the server would drop it).
+  - base_currency: 999103       # PLACEHOLDER
+    quote_currency: 999002      # PLACEHOLDER
+    base_token: 999202          # PLACEHOLDER
+    quote_contract_address: "0x1111111111111111111111111111111111111111"   # PLACEHOLDER
+    is_prelaunch: true
+    default_slippage_pct: 2.5
