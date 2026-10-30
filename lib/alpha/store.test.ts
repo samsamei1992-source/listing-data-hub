@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { insertDexCheckSql } from "./store";
+import { insertDexCheckSql, removeOrphanCheckKeySql, sqlBindCount } from "./store";
 
 function selectListPlaceholders(sql: string): string[] {
   const match = sql.match(/\bSELECT\b([\s\S]*?)\bFROM\b/i);
@@ -25,4 +25,13 @@ test("dex_check insert select list casts every placeholder", () => {
 test("dex_check insert keeps run_id and data_source code typed in WHERE", () => {
   assert.match(insertDexCheckSql, /\$2::bigint/);
   assert.match(insertDexCheckSql, /WHERE s\.code = \$15::text/);
+});
+
+test("dex_check insert bind count matches insertDex parameters", () => {
+  assert.equal(sqlBindCount(insertDexCheckSql), 15);
+});
+
+test("orphan check key removal uses a single typed bind", () => {
+  assert.equal(sqlBindCount(removeOrphanCheckKeySql), 1);
+  assert.match(removeOrphanCheckKeySql, /value - \$1::text/);
 });

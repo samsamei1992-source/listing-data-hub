@@ -560,6 +560,28 @@ export const insertDexCheckSql = `
    WHERE s.code = $15::text
 `;
 
+export const removeOrphanCheckKeySql = `
+  UPDATE v3.app_setting
+  SET value = value - $1::text, updated_at = NOW()
+  WHERE key = 'alpha_orphan_check' AND jsonb_typeof(value) = 'object'
+`;
+
+/** Highest $n in sql; throws when any $1..$n is missing (Postgres then cannot type skipped slots). */
+export function sqlBindCount(sql: string): number {
+  const indices = new Set<number>();
+  for (const match of sql.matchAll(/\$(\d+)/g)) {
+    indices.add(Number(match[1]));
+  }
+  if (!indices.size) return 0;
+  const max = Math.max(...indices);
+  for (let i = 1; i <= max; i++) {
+    if (!indices.has(i)) {
+      throw new Error(`SQL uses $${max} but never references $${i}`);
+    }
+  }
+  return max;
+}
+
 async function insertDex(
   client: import("pg").PoolClient,
   contractId: string,
@@ -699,12 +721,7 @@ async function saveCheck(row: ContractRow, saved: SavedCheck): Promise<void> {
        WHERE id = $1::bigint`,
       [contractId, saved.onchainName, saved.onchainSymbol, saved.nameNote],
     );
-    await client.query(
-      `UPDATE v3.app_setting
-       SET value = value - $2, updated_at = NOW()
-       WHERE key = 'alpha_orphan_check' AND jsonb_typeof(value) = 'object'`,
-      [key],
-    );
+    await client.query(removeOrphanCheckKeySql, [key]);
     await client.query("COMMIT");
   } catch (error) {
     await client.query("ROLLBACK");
