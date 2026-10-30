@@ -47,7 +47,7 @@ export const BaseTokenRefSchema = z.union([
 
 // AlphaMarket.default_slippage_pct: DecimalField(max_digits=6, decimal_places=4), validators 0.1..30.
 // The create view does not run those validators, so they are enforced here.
-const slippage = z
+export const slippageSchema = z
   .number()
   .min(0.1, "default_slippage_pct must be >= 0.1")
   .max(30, "default_slippage_pct must be <= 30")
@@ -57,14 +57,14 @@ const slippage = z
  * Admin currency id, or a currency symbol resolved by the market step against the network_currency
  * list (`currencies/?search=`). A digit-only string is refused so a quoted id is never read as a symbol.
  */
-const currencySymbol = z
+export const currencySymbolSchema = z
   .string()
   .max(255, "must be at most 255 characters")
   .refine((s) => s.length > 0, "must not be empty")
   .refine((s) => !/[\r\n]/.test(s), "must be a single line")
   .refine((s) => s === s.trim(), "must not start or end with spaces")
   .refine((s) => !/^\d+$/.test(s), "write a currency id as a number, not a string");
-export const CurrencyRefSchema = z.union([id, currencySymbol], {
+export const CurrencyRefSchema = z.union([id, currencySymbolSchema], {
   error: "must be a currency id (number) or a currency symbol (string)",
 });
 export type CurrencyRef = z.infer<typeof CurrencyRefSchema>;
@@ -76,7 +76,7 @@ const marketFields = {
   status: z.enum(Object.keys(MARKET_STATUS) as [keyof typeof MARKET_STATUS]),
   side: z.enum(Object.keys(MARKET_SIDE) as [keyof typeof MARKET_SIDE]),
   is_prelaunch: z.boolean(),
-  default_slippage_pct: slippage,
+  default_slippage_pct: slippageSchema,
   quote_contract_address: z.string().trim().min(1).optional(),
 };
 export const MarketSchema = z.strictObject(marketFields);
@@ -89,16 +89,16 @@ export type BaseTokenRef = z.infer<typeof BaseTokenRefSchema>;
 // Fields checked against the network_currency source (/workspace/nc-src/network_currency):
 // back_office/forms.py:28-54 (CurrencyForm), :72-123 (NetworkCurrencyForm), models/currency.py:6-28,
 // models/network_currency.py:9-72, models/network.py:6-36.
-const SMALLINT = z.number().int("must be an integer").min(-32768).max(32767); // Django SmallIntegerField
-const INT32 = z.number().int("must be an integer").min(-2147483648).max(2147483647); // Django IntegerField
+export const SMALLINT = z.number().int("must be an integer").min(-32768).max(32767); // Django SmallIntegerField
+export const INT32 = z.number().int("must be an integer").min(-2147483648).max(2147483647); // Django IntegerField
 
 /** Single-line text, at most 255 characters, no leading/trailing spaces (we never trim silently). */
-const text255 = z
+export const text255 = z
   .string()
   .max(255, "must be at most 255 characters")
   .refine((s) => !/[\r\n]/.test(s), "must be a single line")
   .refine((s) => s === s.trim(), "must not start or end with spaces");
-const requiredText = text255.refine((s) => s.length > 0, "must not be empty");
+export const requiredText = text255.refine((s) => s.length > 0, "must not be empty");
 
 /**
  * Decimal amount as a string, checked like Django's DecimalValidator with max_digits=23 and
@@ -116,7 +116,7 @@ export function decimalProblem(s: string): string | undefined {
   if (digits - decimals > 13) return "has more than 13 digits before the decimal point";
   return undefined;
 }
-const decimalString = z
+export const decimalString = z
   .string({ error: "must be a quoted decimal string, e.g. \"0.1\" (quote it in YAML)" })
   .superRefine((s, ctx) => {
     const p = decimalProblem(s);
@@ -139,10 +139,13 @@ export function compareDecimal(a: string, b: string): number {
  * POST by an exact, unique match on the admin network list. Digit-only strings are refused so a quoted
  * pk is never mistaken for a symbol.
  */
-const networkRef = z.union([id, requiredText.refine((s) => !/^\d+$/.test(s), "write a Network pk as a number, not a string")], {
+export const networkRef = z.union([id, requiredText.refine((s) => !/^\d+$/.test(s), "write a Network pk as a number, not a string")], {
   error: "must be a Network pk (number) or a Network symbol (string)",
 });
 export type NetworkRef = number | string;
+
+/** Link decimals: an integer from 0 through 36. */
+export const linkDecimalsSchema = z.number().int("must be an integer").min(0, "must be 0..36").max(36, "must be 0..36");
 
 const currencyFields = {
   symbol: requiredText, // kept as written: the server does no case normalisation
@@ -160,7 +163,7 @@ const linkFields = {
   withdraw_min: decimalString,
   // models/network_currency.py:51 is SmallIntegerField(null=True) without blank, so the form requires
   // it; the 0..36 range is this tool's own guard (from the brief), not a server rule.
-  decimals: z.number().int("must be an integer").min(0, "must be 0..36").max(36, "must be 0..36"),
+  decimals: linkDecimalsSchema,
   // Required here even though the form allows blank: "" (native coin) must be a deliberate choice,
   // because it is part of the key used to detect an existing link. Case-sensitive.
   contract_address: text255,

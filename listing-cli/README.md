@@ -36,8 +36,58 @@ npx tsx src/cli.ts logo -m examples/batch.example.yaml --cdn-repo ~/src/cdn --ou
 cp -n ./out/cdn-mr/crypto/* ~/src/cdn/crypto/ && cd ~/src/cdn && git checkout -b add-logos && git add crypto && git commit
 ```
 
-Options: `-m/--manifest <file>` (.yaml, .yml or .json, required), `--cdn-repo <path>` (required for
-logo), `--out <dir>` (default `./out/cdn-mr`), `--apply`.
+Options: exactly one of `-m/--manifest <file>` (.yaml, .yml or .json) or `--batch <folder>`,
+`--cdn-repo <path>` (required for logo), `--out <dir>` (default `./out/cdn-mr`), `--apply`.
+
+## Batch folder
+
+This is the recommended input. `currency`, `market`, `logo`, and `all` accept `--batch <folder>` instead of `--manifest`. Dry-run is still the default.
+
+```text
+my-batch/
+  tokens.csv
+  settings.yaml
+  logos/<lowercase symbol>.png    # optional <lowercase symbol>.svg
+```
+
+`tokens.csv` is UTF-8, with or without a BOM. The header is required. One row is one token on one network. The same symbol on several rows becomes one currency with one network link per row. Quoted fields are supported, so names and Persian text can contain commas.
+
+| column | required | meaning |
+| --- | --- | --- |
+| `symbol` | yes | Currency symbol, kept as written. The logo file uses the lowercased form, which must match `^[a-z0-9_]+$`. |
+| `name` | yes | Currency name. |
+| `network` | yes | Admin Network symbol. The currency step resolves it on the network list. The same text is sent as the market `base_token.network`. |
+| `contract_address` | yes | Required. A blank cell is rejected: native coins are out of scope. |
+| `decimals` | yes | Integer 0..36. |
+| `ucid` | yes | CoinMarketCap id (int32). |
+| `fa_name`, `fa_symbol` | yes | Persian name and symbol. Stored on `translations.fa` and not sent (the translation step is still a stub). |
+| `quote` | no | Quote currency symbol for the market. Falls back to `settings.yaml` `quote`. |
+
+Any other column must be a settings leaf or a per-row field: `display_precision`, `scale`, `binance_symbol`, `default_network`, the network-link fees, checkboxes, `alias`, and the optional link amounts, plus `status`, `side`, `is_prelaunch`, `default_slippage_pct`, `quote_contract_address`. An unknown column fails the batch. A cell overrides that field for the row; an empty cell leaves the setting in place. `name`, `ucid`, `display_precision`, `scale`, `fa_name`, `fa_symbol`, `binance_symbol`, and `default_network` must be the same on every row of a symbol. `binance_symbol` and `default_network` are columns only; they are not keys in `settings.yaml`.
+
+One market is emitted per symbol and quote. Its base token is the first row of that quote, or the row whose `network` equals `default_network` when that column is set. The logo step still writes `crypto/<symbol>.png` (and `.svg` when present) and never overwrites the CDN checkout.
+
+```yaml
+quote: USDT
+currency: { display_precision: -2, scale: 0 }
+network_link:
+  withdraw_fee: "0.1"
+  withdraw_min: "1"
+  withdraw_max: "1000000"
+  deposit_enabled: true
+  withdraw_enabled: true
+  high_volume_withdraw_enabled: false
+  withdraw_gateway_enabled: false
+market: { status: available, side: both, is_prelaunch: false, default_slippage_pct: 1 }
+```
+
+Unknown keys in `settings.yaml` fail. See `examples/batch-folder/` (every id, network, and fee there is an example).
+
+```sh
+npx tsx src/cli.ts logo --batch examples/batch-folder --cdn-repo ~/src/cdn --out ./out/cdn-mr
+npx tsx src/cli.ts currency --batch my-batch
+npx tsx src/cli.ts market --batch my-batch --apply
+```
 
 Exit codes: `0` means OK, `1` means one or more tokens failed or the manifest is invalid, and `2`
 means a usage error or a step that is not implemented.

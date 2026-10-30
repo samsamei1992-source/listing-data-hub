@@ -1,0 +1,18 @@
+# Example values only. Replace quote, fees, and ids before --apply.
+quote: USDT
+currency:
+  display_precision: -2 # example: two decimal places
+  scale: 0 # example: scale 1
+network_link:
+  withdraw_fee: "0.1" # example
+  withdraw_min: "1" # example
+  withdraw_max: "1000000" # example
+  deposit_enabled: true
+  withdraw_enabled: true
+  high_volume_withdraw_enabled: false
+  withdraw_gateway_enabled: false
+market:
+  status: available
+  side: both
+  is_prelaunch: false
+  default_slippage_pct: 1
