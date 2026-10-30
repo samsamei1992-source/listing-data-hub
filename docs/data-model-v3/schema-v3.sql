@@ -12,7 +12,7 @@ CREATE TYPE date_origin        AS ENUM ('exchange','first_seen','exchange_api');
 CREATE TYPE contract_status    AS ENUM ('unverified','verified','ambiguous','symbol_mismatch','invalid');
 CREATE TYPE value_origin       AS ENUM ('exchange','generated','manual');
 CREATE TYPE logo_variant       AS ENUM ('png','svg','png_black');
-CREATE TYPE logo_status        AS ENUM ('found','missing','ambiguous');
+CREATE TYPE logo_status        AS ENUM ('found','missing','ambiguous','skipped');
 CREATE TYPE contract_kind      AS ENUM ('native','token');
 CREATE TYPE review_status     AS ENUM ('open','resolved','ignored');
 CREATE TYPE ann_category       AS ENUM ('delisting','rebrand','market_condition','listing','other');

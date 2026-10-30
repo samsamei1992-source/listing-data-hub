@@ -9,6 +9,8 @@ import { chooseContracts } from "./contracts";
 import { cdnSymbol, lookupCdn } from "./inventory";
 import { toPng256 } from "./image";
 import { toManifestCsv, type ManifestRow } from "./manifest";
+import { isPredictionMarket, isStockPerp, logoFailureAction, planLogoLookup, soleResolvedAddress } from "./policy";
+import { manualLogoRows } from "./review";
 import { normalizeSvg } from "./svg";
 import { zipSync, strToU8 } from "fflate";
 
@@ -99,7 +101,7 @@ test("manifest and zip use the cdn layout", () => {
   const csv = toManifestCsv(rows);
   assert.equal(
     csv.split("\n")[0],
-    "symbol,name,png_path,svg_path,source_url,status,contract_address,chain,decimals",
+    "symbol,name,png_path,svg_path,source_url,status,logo_status,contract_address,chain,decimals",
   );
   assert.match(csv, /"Example, Coin"/);
   assert.equal(csv.trimEnd().split("\n")[1]?.endsWith(","), true);
@@ -109,4 +111,64 @@ test("manifest and zip use the cdn layout", () => {
   });
   const opened = unzipSync(zipped);
   assert.deepEqual(Object.keys(opened).sort(), ["crypto/example.png", "logos.csv"]);
+  assert.match(csv, /,found,found,/);
+});
+
+test("a rate limit is retried and a prediction market is skipped", () => {
+  assert.equal(logoFailureAction(new Error("HTTP 429 from https://api.coingecko.com")), "retry");
+  assert.equal(logoFailureAction(new Error("HTTP 503 from https://api.coingecko.com")), "retry");
+  assert.equal(logoFailureAction(new Error("HTTP 404 from https://api.coingecko.com")), "missing");
+  assert.equal(isPredictionMarket("~~TRUMPYES"), true);
+  assert.equal(isPredictionMarket("PEPE"), false);
+});
+
+test("an ambiguous contract stays in review unless one source names one address", () => {
+  assert.equal(
+    soleResolvedAddress([
+      { address: "0xaaa", source: "binance-alpha" },
+      { address: "0xbbb", source: "coingecko" },
+    ]),
+    null,
+  );
+  const plan = planLogoLookup({
+    symbol: "EDGE",
+    ambiguous: true,
+    contracts: [
+      { chain: "BSC", address: "0xaaa" },
+      { chain: "Ethereum", address: "0xbbb" },
+    ],
+    resolved: [
+      { address: "0xaaa", source: "binance-alpha" },
+      { address: "0xbbb", source: "coingecko" },
+    ],
+  });
+  assert.equal(plan.action, "review");
+  const resolved = planLogoLookup({
+    symbol: "EDGE",
+    ambiguous: true,
+    contracts: [
+      { chain: "BSC", address: "0xaaa" },
+      { chain: "Ethereum", address: "0xbbb" },
+    ],
+    resolved: [{ address: "0xaaa", source: "binance-alpha" }],
+  });
+  assert.deepEqual(resolved, { action: "fetch", address: "0xaaa", chain: "BSC", resolvedBy: "binance-alpha" });
+});
+
+test("a stock perp is not fetched from its token contract", () => {
+  assert.equal(isStockPerp("JPM"), true);
+  const plan = planLogoLookup({
+    symbol: "JPM",
+    ambiguous: false,
+    contracts: [{ chain: "Ethereum", address: "0xdinari" }],
+    resolved: [],
+  });
+  assert.equal(plan.action, "review");
+});
+
+test("the review seed is the manual rows and the export names logos.csv", () => {
+  const rows = manualLogoRows();
+  assert.ok(rows.length > 100);
+  assert.equal(rows.every((row) => row.nextAction.startsWith("manual:")), true);
+  assert.equal(rows.some((row) => row.symbol === "~~TRUMPYES"), false);
 });

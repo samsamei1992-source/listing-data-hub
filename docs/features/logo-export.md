@@ -57,7 +57,30 @@ Bybit’s asset host answers 403 from this network, and Bitget’s public coin l
 
 An SVG is stored only when the response is real SVG. It is not redrawn. Trust Wallet’s current tree is mostly PNG: `logo.svg` is 404 for contracts that do have `logo.png` (checked UNI, ETH, and BTC). Those tokens export as PNG only. `width` and `height` are set to 256 when the root element can take them. The official `viewBox` stays as published: changing `0 0 50 50` into `0 0 256 256` would crop the mark. Trust Wallet files that already use `0 0 256 256` stay on that canvas.
 
-The PNG is produced with `sharp`: the SVG or the raster is fitted inside 256×256, contained, on a transparent canvas, and the file keeps an alpha channel. If the only source is a raster, `svg_path` is empty and the status is still `found`.
+The PNG is produced with `sharp`: the SVG or the raster is fitted inside 256×256, contained, on a transparent canvas, and the file keeps an alpha channel. Stored files are under 150 KB. `logo_file.width_px` and `height_px` are 256. The path is `crypto/<lowercase symbol>.png`, and `.svg` when the source file is real SVG. If the only source is a raster, `svg_path` is empty and the status is still `found`.
+
+`logos.csv` also has `logo_status` (`found`, `missing`, `ambiguous`, `skipped`, or `on_cdn`). Download ZIP skips files already on the CDN unless "Include files already on the CDN" is checked. That option still needs the bytes in `v3.logo_file`; the CDN inventory alone has no image.
+
+### Fetch order
+
+Catalogs load once per run. For each token the first hit wins:
+
+1. Binance Alpha `iconUrl` matched by contract. Stock-flagged Alpha rows are ignored.
+2. Trust Wallet, including Mantle, Sonic, hyperevm, Robinhood, Sui, and the chains already used.
+3. CoinGecko by contract, from `coins/list?include_platform=true`, and only when the symbol matches exactly one id. Set `COINGECKO_API_KEY` to send `x-cg-demo-api-key`. A 429 or network error is retried and is not stored as `missing`.
+4. Binance `get-all-asset` by symbol.
+5. DexScreener, then GeckoTerminal, by contract.
+6. OKX by symbol, and only when the token has no contract.
+
+`~~` prediction markets are `skipped`. An ambiguous contract stays `ambiguous` unless one source resolves exactly one of the candidate addresses. Stock and ETF perps are not given token-contract art; they go to the review page.
+
+`GET /api/cron/logos` runs at 05:40 UTC, after listings, networks, announcements, and telegram. Each run takes the next unchecked active assets (eight, inside the 60 second cap) and the next day continues. On Sunday it also retries `missing` rows older than seven days. New listings are picked up because they have no `logo` row yet.
+
+`/logos` lists audit rows whose `next_action` starts with `manual:`. Pick the Binance Alpha icon, upload a PNG, or mark skip.
+
+`npx tsx scripts/import-cdn-logos.ts` is a dry run. `CDN_LOGO_BASE_URL=... npx tsx scripts/import-cdn-logos.ts --apply` copies CDN files into `v3.logo_file` and keeps `on_cdn`. Do not point it at production until that import is approved.
+
+Before the first skipped write on an existing database, apply `scripts/migrate-v3/logo-status-skipped.sql` (`ALTER TYPE v3.logo_status ADD VALUE IF NOT EXISTS 'skipped'`). `ensureV3` runs the same statement.
 
 The name is the Binance catalog name for that ticker when Binance lists it, including when the image itself came from Trust Wallet. If Binance has no such asset and the image came from CoinGecko, the name is the CoinGecko name. Otherwise the name is blank.
 

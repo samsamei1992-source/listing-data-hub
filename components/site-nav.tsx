@@ -7,6 +7,7 @@ const LINKS = [
   { href: "/", label: "Desk" },
   { href: "/overview", label: "Overview" },
   { href: "/announcements", label: "Announcements" },
+  { href: "/logos", label: "Logos" },
 ];
 
 export function SiteNav() {

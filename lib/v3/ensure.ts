@@ -57,6 +57,7 @@ export async function ensureV3(): Promise<void> {
   const client = await pool.connect();
   try {
     await client.query(ADDITIVE_SQL);
+    await client.query("ALTER TYPE v3.logo_status ADD VALUE IF NOT EXISTS 'skipped'");
     await seedReference(client);
     await adoptPublicCatalogs(client);
   } finally {
