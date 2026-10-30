@@ -1,0 +1,20 @@
+# Copy to config/alpha.yaml and fill in every desk chain you export from the listing desk.
+# Desk chain ids come from tokens.csv `network` (ethereum, bsc, solana, tron, base, arbitrum, optimism, polygon, avalanche, …).
+# Values must match AlphaToken.network strings in the alpha back office exactly (case-sensitive).
+networks:
+  ethereum: "<alpha-network-for-ethereum>"
+  bsc: "<alpha-network-for-bsc>"
+  solana: "<alpha-network-for-solana>"
+  tron: "<alpha-network-for-tron>"
+  base: "<alpha-network-for-base>"
+  arbitrum: "<alpha-network-for-arbitrum>"
+  optimism: "<alpha-network-for-optimism>"
+  polygon: "<alpha-network-for-polygon>"
+  avalanche: "<alpha-network-for-avalanche>"
+
+# Required for the market step. Nothing is built in; set status and side here.
+market_defaults:
+  status: available
+  side: both
+  # is_prelaunch: false
+  # default_slippage_pct: 2.5   # optional; tokens.csv settings.yaml market.default_slippage_pct wins when present

@@ -132,7 +132,7 @@ async function runCurrency(lm: LoadedManifest, opts: StepOptions): Promise<StepR
   if (failed || !opts.apply) {
     const note = failed ? "\n[not sent: batch has failures]" : "";
     for (const cp of plans) {
-      cp.result = cp.error ? fail(cp.error) : cp.existing ? skip(cp.existing) : { status: "would-create", detail: currencySummary(cp) + note };
+      cp.result = cp.error ? fail(cp.error) : cp.existing ? skip(cp.existing) : { status: "would-create", detail: currencySummary(cp, lm) + note };
       if (!failed && cp.body) log.push(`\n[dry-run] ${cp.c.symbol}: would send\n${client.describePost(NC.create, cp.body)}`);
       for (const lp of cp.links) {
         if (lp.error) lp.result = fail(lp.error);
@@ -152,7 +152,7 @@ async function runCurrency(lm: LoadedManifest, opts: StepOptions): Promise<StepR
         }
       }
     }
-    return { rows: toRows(plans), log };
+    return { rows: toRows(plans, lm), log };
   }
 
   // Phase 2: write, in manifest order, stopping at the first failure.
@@ -160,7 +160,7 @@ async function runCurrency(lm: LoadedManifest, opts: StepOptions): Promise<StepR
   const notSent = (summary: string): Result => ({ status: "would-create", detail: `${summary}\n[not sent: stopped after an earlier failure]` });
   for (const cp of plans) {
     if (cp.existing) cp.result = skip(cp.existing);
-    else if (stopped) cp.result = notSent(currencySummary(cp));
+    else if (stopped) cp.result = notSent(currencySummary(cp, lm));
     else {
       cp.result = await guarded(() => createCurrency(client, cp, (s) => log.push(s)));
       if (cp.result.status !== "created") stopped = true;
@@ -174,7 +174,7 @@ async function runCurrency(lm: LoadedManifest, opts: StepOptions): Promise<StepR
       }
     }
   }
-  return { rows: toRows(plans), log };
+  return { rows: toRows(plans, lm), log };
 }
 
 // ---- reads -------------------------------------------------------------------
@@ -491,9 +491,16 @@ const skip = (detail: string): Result => ({ status: "skipped", detail });
 function linkLabel(c: Currency, l: NetworkLink): string {
   return `${c.symbol} net=${l.network}${l.alias ? ` alias=${l.alias}` : ""}`;
 }
-function currencySummary(cp: CurPlan): string {
+function listingLines(lm: LoadedManifest, symbol: string): string {
+  const rows = lm.manifest.listing_rows?.filter((r) => r.symbol.toLowerCase() === symbol.toLowerCase()) ?? [];
+  if (!rows.length) return "";
+  return rows.map((r) => `admin network: chain=${r.desk_network} contract=${r.contract_address} decimals=${r.decimals} native quote=${r.native_quote}`).join("\n");
+}
+function currencySummary(cp: CurPlan, lm: LoadedManifest): string {
   const c = cp.c;
-  return `name="${c.name}" ucid=${c.ucid} display_precision=${c.display_precision} scale=${c.scale}${cp.defaultNet ? ` default_network=${netName(cp.defaultNet)}` : ""}`;
+  const base = `name="${c.name}" ucid=${c.ucid} display_precision=${c.display_precision} scale=${c.scale}${cp.defaultNet ? ` default_network=${netName(cp.defaultNet)}` : ""}`;
+  const extra = listingLines(lm, c.symbol);
+  return extra ? `${base}\n${extra}` : base;
 }
 function linkSummary(lp: LinkPlan): string {
   const l = lp.l;
@@ -501,10 +508,14 @@ function linkSummary(lp: LinkPlan): string {
   return `network=${lp.net ? netName(lp.net) : l.network} contract_address=${l.contract_address || "(native)"} fee=${l.withdraw_fee} min=${l.withdraw_min} max=${l.withdraw_max} decimals=${l.decimals}${on.length ? ` on: ${on.join(",")}` : ""}`;
 }
 
-function toRows(plans: CurPlan[]): Row[] {
+function toRows(plans: CurPlan[], lm: LoadedManifest): Row[] {
   const rows: Row[] = [];
   for (const cp of plans) {
-    rows.push({ token: cp.c.symbol, step: "currency", ...cp.result! });
+    const detail =
+      cp.result?.status === "skipped" && cp.existing && listingLines(lm, cp.c.symbol)
+        ? `${cp.existing}\n${listingLines(lm, cp.c.symbol)}`
+        : cp.result!.detail;
+    rows.push({ token: cp.c.symbol, step: "currency", status: cp.result!.status, detail });
     for (const lp of cp.links) rows.push({ token: lp.label, step: "network-link", ...lp.result! });
   }
   return rows;

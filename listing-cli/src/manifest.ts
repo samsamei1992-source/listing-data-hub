@@ -199,6 +199,16 @@ export const TranslationsSchema = z.strictObject({
 });
 export type Translations = z.infer<typeof TranslationsSchema>;
 
+/** Per-row desk export facts for the currency report (owner adds network links in admin by hand). */
+export const ListingRowSchema = z.strictObject({
+  symbol: requiredText,
+  desk_network: requiredText,
+  contract_address: text255,
+  decimals: linkDecimalsSchema,
+  native_quote: currencySymbolSchema,
+});
+export type ListingRow = z.infer<typeof ListingRowSchema>;
+
 /** The key that identifies a link on one currency: (network, contract_address, alias). blank == null. */
 export const linkKey = (l: { network: NetworkRef; contract_address: string; alias?: string }) =>
   JSON.stringify([l.network, l.contract_address, l.alias ?? ""]);
@@ -217,6 +227,7 @@ const RootSchema = z
     // Persian copy for the content panel. Validated and stored only: the translation step is still a stub
     // (the content-panel write API is unknown). Unknown locales and unknown fields are rejected.
     translations: TranslationsSchema.optional(),
+    listing_rows: z.array(ListingRowSchema).optional(),
   })
   .superRefine((m, ctx) => {
     if (!m.tokens && !m.markets && !m.currencies) ctx.addIssue({ code: "custom", path: [], message: "manifest needs tokens[], currencies[] or markets[]" });
@@ -233,7 +244,14 @@ const RootSchema = z
     });
   });
 
-export type Manifest = { batch?: string; tokens: Token[]; currencies: Currency[]; markets: Market[]; translations?: Translations };
+export type Manifest = {
+  batch?: string;
+  tokens: Token[];
+  currencies: Currency[];
+  markets: Market[];
+  translations?: Translations;
+  listing_rows?: ListingRow[];
+};
 export type Token = z.infer<typeof TokenSchema>;
 
 const fmtIssue = (path: PropertyKey[], msg: string) =>
@@ -267,9 +285,26 @@ export function parseManifest(raw: unknown): { manifest?: Manifest; errors: stri
   });
   const currencies = parseCurrencies(root.data, errors);
   if (errors.length) return { errors };
+  const listingRows: ListingRow[] = [];
+  (root.data.listing_rows ?? []).forEach((entry, i) => {
+    const res = ListingRowSchema.safeParse(entry);
+    if (!res.success) {
+      for (const iss of res.error.issues) errors.push(fmtIssue(["listing_rows", i, ...iss.path], iss.message));
+      return;
+    }
+    listingRows.push(res.data);
+  });
+  if (errors.length) return { errors };
   return {
     errors: [],
-    manifest: { batch: root.data.batch, tokens: root.data.tokens ?? [], currencies, markets, translations: root.data.translations },
+    manifest: {
+      batch: root.data.batch,
+      tokens: root.data.tokens ?? [],
+      currencies,
+      markets,
+      translations: root.data.translations,
+      listing_rows: listingRows.length ? listingRows : undefined,
+    },
   };
 }
 

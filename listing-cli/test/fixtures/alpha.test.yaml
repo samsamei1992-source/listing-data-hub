@@ -1,0 +1,9 @@
+# Used by listing-cli tests (LISTING_CLI_ALPHA_CONFIG). Not for production.
+networks:
+  EXAMPLE_NET: ExampleAlphaA
+  EXAMPLE_NET_B: ExampleAlphaB
+  Ethereum: Ethereum
+  Solana: Solana
+market_defaults:
+  status: available
+  side: both

@@ -44,6 +44,8 @@ type Plan = {
   body?: URLSearchParams;
   tokenNote?: string;
   error?: string;
+  /** Alpha token missing in admin; skip this market without failing the batch. */
+  unsynced?: boolean;
 };
 
 async function runMarket(lm: LoadedManifest, opts: StepOptions): Promise<StepResult> {
@@ -105,28 +107,35 @@ async function runMarket(lm: LoadedManifest, opts: StepOptions): Promise<StepRes
       continue;
     }
     try {
-      const tok = await resolveToken(client, m);
+      const deskBatch = Boolean(lm.manifest.listing_rows?.length);
+      const tok = await resolveToken(client, m, deskBatch ? plan.quoteId : undefined);
       plan.tokenNote = tok.note;
       plan.body = buildBody(admin.csrf, m, plan.baseId, plan.quoteId, tok.id, tok.native);
       if (!page.canCreate) log.push(`warning: ${plan.label}: list page shows no create form for this account (missing create permission?)`);
     } catch (e) {
-      plan.error = (e as Error).message;
+      const msg = (e as Error).message;
+      if (msg.startsWith("token not synced:")) {
+        plan.unsynced = true;
+        continue;
+      }
+      plan.error = msg;
     }
   }
 
   const rows: Row[] = [];
   const row = (p: Plan, status: Row["status"], detail: string) => rows.push({ token: p.label, step: "market", status, detail });
-  const failed = plans.some((p) => p.error);
+  const blocked = plans.some((p) => p.error);
   const toCreate = plans.filter((p) => p.body);
 
   for (const p of plans) {
     if (p.error) row(p, "failed", p.error);
+    else if (p.unsynced) row(p, "skipped", "token not synced");
     else if (p.existing) row(p, "skipped", existingDetail(p.existing));
   }
-  if (failed || !opts.apply) {
+  if (blocked || !opts.apply) {
     for (const p of toCreate) {
-      if (!failed) log.push(`\n[dry-run] ${p.label}: would send\n${client.describePost(p.body!)}`);
-      row(p, "would-create", `${summary(p)}${failed ? "\n[not sent: batch has failures]" : ""}`);
+      if (!blocked) log.push(`\n[dry-run] ${p.label}: would send\n${client.describePost(p.body!)}`);
+      row(p, "would-create", `${summary(p)}${blocked ? "\n[not sent: batch has failures]" : ""}`);
     }
     return { rows: sortLike(plans, rows), log };
   }
@@ -211,7 +220,7 @@ async function listPair(client: AdminClient, baseId: number, quoteId: number): P
 
 type Resolved = { id: number; native: number; note: string };
 
-async function resolveToken(client: AdminClient, m: Market): Promise<Resolved> {
+async function resolveToken(client: AdminClient, m: Market, quoteCurrencyId?: number): Promise<Resolved> {
   const ref = m.base_token;
   if (typeof ref === "number") {
     // AlphaTokenDetailView: GET ?id= -> {native_currency, name} or 404 {"error": "not found"}
@@ -228,14 +237,15 @@ async function resolveToken(client: AdminClient, m: Market): Promise<Resolved> {
   const results = ((parseJson(r.text, "autocomplete") as { results?: AutocompleteItem[] }).results ?? []);
   const evm = EVM_ADDRESS_RE.test(ref.contract_address);
   const same = (a: string) => (evm ? a.toLowerCase() === ref.contract_address.toLowerCase() : a === ref.contract_address);
+  const nativeFilter = ref.native_currency ?? quoteCurrencyId;
   const hits = results.filter(
     (t) =>
       same(String(t.contract_address ?? "")) &&
       (ref.network === undefined || networkOf(t)?.toLowerCase() === ref.network.toLowerCase()) &&
-      (ref.native_currency === undefined || t.native_currency === ref.native_currency),
+      (nativeFilter === undefined || t.native_currency === nativeFilter),
   );
-  const want = `contract ${ref.contract_address}${ref.network ? ` network ${ref.network}` : ""}${ref.native_currency ? ` native_currency ${ref.native_currency}` : ""}`;
-  if (!hits.length) throw new Error(`base_token: no alpha token matches ${want}`);
+  const want = `contract ${ref.contract_address}${ref.network ? ` network ${ref.network}` : ""}${nativeFilter !== undefined ? ` native_currency ${nativeFilter}` : ""}`;
+  if (!hits.length) throw new Error(`token not synced: no alpha token matches ${want}`);
   if (hits.length > 1) throw new Error(`base_token: ${hits.length} alpha tokens match ${want}: ${hits.map((h) => `"${h.text}" native_currency=${h.native_currency}`).join("; ")}; add network/native_currency`);
   const t = hits[0]!;
   if (!Number.isInteger(t.native_currency)) throw new Error(`base_token: token ${t.id} has no native_currency`);
