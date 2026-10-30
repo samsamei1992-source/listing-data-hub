@@ -48,6 +48,8 @@ CREATE TABLE IF NOT EXISTS v3.rango_token (
   fetched_at  timestamptz NOT NULL,
   PRIMARY KEY (blockchain, address)
 );
+
+ALTER TABLE v3.asset ADD COLUMN IF NOT EXISTS ucid integer CHECK (ucid IS NULL OR (ucid > 0 AND ucid <= 2147483647));
 `;
 
 /** Create schema v3 when it is missing, seed reference rows, and add tables introduced after the first load. */

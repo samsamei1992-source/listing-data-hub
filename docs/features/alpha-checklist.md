@@ -112,7 +112,7 @@ Unchecked until `checked_at` is set.
 
 `alpha_checks` stores one row per `(canonical, chain, contract_address)` with the three checks and `checked_at`. `POST /api/alpha/check` handles up to 4 rows and stops around 45 seconds, leaving the rest pending. The page loops until `pending` is zero. `reset: true` clears `checked_at` for the selection and then checks a batch, which is the recheck control.
 
-`GET /api/alpha/checklist?sel=` only reads the database and the CDN inventory. `GET /api/alpha/batch?sel=` returns the batch folder ZIP. Both call `ensureSchema` so the new tables exist on the first request after a deploy.
+`GET /api/alpha/checklist?sel=` reads the database and the CDN inventory and includes `batchReadiness` (ready/not-ready counts and reasons). `GET /api/alpha/batch?sel=` returns the batch folder ZIP for ready tokens only. Both call `ensureSchema` so schema changes apply on the first request after a deploy.
 
 ### Columns
 
@@ -120,18 +120,20 @@ Unchecked until `checked_at` is set.
 
 ### Desk
 
-The selection bar links to `/alpha?sel=<id>`. The page has its own empty state when `sel` is missing, a loading state, an error state, Run checks, Recheck, and Download batch folder.
+The selection bar links to `/alpha?sel=<id>`. The page has its own empty state when `sel` is missing, a loading state, an error state, Run checks, Recheck, a ready/not-ready summary, and Download batch folder.
 
 ### Batch folder
 
 `GET /api/alpha/batch?sel=` returns `listing-batch-<id>.zip`, the input `listing-cli/src/batch-folder.ts` loads:
 
-- `tokens.csv`, UTF-8, one row per `(token, network)`. Columns: `symbol,name,network,contract_address,decimals,ucid,fa_name,fa_symbol` (required), then the per-row overrides `binance_symbol,default_network,alias,withdraw_fee,withdraw_min,withdraw_max`. An empty override is unset. The default network's row comes first. `network` is the admin Network symbol from the chain map. `decimals` is the verified chain reading.
-- `settings.yaml`: `quote`, `currency` (`display_precision`, `scale`), `network_link` (`withdraw_fee`, `withdraw_min`, `withdraw_max` as quoted decimal strings, and the four enabled flags), and `market` (`status`, `side`, `is_prelaunch`, `default_slippage_pct`, and `quote_contract_address` when set).
-- `logos/<lowercase symbol>.png`, 256×256 and under 150 KB, and `logos/<symbol>.svg` when a real SVG is stored or uploaded and passes the CLI's SVG checks.
+- `tokens.csv`, UTF-8, one row per `(token, network)`. Columns: `symbol,name,network,contract_address,decimals,ucid,fa_name,fa_symbol,quote`. `network` is the desk chain id (for example `ethereum`, `base`, `solana`). `quote` is the native coin for that chain (for example `ETH` on Ethereum and Base, `BNB` on BSC, `SOL` on Solana). `decimals` is the verified chain reading. `ucid` is stored on `v3.asset` and filled from CoinMarketCap when `CMC_API_KEY` is set.
+- `settings.yaml`: `currency` (`display_precision` −2, `scale` 0) and `market` (`status` available, `side` both, `is_prelaunch` false, `default_slippage_pct` 2.5). There is no global `quote` and no `network_link` withdraw fields (those are set later in admin).
+- `logos/<lowercase symbol>.png`, 256×256 and under 150 KB, and `logos/<symbol>.svg` when a stored SVG passes the CLI checks.
 
-The form on the page stores the settings and per-token values (ucid, Binance symbol, default network, alias, fee overrides, SVG upload, Persian name confirmation) in `v3.app_setting` (`listing_bundle:<id>`). The chain id → admin network symbol map is the same table under `listing_chain_map` and starts empty. No migration: `ensureSchema` already creates `app_setting`.
+The checklist and the export share one readiness summary. The page shows how many tokens are ready, lists each not-ready token with per-network reasons, and the download includes only ready tokens. HTTP 409 is returned only when zero tokens are ready.
 
-A 409 lists every reason the folder was refused: an unmapped or numeric admin network, an ambiguous or blank contract (native coins), unverified decimals, a missing ucid, a missing Persian name or symbol, a generated Persian name nobody confirmed, a missing or invalid PNG or SVG, or an invalid setting. A generated Persian name is confirmed with a checkbox on the form; the confirmation stores the name, so a new generated name needs a new confirmation.
+Not-ready reasons: missing contract address; decimals not verified; missing ucid; more than one contract on the same chain; missing logo; missing Persian name or symbol; no native quote for the chain.
+
+CoinMarketCap backfill runs in the networks cron (`/api/cron/networks`) and when new assets are inserted. It uses `GET /v1/cryptocurrency/map` (active listings) plus `GET /v2/cryptocurrency/info?address=&platform=` when a contract address and mapped platform slug are known, then falls back to a unique symbol match on the map. Existing ucids are never overwritten. When `CMC_API_KEY` is unset the step is skipped with a single log line.
 
 Links from a row go to the chain explorer, DexScreener’s token page, the Kyber swap page for that chain, and the Rango app. Rango does not document a stable per-token URL that this desk verified, so that link is the app home.

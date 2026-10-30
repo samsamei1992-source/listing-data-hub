@@ -1,68 +1,15 @@
 import { getPool } from "../db";
 import type { ChecklistRow } from "./types";
 import { loadChecklist } from "./store";
-import {
-  emptyListingForm,
-  emptyTokenForm,
-  parseChainMap,
-  parseListingForm,
-  preferredChainId,
-  type BundleContract,
-  type BundleTokenInput,
-  type ChainMap,
-  type ListingForm,
-} from "./bundle";
+import { assessBatchReadiness, type BatchReadiness } from "./batch-readiness";
+import type { BundleContract, BundleTokenInput } from "./bundle";
 
-const CHAIN_MAP_KEY = "listing_chain_map";
-
-export type ListingChain = { id: string; name: string; used: boolean };
-
-export type ListingContext = {
+export type BatchContext = {
   selectionId: string;
   name: string;
-  chainMap: ChainMap;
-  chains: ListingChain[];
-  form: ListingForm;
   inputs: BundleTokenInput[];
+  readiness: BatchReadiness;
 };
-
-function formKey(selectionId: string): string {
-  return `listing_bundle:${selectionId}`;
-}
-
-async function readSetting(key: string): Promise<unknown> {
-  const result = await getPool().query<{ value: unknown }>("SELECT value FROM v3.app_setting WHERE key = $1", [key]);
-  return result.rows[0]?.value ?? null;
-}
-
-async function writeSetting(key: string, value: unknown): Promise<void> {
-  await getPool().query(
-    `INSERT INTO v3.app_setting (key, value, updated_at) VALUES ($1, $2::jsonb, NOW())
-     ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
-    [key, JSON.stringify(value)],
-  );
-}
-
-export async function loadChainMap(): Promise<ChainMap> {
-  return parseChainMap(await readSetting(CHAIN_MAP_KEY));
-}
-
-/** Merges the posted chains into the global map. Chains omitted from the patch stay as they are. */
-export async function saveChainMap(patch: ChainMap): Promise<ChainMap> {
-  const current = await loadChainMap();
-  const next: ChainMap = { ...current };
-  for (const [id, entry] of Object.entries(patch)) {
-    const chainId = id.trim();
-    if (!chainId) continue;
-    next[chainId] = { adminSymbol: entry.adminSymbol.trim(), alphaNetwork: entry.alphaNetwork.trim() };
-  }
-  await writeSetting(CHAIN_MAP_KEY, next);
-  return next;
-}
-
-export async function saveListingForm(selectionId: string, form: ListingForm): Promise<void> {
-  await writeSetting(formKey(selectionId), form);
-}
 
 type ContractSql = {
   canonical: string;
@@ -72,6 +19,7 @@ type ContractSql = {
   contract_address: string;
   ambiguous: boolean;
   decimals: number | null;
+  ucid: number | null;
 };
 
 type LogoSql = { canonical: string; variant: "png" | "svg"; content: Buffer };
@@ -88,15 +36,15 @@ function checklistIndex(rows: ChecklistRow[]): Map<string, ChecklistRow> {
   return new Map(rows.map((row) => [pairKey(row.canonical, row.network, row.contractAddress), row]));
 }
 
-/** Reads the selection, the global chain map, and the saved per-selection form. */
-export async function loadListingContext(selectionId: string): Promise<ListingContext | null> {
+/** Reads the selection and assembles batch inputs plus a shared readiness summary. */
+export async function loadBatchContext(selectionId: string): Promise<BatchContext | null> {
   const checklist = await loadChecklist(selectionId);
   if (!checklist) return null;
   const canonicals = [...new Set(checklist.rows.map((row) => row.canonical))];
   const pool = getPool();
-  const [contracts, logos, chains, chainMap, storedForm] = await Promise.all([
+  const [contracts, logos] = await Promise.all([
     pool.query<ContractSql>(
-      `SELECT a.symbol AS canonical, c.id AS chain_id, c.name AS chain_name, ac.kind,
+      `SELECT a.symbol AS canonical, a.ucid, c.id AS chain_id, c.name AS chain_name, ac.kind,
               COALESCE(ac.address, '') AS contract_address,
               (ac.status = 'ambiguous') AS ambiguous,
               CASE WHEN ac.verified_at IS NOT NULL THEN ac.decimals ELSE NULL END AS decimals
@@ -114,9 +62,6 @@ export async function loadListingContext(selectionId: string): Promise<ListingCo
        WHERE a.symbol = ANY($1::text[]) AND l.variant IN ('png', 'svg') AND f.content IS NOT NULL`,
       [canonicals],
     ),
-    pool.query<{ id: string; name: string }>("SELECT id, name FROM v3.chain ORDER BY name"),
-    loadChainMap(),
-    readSetting(formKey(selectionId)),
   ]);
 
   const checks = checklistIndex(checklist.rows);
@@ -129,7 +74,9 @@ export async function loadListingContext(selectionId: string): Promise<ListingCo
   }
 
   const grouped = new Map<string, BundleContract[]>();
+  const ucidBySymbol = new Map<string, number | null>();
   for (const row of contracts.rows) {
+    ucidBySymbol.set(row.canonical, row.ucid === null || row.ucid === undefined ? null : Number(row.ucid));
     const check = checks.get(pairKey(row.canonical, row.chain_name, row.contract_address));
     const contract: BundleContract = {
       chainId: row.chain_id,
@@ -144,40 +91,27 @@ export async function loadListingContext(selectionId: string): Promise<ListingCo
     grouped.set(row.canonical, list);
   }
 
-  const fa = new Map<string, { exchangeName: string; faName: string; faSymbol: string; faSource: string }>();
+  const fa = new Map<string, { exchangeName: string; faName: string; faSymbol: string }>();
   for (const row of checklist.rows) {
     if (!fa.has(row.canonical)) {
-      fa.set(row.canonical, { exchangeName: row.exchangeName, faName: row.faName, faSymbol: row.faSymbol, faSource: row.faSource });
+      fa.set(row.canonical, { exchangeName: row.exchangeName, faName: row.faName, faSymbol: row.faSymbol });
     }
   }
 
-  const form = parseListingForm(storedForm) ?? emptyListingForm();
-  const used = new Set<string>();
   const inputs: BundleTokenInput[] = canonicals.map((canonical) => {
     const meta = fa.get(canonical);
-    const tokenContracts = grouped.get(canonical) ?? [];
-    for (const row of tokenContracts) used.add(row.chainId);
-    const saved = form.tokens[canonical];
-    const chainId = saved?.defaultChainId || preferredChainId(tokenContracts);
-    form.tokens[canonical] = { ...emptyTokenForm(chainId), ...saved, defaultChainId: chainId, svgText: saved?.svgText ?? "", faNameConfirmed: saved?.faNameConfirmed ?? "" };
     return {
       canonical,
       exchangeName: meta?.exchangeName || canonical,
       faName: meta?.faName ?? "",
       faSymbol: meta?.faSymbol ?? "",
-      faSource: meta?.faSource ?? "",
+      ucid: ucidBySymbol.get(canonical) ?? null,
       png: png.get(canonical) ?? null,
       svg: svg.get(canonical) ?? null,
-      contracts: tokenContracts,
+      contracts: grouped.get(canonical) ?? [],
     };
   });
 
-  return {
-    selectionId,
-    name: checklist.name,
-    chainMap,
-    chains: chains.rows.map((row) => ({ id: row.id, name: row.name, used: used.has(row.id) })),
-    form,
-    inputs,
-  };
+  const readiness = assessBatchReadiness(inputs);
+  return { selectionId, name: checklist.name, inputs, readiness };
 }

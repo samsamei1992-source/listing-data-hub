@@ -4,11 +4,30 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useEffect, useState } from "react";
 
-import { ListingBundleForm, downloadBatchFolder } from "@/components/listing-bundle-form";
 import { SiteNav } from "@/components/site-nav";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import type { BatchReadiness } from "@/lib/alpha/batch-readiness";
 import type { Checklist, ChecklistRow, Tri } from "@/lib/alpha/types";
+
+async function downloadBatchFolder(selectionId: string): Promise<{ ok: boolean; error?: string }> {
+  const response = await fetch(`/api/alpha/batch?sel=${encodeURIComponent(selectionId)}`);
+  if (response.status === 409) {
+    return { ok: false, error: "No tokens are ready to export yet" };
+  }
+  if (!response.ok) {
+    const body = (await response.json().catch(() => ({}))) as { error?: string };
+    return { ok: false, error: body.error || "Could not download the batch folder" };
+  }
+  const blob = await response.blob();
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `listing-batch-${selectionId}.zip`;
+  link.click();
+  URL.revokeObjectURL(url);
+  return { ok: true };
+}
 
 const BADGE: Record<Tri, { label: string; variant: "default" | "secondary" | "outline" | "destructive" }> = {
   pass: { label: "Pass", variant: "default" },
@@ -51,7 +70,6 @@ export function AlphaChecklist() {
   const [loading, setLoading] = useState(Boolean(selectionId));
   const [busy, setBusy] = useState<"run" | "reset" | null>(null);
   const [progress, setProgress] = useState("");
-  const [bundleReasons, setBundleReasons] = useState<string[]>([]);
   const [bundleError, setBundleError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -134,8 +152,7 @@ export function AlphaChecklist() {
             onClick={() => {
               if (!selectionId) return;
               void downloadBatchFolder(selectionId).then((result) => {
-                setBundleReasons(result.reasons);
-                setBundleError(result.error ?? null);
+                setBundleError(result.ok ? null : result.error ?? "Could not download the batch folder");
               });
             }}
           >
@@ -155,7 +172,7 @@ export function AlphaChecklist() {
           {error}
         </p>
       ) : null}
-      {selectionId ? <ListingBundleForm selectionId={selectionId} reasons={bundleReasons} /> : null}
+      {selectionId ? <BatchReadinessPanel readiness={data?.batchReadiness ?? null} /> : null}
       {bundleError ? <p className="text-sm text-destructive">{bundleError}</p> : null}
       {data ? (
         <div className="grid gap-3">
@@ -199,6 +216,43 @@ export function AlphaChecklist() {
         </div>
       ) : null}
     </main>
+  );
+}
+
+function BatchReadinessPanel({ readiness }: { readiness: BatchReadiness | null }) {
+  if (!readiness) return null;
+  return (
+    <section className="grid gap-3 rounded-xl border bg-card p-4" data-testid="batch-readiness">
+      <h2 className="font-heading text-xl font-medium">Listing batch</h2>
+      <p className="text-sm" data-testid="batch-readiness-counts">
+        <span className="font-medium">{readiness.readyCount.toLocaleString("en-US")} ready</span>
+        <span className="text-muted-foreground">, {readiness.notReadyCount.toLocaleString("en-US")} not ready</span>
+      </p>
+      <p className="text-sm text-muted-foreground">
+        Download exports only ready tokens. ucid comes from CoinMarketCap backfill; network names are desk chain ids; quote is the native coin per chain.
+      </p>
+      {readiness.notReady.length ? (
+        <ul className="grid gap-2 text-sm" data-testid="batch-not-ready">
+          {readiness.notReady.map((token) => (
+            <li key={token.canonical} className="rounded-lg border px-3 py-2">
+              <div className="font-medium">{token.canonical}</div>
+              <ul className="mt-1 list-disc pl-5 text-muted-foreground">
+                {token.rows.flatMap((row) =>
+                  row.reasons.map((reason) => (
+                    <li key={`${row.network}-${reason}`}>
+                      {row.network ? `${row.network}: ` : ""}
+                      {reason}
+                    </li>
+                  )),
+                )}
+              </ul>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="text-sm text-muted-foreground">Every token in this selection is ready.</p>
+      )}
+    </section>
   );
 }
 

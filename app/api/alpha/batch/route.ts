@@ -2,20 +2,32 @@ import { zipSync } from "fflate";
 import { NextResponse } from "next/server";
 
 import { buildBatchFolder } from "@/lib/alpha/bundle";
-import { loadListingContext } from "@/lib/alpha/listing-store";
+import { readyTokens } from "@/lib/alpha/batch-readiness";
+import { loadBatchContext } from "@/lib/alpha/listing-store";
 import { ensureSchema } from "@/lib/collector/store";
 
-/** The listing-cli batch folder (tokens.csv, settings.yaml, logos/) for one selection, or 409 with the reasons. */
+/** The listing-cli batch folder (tokens.csv, settings.yaml, logos/) for ready tokens only. */
 export async function GET(request: Request) {
   const id = new URL(request.url).searchParams.get("sel")?.trim() ?? "";
   if (!id) return NextResponse.json({ error: "Missing selection" }, { status: 400 });
   try {
     await ensureSchema();
-    const listing = await loadListingContext(id);
-    if (!listing) return NextResponse.json({ error: "Selection not found" }, { status: 404 });
-    const built = buildBatchFolder({ chainMap: listing.chainMap, form: listing.form, tokens: listing.inputs });
+    const context = await loadBatchContext(id);
+    if (!context) return NextResponse.json({ error: "Selection not found" }, { status: 404 });
+    const ready = readyTokens(context.readiness);
+    if (ready.size === 0) {
+      return NextResponse.json(
+        {
+          error: "No tokens are ready to export",
+          readiness: context.readiness,
+        },
+        { status: 409 },
+      );
+    }
+    const tokens = context.inputs.filter((token) => ready.has(token.canonical));
+    const built = buildBatchFolder({ tokens });
     if (!("folder" in built)) {
-      return NextResponse.json({ error: "Batch folder is not ready", reasons: built.reasons }, { status: 409 });
+      return NextResponse.json({ error: "Batch folder could not be built", reasons: built.reasons }, { status: 500 });
     }
     const zip = zipSync(built.folder.files, { level: 6 });
     return new NextResponse(Buffer.from(zip), {

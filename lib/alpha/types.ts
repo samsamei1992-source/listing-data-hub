@@ -45,4 +45,5 @@ export type Checklist = {
   total: number;
   catalogLoaded: boolean;
   catalogError: string;
+  batchReadiness?: import("./batch-readiness").BatchReadiness;
 };
