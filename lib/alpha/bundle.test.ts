@@ -4,7 +4,7 @@ import { strFromU8 } from "fflate";
 import { parse as parseYaml } from "yaml";
 
 import { makePng } from "../../listing-cli/scripts/pnggen";
-import { assessBatchReadiness, REASON, readyTokens } from "./batch-readiness";
+import { assessBatchReadiness, inputsForExport, REASON, readyTokens } from "./batch-readiness";
 import { buildBatchFolder, type BundleSource, type BundleTokenInput } from "./bundle";
 
 const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256"><circle cx="128" cy="128" r="40"/></svg>`;
@@ -19,8 +19,24 @@ function trump(ucid = 35336): BundleTokenInput {
     png: makePng(256, 256),
     svg: null,
     contracts: [
-      { chainId: "ethereum", chainName: "Ethereum", kind: "token", contractAddress: "0x0000000000000000000000000000000000000001", ambiguous: false, decimals: 18 },
-      { chainId: "solana", chainName: "Solana", kind: "token", contractAddress: "6p6xgHyF7AeE6TZkSmFsko444wqoP15icUSqi2jfGiPN", ambiguous: false, decimals: 6 },
+      {
+        chainId: "ethereum",
+        chainName: "Ethereum",
+        kind: "token",
+        contractAddress: "0x0000000000000000000000000000000000000001",
+        ambiguous: false,
+        decimals: 18,
+        liquidityUsd: 1000,
+      },
+      {
+        chainId: "solana",
+        chainName: "Solana",
+        kind: "token",
+        contractAddress: "6p6xgHyF7AeE6TZkSmFsko444wqoP15icUSqi2jfGiPN",
+        ambiguous: false,
+        decimals: 6,
+        liquidityUsd: 9000,
+      },
     ],
   };
 }
@@ -35,7 +51,15 @@ function pepe(ucid = 24478): BundleTokenInput {
     png: makePng(256, 256),
     svg: Buffer.from(svg),
     contracts: [
-      { chainId: "ethereum", chainName: "Ethereum", kind: "token", contractAddress: "0x6982508145454Ce325dDbE47a25d4ec3d2311933", ambiguous: false, decimals: 18 },
+      {
+        chainId: "ethereum",
+        chainName: "Ethereum",
+        kind: "token",
+        contractAddress: "0x6982508145454Ce325dDbE47a25d4ec3d2311933",
+        ambiguous: false,
+        decimals: 18,
+        liquidityUsd: 8000,
+      },
     ],
   };
 }
@@ -77,13 +101,6 @@ describe("batch readiness", () => {
       { patch: { faSymbol: "" }, reason: REASON.missingPersianSymbol },
       { patch: { png: null }, reason: REASON.missingLogo },
       {
-        patch: {
-          contracts: [{ ...base.contracts[0]!, contractAddress: "", kind: "native" }],
-        },
-        reason: REASON.missingContract,
-        network: "ethereum",
-      },
-      {
         patch: { contracts: [{ ...base.contracts[0]!, decimals: null }] },
         reason: REASON.decimalsUnverified,
         network: "ethereum",
@@ -120,7 +137,7 @@ describe("listing batch folder", () => {
     const readiness = assessBatchReadiness([trump(), pepe(), broken()]);
     const ready = [...readyTokens(readiness)].sort();
     assert.deepEqual(ready, ["PEPE", "TRUMP"]);
-    const built = buildBatchFolder({ tokens: [trump(), pepe()] });
+    const built = buildBatchFolder({ tokens: inputsForExport([trump(), pepe()], readiness) });
     assert.ok("folder" in built, JSON.stringify(built.reasons));
     const files = built.folder.files;
     assert.deepEqual(Object.keys(files).sort(), ["logos/pepe.png", "logos/pepe.svg", "logos/trump.png", "settings.yaml", "tokens.csv"]);
@@ -128,7 +145,7 @@ describe("listing batch folder", () => {
     const csv = strFromU8(files["tokens.csv"]!);
     const lines = csv.trimEnd().split("\n");
     assert.equal(lines[0], "symbol,name,network,contract_address,decimals,ucid,fa_name,fa_symbol,quote");
-    assert.equal(lines.length, 4, "one row per token and network");
+    assert.equal(lines.length, 3, "one row per ready token on its picked network");
 
     const settings = parseYaml(strFromU8(files["settings.yaml"]!)) as Record<string, Record<string, unknown>>;
     assert.equal(settings.currency?.display_precision, -2);
@@ -142,14 +159,15 @@ describe("listing batch folder", () => {
 
     assert.match(lines[1]!, /^PEPE,Pepe,ethereum,0x6982.*,18,24478,/, "PEPE row uses desk chain id and ETH quote");
     assert.match(lines[1]!, /,ETH$/);
-    assert.match(lines[2]!, /,ETH$/);
-    assert.match(lines[3]!, /,SOL$/);
+    assert.match(lines[2]!, /,SOL$/);
+    assert.match(lines[2]!, /^TRUMP,"Official Trump, Inc",solana,/);
   });
 
   it("produces identical zip bytes on repeat export", () => {
     const tokens = [trump(), pepe()];
-    const first = buildBatchFolder({ tokens });
-    const second = buildBatchFolder({ tokens });
+    const readiness = assessBatchReadiness(tokens);
+    const first = buildBatchFolder({ tokens: inputsForExport(tokens, readiness) });
+    const second = buildBatchFolder({ tokens: inputsForExport(tokens, readiness) });
     assert.ok("folder" in first && "folder" in second);
     assert.deepEqual(first.folder.files, second.folder.files);
   });

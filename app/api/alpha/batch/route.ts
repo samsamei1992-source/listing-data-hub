@@ -2,7 +2,7 @@ import { zipSync } from "fflate";
 import { NextResponse } from "next/server";
 
 import { buildBatchFolder } from "@/lib/alpha/bundle";
-import { readyTokens } from "@/lib/alpha/batch-readiness";
+import { inputsForExport, readyTokens } from "@/lib/alpha/batch-readiness";
 import { loadBatchContext } from "@/lib/alpha/listing-store";
 import { ensureSchema } from "@/lib/collector/store";
 
@@ -24,7 +24,7 @@ export async function GET(request: Request) {
         { status: 409 },
       );
     }
-    const tokens = context.inputs.filter((token) => ready.has(token.canonical));
+    const tokens = inputsForExport(context.inputs, context.readiness);
     const built = buildBatchFolder({ tokens });
     if (!("folder" in built)) {
       return NextResponse.json({ error: "Batch folder could not be built", reasons: built.reasons }, { status: 500 });

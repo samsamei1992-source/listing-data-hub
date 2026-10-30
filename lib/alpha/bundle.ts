@@ -17,6 +17,8 @@ export type BundleContract = {
   contractAddress: string;
   ambiguous: boolean;
   decimals: number | null;
+  /** Latest dexscreener liquidity_usd when known (batch readiness only). */
+  liquidityUsd?: number | null;
 };
 
 export type BundleTokenInput = {
@@ -121,7 +123,8 @@ export function buildBatchFolder(source: BundleSource): { reasons: string[] } | 
       continue;
     }
 
-    for (const row of [...token.contracts].sort((a, b) => a.chainId.localeCompare(b.chainId))) {
+    const exportRows = [...token.contracts].filter((row) => row.kind !== "native" && row.contractAddress.trim());
+    for (const row of exportRows.sort((a, b) => a.chainId.localeCompare(b.chainId))) {
       const network = row.chainId;
       const quote = nativeQuoteForChain(network);
       if (!quote) {

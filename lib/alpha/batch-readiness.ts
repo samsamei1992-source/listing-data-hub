@@ -4,7 +4,7 @@ import type { BundleContract, BundleTokenInput } from "./bundle";
 export const REASON = {
   missingContract: "missing contract address",
   decimalsUnverified: "decimals not verified",
-  missingUcid: "missing ucid",
+  missingUcid: "ucid not found on CoinMarketCap",
   ambiguousChain: "more than one contract on the same chain",
   missingLogo: "missing logo",
   missingPersian: "missing Persian name",
@@ -13,14 +13,25 @@ export const REASON = {
   invalidSymbol: "symbol must match ^[a-z0-9_]+$ after lowercasing",
   missingContracts: "no contract rows",
   badLogoPng: "logo PNG invalid or wrong size",
+  noLiquidityData: "no liquidity data, run checks",
+  liquidityTie: "liquidity tie",
 } as const;
 
 export type RowReason = { chainId: string; network: string; reasons: string[] };
+
+export type PickedNetwork = {
+  chainId: string;
+  chainName: string;
+  contractAddress: string;
+  decimals: number;
+  liquidityUsd: number;
+};
 
 export type TokenReadiness = {
   canonical: string;
   ready: boolean;
   rows: RowReason[];
+  picked?: PickedNetwork;
 };
 
 export type BatchReadiness = {
@@ -32,6 +43,10 @@ export type BatchReadiness = {
 
 const SYMBOL_RE = /^[a-z0-9_]+$/;
 
+function isNativeRow(row: BundleContract): boolean {
+  return row.kind === "native" || !row.contractAddress.trim();
+}
+
 function contractsOnChain(contracts: BundleContract[]): Map<string, BundleContract[]> {
   const byChain = new Map<string, BundleContract[]>();
   for (const row of contracts) {
@@ -40,6 +55,38 @@ function contractsOnChain(contracts: BundleContract[]): Map<string, BundleContra
     byChain.set(row.chainId, list);
   }
   return byChain;
+}
+
+function tokenLevelReasons(token: BundleTokenInput): string[] {
+  const symbol = token.canonical.trim();
+  const stem = symbol.toLowerCase();
+  const reasons: string[] = [];
+  if (!SYMBOL_RE.test(stem)) reasons.push(REASON.invalidSymbol);
+  if (!token.faName.trim()) reasons.push(REASON.missingPersian);
+  if (!token.faSymbol.trim()) reasons.push(REASON.missingPersianSymbol);
+  if (token.ucid === null || !Number.isInteger(token.ucid) || token.ucid <= 0) reasons.push(REASON.missingUcid);
+  if (!token.png) reasons.push(REASON.missingLogo);
+  return reasons;
+}
+
+function chainRowReasons(tokenReasons: string[], row: BundleContract, chainAmbiguous: boolean): string[] {
+  const placeReasons = [...tokenReasons];
+  if (chainAmbiguous) {
+    placeReasons.push(REASON.ambiguousChain);
+    return placeReasons;
+  }
+  const contract = row.contractAddress.trim();
+  if (!contract) placeReasons.push(REASON.missingContract);
+  if (row.decimals === null || !Number.isInteger(row.decimals) || row.decimals < 0 || row.decimals > 36) {
+    placeReasons.push(REASON.decimalsUnverified);
+  }
+  if (row.ambiguous) placeReasons.push(REASON.ambiguousChain);
+  if (!nativeQuoteForChain(row.chainId)) placeReasons.push(REASON.noNativeQuote);
+  return placeReasons;
+}
+
+function isStructuralCandidate(tokenReasons: string[], row: BundleContract, chainAmbiguous: boolean): boolean {
+  return chainRowReasons(tokenReasons, row, chainAmbiguous).length === tokenReasons.length;
 }
 
 /** Shared gate for the checklist summary and the batch ZIP export. */
@@ -59,50 +106,101 @@ export function assessBatchReadiness(tokens: BundleTokenInput[]): BatchReadiness
 
 function assessToken(token: BundleTokenInput): TokenReadiness {
   const symbol = token.canonical.trim();
-  const stem = symbol.toLowerCase();
+  const tokenReasons = tokenLevelReasons(token);
   const rows: RowReason[] = [];
-  const tokenReasons: string[] = [];
+  const contractRows = token.contracts.filter((row) => !isNativeRow(row));
 
-  if (!SYMBOL_RE.test(stem)) tokenReasons.push(REASON.invalidSymbol);
-  if (!token.faName.trim()) tokenReasons.push(REASON.missingPersian);
-  if (!token.faSymbol.trim()) tokenReasons.push(REASON.missingPersianSymbol);
-  if (token.ucid === null || !Number.isInteger(token.ucid) || token.ucid <= 0) tokenReasons.push(REASON.missingUcid);
-  if (!token.png) tokenReasons.push(REASON.missingLogo);
-
-  if (!token.contracts.length) {
+  if (!contractRows.length) {
     rows.push({ chainId: "", network: "", reasons: [...tokenReasons, REASON.missingContracts] });
     return { canonical: symbol, ready: false, rows };
   }
 
-  const byChain = contractsOnChain(token.contracts);
+  const byChain = contractsOnChain(contractRows);
+  const liquidCandidates: Array<{ row: BundleContract; liquidityUsd: number }> = [];
+  let structuralCount = 0;
+
   for (const [chainId, group] of byChain) {
-    if (group.length > 1) {
+    const chainAmbiguous = group.length > 1;
+    if (chainAmbiguous) {
       for (const row of group) {
-        rows.push({
-          chainId,
-          network: row.chainId,
-          reasons: [...tokenReasons, REASON.ambiguousChain],
-        });
+        rows.push({ chainId, network: row.chainId, reasons: chainRowReasons(tokenReasons, row, true) });
       }
       continue;
     }
     const row = group[0]!;
-    const network = row.chainId;
-    const placeReasons = [...tokenReasons];
-    const contract = row.kind === "native" ? "" : row.contractAddress.trim();
-    if (!contract) placeReasons.push(REASON.missingContract);
-    if (row.decimals === null || !Number.isInteger(row.decimals) || row.decimals < 0 || row.decimals > 36) {
-      placeReasons.push(REASON.decimalsUnverified);
+    const placeReasons = chainRowReasons(tokenReasons, row, false);
+    if (!isStructuralCandidate(tokenReasons, row, false)) {
+      rows.push({ chainId, network: row.chainId, reasons: placeReasons });
+      continue;
     }
-    if (row.ambiguous) placeReasons.push(REASON.ambiguousChain);
-    if (!nativeQuoteForChain(row.chainId)) placeReasons.push(REASON.noNativeQuote);
-    rows.push({ chainId, network, reasons: placeReasons });
+    structuralCount += 1;
+    const liquidity = row.liquidityUsd;
+    if (liquidity != null && Number.isFinite(liquidity)) {
+      liquidCandidates.push({ row, liquidityUsd: liquidity });
+    }
   }
 
-  const ready = rows.every((row) => row.reasons.length === 0);
-  return { canonical: symbol, ready, rows };
+  if (tokenReasons.length) {
+    if (!rows.length) rows.push({ chainId: "", network: "", reasons: tokenReasons });
+    return { canonical: symbol, ready: false, rows };
+  }
+
+  if (liquidCandidates.length === 0) {
+    if (structuralCount > 0) {
+      rows.push({ chainId: "", network: "", reasons: [REASON.noLiquidityData] });
+      return { canonical: symbol, ready: false, rows };
+    }
+    return { canonical: symbol, ready: false, rows };
+  }
+
+  const topLiquidity = Math.max(...liquidCandidates.map((row) => row.liquidityUsd));
+  const winners = liquidCandidates.filter((row) => row.liquidityUsd === topLiquidity);
+  if (winners.length > 1) {
+    rows.push({ chainId: "", network: "", reasons: [REASON.liquidityTie] });
+    return { canonical: symbol, ready: false, rows };
+  }
+
+  const pickedRow = winners[0]!.row;
+  return {
+    canonical: symbol,
+    ready: true,
+    rows: [],
+    picked: {
+      chainId: pickedRow.chainId,
+      chainName: pickedRow.chainName,
+      contractAddress: pickedRow.contractAddress.trim(),
+      decimals: pickedRow.decimals!,
+      liquidityUsd: winners[0]!.liquidityUsd,
+    },
+  };
 }
 
 export function readyTokens(readiness: BatchReadiness): Set<string> {
   return new Set(readiness.tokens.filter((row) => row.ready).map((row) => row.canonical));
+}
+
+/** Trim each ready token to the picked export network only. */
+export function inputsForExport(inputs: BundleTokenInput[], readiness: BatchReadiness): BundleTokenInput[] {
+  const pickedBySymbol = new Map(
+    readiness.tokens.filter((row) => row.ready && row.picked).map((row) => [row.canonical, row.picked!]),
+  );
+  return inputs
+    .filter((token) => pickedBySymbol.has(token.canonical))
+    .map((token) => {
+      const picked = pickedBySymbol.get(token.canonical)!;
+      return {
+        ...token,
+        contracts: [
+          {
+            chainId: picked.chainId,
+            chainName: picked.chainName,
+            kind: "token" as const,
+            contractAddress: picked.contractAddress,
+            ambiguous: false,
+            decimals: picked.decimals,
+            liquidityUsd: picked.liquidityUsd,
+          },
+        ],
+      };
+    });
 }

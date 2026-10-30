@@ -20,6 +20,10 @@
     {
       "path": "/api/cron/logos",
       "schedule": "40 5 * * *"
+    },
+    {
+      "path": "/api/cron/ucid",
+      "schedule": "55 5 * * *"
     }
   ],
   "functions": {
@@ -36,6 +40,9 @@
       "maxDuration": 60
     },
     "app/api/cron/logos/route.ts": {
+      "maxDuration": 60
+    },
+    "app/api/cron/ucid/route.ts": {
       "maxDuration": 60
     },
     "app/api/logos/fetch/route.ts": {
