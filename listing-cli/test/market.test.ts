@@ -236,10 +236,6 @@ describe("market: remote checks fail the whole batch before any POST", () => {
 
   const failing: Array<[string, Record<string, unknown>, RegExp]> = [
     ["ambiguous autocomplete", { base_token: { contract_address: "0x2222222222222222222222222222222222222222" } }, /2 alpha tokens match .*"12 - DUP \(Ethereum\)".*"13 - DUP \(BSC\)"/],
-    ["no autocomplete match", { base_token: { contract_address: "0x9999999999999999999999999999999999999999" } }, /no alpha token matches contract 0x9999/],
-    ["network filter excludes", { base_token: { contract_address: "0xabcdef0000000000000000000000000000000001", network: "BSC" } }, /no alpha token matches .* network BSC/],
-    ["native_currency filter excludes", { base_token: { contract_address: "0xabcdef0000000000000000000000000000000001", native_currency: 20 } }, /no alpha token matches .* native_currency 20/],
-    ["non-EVM address is case-sensitive", { quote_currency: 30, base_token: { contract_address: "so1anamintaddr111111111111111111111111111" } }, /no alpha token matches/],
     ["token id not found", { base_token: 999 }, /base_token 999: alpha token not found/],
     ["quote_contract_address required", { quote_currency: 13 }, /quote_contract_address is required: token native_currency 10 != quote_currency 13/],
     ["quote_contract_address forced empty", { quote_contract_address: "0xdead" }, /quote_contract_address must be omitted/],
@@ -255,6 +251,13 @@ describe("market: remote checks fail the whole batch before any POST", () => {
       assert.equal(mock.markets.length, 0);
     });
   }
+
+  it("token not synced skips without failing the batch", async () => {
+    const r = await market(manifest({ markets: [M({ base_token: { contract_address: "0x9999999999999999999999999999999999999999" } })] }));
+    assert.equal(r.code, 0, r.stdout + r.stderr);
+    assert.match(r.stdout, /token not synced/);
+    assert.equal(mock.posts().length, 0);
+  });
 
   it("disambiguation by network or native_currency works; EVM contract is case-insensitive", async () => {
     const r = await market(manifest({ markets: [
