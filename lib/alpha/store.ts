@@ -545,6 +545,21 @@ function createdAt(value: string): Date | null {
   return Number.isNaN(parsed.getTime()) ? null : parsed;
 }
 
+/** Postgres cannot infer parameter types in an INSERT…SELECT select list; every placeholder must be cast. */
+export const insertDexCheckSql = `
+  INSERT INTO v3.dex_check (
+     asset_contract_id, data_source_id, checked_at, has_market, route_found, price_impact_1k_pct,
+     pair_count, liquidity_usd, volume_24h_usd, top_pair_url, top_dex, dex_names, pair_created_at,
+     results_capped, error, run_id
+   )
+   SELECT $1::bigint, s.id, NOW(), $3::boolean, $4::boolean, $5::numeric, $6::int, $7::numeric, $8::numeric,
+          $9::text, $10::text,
+          CASE WHEN $11::text = '' THEN NULL ELSE string_to_array($11::text, '|') END,
+          $12::timestamptz, $13::boolean, NULLIF($14::text, ''), $2::bigint
+   FROM v3.data_source s
+   WHERE s.code = $15::text
+`;
+
 async function insertDex(
   client: import("pg").PoolClient,
   contractId: string,
@@ -566,16 +581,7 @@ async function insertDex(
   },
 ): Promise<void> {
   await client.query(
-    `INSERT INTO v3.dex_check (
-       asset_contract_id, data_source_id, checked_at, has_market, route_found, price_impact_1k_pct,
-       pair_count, liquidity_usd, volume_24h_usd, top_pair_url, top_dex, dex_names, pair_created_at,
-       results_capped, error, run_id
-     )
-     SELECT $1, s.id, NOW(), $3, $4, $5, $6, $7, $8, $9, $10,
-            CASE WHEN $11 = '' THEN NULL ELSE string_to_array($11, '|') END,
-            $12, $13, NULLIF($14, ''), $2::bigint
-     FROM v3.data_source s
-     WHERE s.code = $15`,
+    insertDexCheckSql,
     [
       contractId,
       runId,
@@ -606,12 +612,12 @@ async function saveCheck(row: ContractRow, saved: SavedCheck): Promise<void> {
        FROM v3.asset_contract ac
        JOIN v3.asset a ON a.id = ac.asset_id
        JOIN v3.chain c ON c.id = ac.chain_id
-       WHERE a.symbol = $1
-         AND c.name = $2
+       WHERE a.symbol = $1::text
+         AND c.name = $2::text
          AND (
-           ($3 = '' AND ac.address IS NULL)
-           OR ac.address = $3
-           OR (left(ac.address, 2) = '0x' AND lower(ac.address) = lower($3))
+           ($3::text = '' AND ac.address IS NULL)
+           OR ac.address = $3::text
+           OR (left(ac.address, 2) = '0x' AND lower(ac.address) = lower($3::text))
          )
        ORDER BY ac.id
        LIMIT 1`,
@@ -686,9 +692,9 @@ async function saveCheck(row: ContractRow, saved: SavedCheck): Promise<void> {
     });
     await client.query(
       `UPDATE v3.asset_contract
-       SET onchain_name = COALESCE(NULLIF($2, ''), onchain_name),
-           onchain_symbol = COALESCE(NULLIF($3, ''), onchain_symbol),
-           status_note = CASE WHEN $4 = '' THEN status_note ELSE $4 END,
+       SET onchain_name = COALESCE(NULLIF($2::text, ''), onchain_name),
+           onchain_symbol = COALESCE(NULLIF($3::text, ''), onchain_symbol),
+           status_note = CASE WHEN $4::text = '' THEN status_note ELSE $4::text END,
            updated_at = NOW()
        WHERE id = $1::bigint`,
       [contractId, saved.onchainName, saved.onchainSymbol, saved.nameNote],
@@ -790,12 +796,12 @@ export async function runChecklistBatch(selectionId: string, reset: boolean): Pr
       `SELECT ac.decimals
        FROM v3.asset_contract ac
        JOIN v3.chain c ON c.id = ac.chain_id
-       WHERE c.name = $1
+       WHERE c.name = $1::text
          AND ac.verified_at IS NOT NULL
          AND (
-           ($2 = '' AND ac.address IS NULL)
-           OR ac.address = $2
-           OR (left(ac.address, 2) = '0x' AND lower(ac.address) = lower($2))
+           ($2::text = '' AND ac.address IS NULL)
+           OR ac.address = $2::text
+           OR (left(ac.address, 2) = '0x' AND lower(ac.address) = lower($2::text))
          )
        ORDER BY ac.id
        LIMIT 1`,
