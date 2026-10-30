@@ -158,8 +158,9 @@ describe("listing batch folder", () => {
     assert.equal(settings.market?.default_slippage_pct, 2.5);
 
     const yamlText = strFromU8(files["settings.yaml"]!);
-    assert.match(yamlText, /status: available/, "listing-cli reads market.status from settings.yaml");
-    assert.match(yamlText, /side: both/, "listing-cli reads market.side from settings.yaml");
+    assert.match(yamlText, /status: "available"/, "listing-cli reads market.status from settings.yaml");
+    assert.match(yamlText, /side: "both"/, "listing-cli reads market.side from settings.yaml");
+    assert.match(lines[1]!, /^PEPE,Pepe,ethereum,0x6982.*,18,24478,/, "PEPE row uses desk chain id and ETH quote");
     assert.match(lines[1]!, /,ETH$/);
     assert.match(lines[2]!, /,SOL$/);
     assert.match(lines[2]!, /^TRUMP,"Official Trump, Inc",solana,/);
