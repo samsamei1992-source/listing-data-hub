@@ -50,7 +50,7 @@ my-batch/
   logos/<lowercase symbol>.png    # optional <lowercase symbol>.svg
 ```
 
-Before the first `market --batch`, copy `config/alpha.yaml.example` to `config/alpha.yaml` (or set `LISTING_CLI_ALPHA_CONFIG` to another file) and fill in **networks** and **market_defaults**. The zip does not carry Alpha network strings or authoritative market status/side.
+The desk zip is the only input: no separate config file. **`currency --batch`** and **`logo --batch`** read `tokens.csv`, `settings.yaml` (`currency` block only), and logos. **`market --batch`** also requires `market.status`, `market.side`, and `market.default_slippage_pct` in `settings.yaml`.
 
 `tokens.csv` is UTF-8, with or without a BOM. The header is required. One row is one token on one network (the desk picks a single best network per token). Quoted fields are supported.
 
@@ -58,7 +58,7 @@ Before the first `market --batch`, copy `config/alpha.yaml.example` to `config/a
 | --- | --- | --- |
 | `symbol` | yes | Currency symbol, kept as written. Logo file uses the lowercased form (`^[a-z0-9_]+$`). |
 | `name` | yes | Currency name. |
-| `network` | yes | Desk chain id (`ethereum`, `bsc`, `solana`, `tron`, `base`, `arbitrum`, `optimism`, `polygon`, `avalanche`, …). Mapped through `config/alpha.yaml` for the market step only. |
+| `network` | yes | Desk chain id (for your notes and the currency report; not sent to alpha autocomplete). |
 | `contract_address` | yes | Required. Blank is rejected (native coins are out of scope). |
 | `decimals` | yes | Integer 0..36. |
 | `ucid` | yes | CoinMarketCap id (int32). |
@@ -67,30 +67,24 @@ Before the first `market --batch`, copy `config/alpha.yaml.example` to `config/a
 
 Optional columns: `display_precision`, `scale`, `binance_symbol` (must agree across rows of the same symbol). Unknown columns fail the batch.
 
-`settings.yaml` from the desk contains currency defaults and optional market slippage/prelaunch only (no global `quote`, no `network_link` / withdraw fields):
+`settings.yaml` from the desk (no global `quote`, no `network_link` / withdraw fields):
 
 ```yaml
 currency: { display_precision: -2, scale: 0 }
-market: { is_prelaunch: false, default_slippage_pct: 2.5 }
+market:
+  status: available
+  side: both
+  is_prelaunch: false
+  default_slippage_pct: 2.5
 ```
 
-The desk may also echo `status` and `side` in `settings.yaml`; the CLI reads **status** and **side** from `config/alpha.yaml` `market_defaults` when building markets. Slippage comes from `settings.yaml` when present (desk export uses `2.5`).
+**Market step** requires `market.status`, `market.side`, and `market.default_slippage_pct` in that file. If the desk export omits them, validation fails with a message naming the missing key (update the desk export to include them).
 
-### `config/alpha.yaml`
+Validation before any network call fails the whole batch on bad ucid/decimals/address, duplicate symbols/network pairs, or logo CDN rule violations.
 
-| key | meaning |
-| --- | --- |
-| `networks` | Map each desk chain name you export to the exact `AlphaToken.network` string in the alpha back office (case-sensitive values; desk keys matched case-insensitively). Must not be empty. |
-| `market_defaults.status` | `available` \| `unavailable` \| `delisted` (required). |
-| `market_defaults.side` | `both` \| `buy_only` \| `sell_only` \| `closed` (required). |
-| `market_defaults.is_prelaunch` | optional bool; defaults to `false`. |
-| `market_defaults.default_slippage_pct` | optional; overridden by `settings.yaml` `market.default_slippage_pct` when set. |
+**Currency step** (`currency --batch`): creates draft **Currency** rows only. The report lists each row’s desk chain, contract, decimals, and native quote for manual network links in admin.
 
-Validation before any network call fails the whole batch on: a desk chain missing from `networks`, empty `networks`, missing `market_defaults.status` or `side`, bad ucid/decimals/address, duplicate symbols/network pairs, or logo CDN rule violations.
-
-**Currency step** (`currency --batch`): creates draft **Currency** rows only (symbol, name, ucid, display_precision, scale, binance_symbol). It does **not** create network links or send `hide_deposit_withdraw`. Existing currencies are reported as skipped (ucid conflict still fails). The report lists each row’s desk chain, contract, decimals, and native quote so you can add network links in admin by hand.
-
-**Market step** (`market --batch`): one alpha market per CSV row. `quote_currency` is the row’s `quote` symbol (resolved on the launched currency list). `base_currency` is the batch symbol. `base_token` is resolved via autocomplete using contract, mapped alpha network, and the quote currency id as `native_currency`. If no token matches, the row is reported **`token not synced`** and skipped (batch continues). If more than one token matches, that row **fails**. Slippage defaults to `2.5` from the desk export unless overridden.
+**Market step** (`market --batch`): one alpha market per CSV row. `base_token` is resolved with alpha-token autocomplete: **contract address** (EVM case-insensitive) plus **native_currency** = the resolved quote currency id. The matched token’s **network** is printed in the report (not taken from a config map). Zero matches → **`token not synced`** (skipped). More than one → that row **fails** (ambiguity).
 
 ```sh
 npx tsx src/cli.ts logo --batch examples/batch-folder --cdn-repo ~/src/cdn --out ./out/cdn-mr
@@ -98,7 +92,9 @@ npx tsx src/cli.ts currency --batch my-batch
 npx tsx src/cli.ts market --batch my-batch --apply
 ```
 
-See `examples/batch-folder/` and `config/alpha.yaml.example`.
+The `all` subcommand is not usable yet (`token` and `translation` are stubs); run **`currency`**, **`market`**, and **`logo`** separately as above.
+
+See `examples/batch-folder/`.
 
 ## Manifest
 
@@ -491,7 +487,7 @@ which replaces each value with `[REDACTED]`.
 
 - `src/cli.ts`: command wiring and the report.
 - `src/batch-folder.ts`: desk zip folder -> manifest (`tokens.csv`, `settings.yaml`, logos/).
-- `src/alpha-config.ts`: owner `config/alpha.yaml` (network map + market_defaults).
+- `src/manifest.ts`: the zod schema and the loader.
 - `src/steps/logo.ts`: the logo step.
 - `src/steps/market.ts`: the market step (plan, dry-run, apply).
 - `src/steps/currency.ts`: the currency + network-link step; `src/nc-client.ts` (session/CSRF client) and `src/nc-html.ts` (parsers for the network_currency pages).

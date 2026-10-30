@@ -5,12 +5,13 @@ import path from "node:path";
 import { parse as parseCsv } from "csv-parse/sync";
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
-import { alphaNetworkForDesk, loadAlphaConfig, type AlphaConfig } from "./alpha-config.js";
 import {
   currencySymbolSchema,
   FaTranslationSchema,
   INT32,
   linkDecimalsSchema,
+  MARKET_SIDE,
+  MARKET_STATUS,
   ManifestError,
   networkRef,
   parseManifest,
@@ -26,7 +27,10 @@ import { PNG_MAX_BYTES, PNG_SIZE } from "./steps/logo.js";
 import { readPng } from "./png.js";
 import { checkSvg } from "./svg.js";
 
-/** Desk export settings.yaml: currency defaults and optional market slippage / prelaunch only. */
+/** Desk export settings.yaml. Currency/logo need only `currency`. Market step also needs `market.status` and `market.side`. */
+const statusSchema = z.enum(Object.keys(MARKET_STATUS) as [keyof typeof MARKET_STATUS]);
+const sideSchema = z.enum(Object.keys(MARKET_SIDE) as [keyof typeof MARKET_SIDE]);
+
 export const SettingsSchema = z.strictObject({
   currency: z.strictObject({
     display_precision: SMALLINT,
@@ -34,8 +38,8 @@ export const SettingsSchema = z.strictObject({
   }),
   market: z
     .strictObject({
-      status: z.enum(["available", "unavailable", "delisted"]).optional(),
-      side: z.enum(["both", "buy_only", "sell_only", "closed"]).optional(),
+      status: statusSchema.optional(),
+      side: sideSchema.optional(),
       is_prelaunch: z.boolean().optional(),
       default_slippage_pct: slippageSchema.optional(),
     })
@@ -91,28 +95,46 @@ function cell(raw: Record<string, string>, column: string): string | undefined {
   return value === "" ? undefined : value;
 }
 
-export function loadBatchFolder(folder: string): LoadedManifest {
+export type LoadBatchFolderOptions = {
+  /** Build markets[] from the batch (market step). Currency and logo omit this. */
+  buildMarkets?: boolean;
+};
+
+export function loadBatchFolder(folder: string, options: LoadBatchFolderOptions = {}): LoadedManifest {
+  const buildMarkets = options.buildMarkets ?? false;
   const abs = path.resolve(folder);
   const errors: string[] = [];
   if (!existsSync(abs) || !statSync(abs).isDirectory()) {
     throw new ManifestError([`batch folder ${abs} is not a directory`]);
   }
-  const alpha = loadAlphaConfig();
-  if (alpha.errors.length) throw new ManifestError(alpha.errors);
   const settingsPath = path.join(abs, "settings.yaml");
   const csvPath = path.join(abs, "tokens.csv");
   const settings = readSettings(settingsPath, errors);
   const rows = readCsv(csvPath, errors);
-  if (!settings || !rows || !alpha.config) throw new ManifestError(errors);
+  if (!settings || !rows) throw new ManifestError(errors);
+  if (buildMarkets) validateMarketSettings(settings, errors);
 
   const parsed = rows.map((row) => parseRow(row, errors));
   const groups = groupRows(parsed, errors);
   checkLogos(abs, groups, errors);
   if (errors.length) throw new ManifestError(errors);
 
-  const manifest = buildManifest(abs, path.basename(abs), settings, alpha.config, groups, errors);
+  const manifest = buildManifest(abs, path.basename(abs), settings, groups, errors, buildMarkets);
   if (errors.length || !manifest) throw new ManifestError(errors);
   return { file: abs, dir: abs, manifest };
+}
+
+function validateMarketSettings(settings: BatchSettings, errors: string[]) {
+  const market = settings.market;
+  if (!market) {
+    errors.push("settings.yaml: market: required for the market step (missing key)");
+    return;
+  }
+  if (market.status === undefined) errors.push("settings.yaml: market.status: required for the market step (missing key)");
+  if (market.side === undefined) errors.push("settings.yaml: market.side: required for the market step (missing key)");
+  if (market.default_slippage_pct === undefined) {
+    errors.push("settings.yaml: market.default_slippage_pct: required for the market step (missing key)");
+  }
 }
 
 function readSettings(file: string, errors: string[]): BatchSettings | undefined {
@@ -341,22 +363,16 @@ function buildManifest(
   folder: string,
   batchName: string,
   settings: BatchSettings,
-  alpha: AlphaConfig,
   groups: Group[],
   errors: string[],
+  buildMarkets: boolean,
 ): Manifest | undefined {
   const currencies: Record<string, unknown>[] = [];
   const markets: Record<string, unknown>[] = [];
   const listingRows: Record<string, unknown>[] = [];
   const tokens: Record<string, unknown>[] = [];
   const fa: Record<string, { fa_name: string; fa_symbol: string }> = {};
-  const marketFromSettings = settings.market ?? {};
-  const marketBase = {
-    ...alpha.market_defaults,
-    ...marketFromSettings,
-    is_prelaunch: marketFromSettings.is_prelaunch ?? alpha.market_defaults.is_prelaunch ?? false,
-    default_slippage_pct: marketFromSettings.default_slippage_pct ?? alpha.market_defaults.default_slippage_pct ?? 2.5,
-  };
+  const marketCfg = buildMarkets ? settings.market : undefined;
 
   for (const group of groups) {
     const first = group.rows[0];
@@ -390,11 +406,6 @@ function buildManifest(
 
     for (const row of group.rows) {
       if (!row.network || !row.contract || row.decimals === undefined || !row.quote) continue;
-      const alphaNet = alphaNetworkForDesk(row.network, alpha.networks);
-      if (!alphaNet) {
-        errors.push(`tokens.csv row ${row.line} column network: desk chain "${row.network}" is not listed in config/alpha.yaml networks (add a mapping before running market)`);
-        continue;
-      }
       listingRows.push({
         symbol: first.symbol,
         desk_network: row.network,
@@ -402,27 +413,30 @@ function buildManifest(
         decimals: row.decimals,
         native_quote: row.quote,
       });
+      if (!buildMarkets || !marketCfg) continue;
+      if (marketCfg.status === undefined || marketCfg.side === undefined || marketCfg.default_slippage_pct === undefined) continue;
       markets.push({
         base_currency: first.symbol,
         quote_currency: row.quote,
-        base_token: { contract_address: row.contract, network: alphaNet },
-        status: marketBase.status,
-        side: marketBase.side,
-        is_prelaunch: marketBase.is_prelaunch,
-        default_slippage_pct: marketBase.default_slippage_pct,
+        base_token: { contract_address: row.contract },
+        status: marketCfg.status,
+        side: marketCfg.side,
+        is_prelaunch: marketCfg.is_prelaunch ?? false,
+        default_slippage_pct: marketCfg.default_slippage_pct,
       });
     }
   }
   if (errors.length) return undefined;
-  const parsed = parseManifest({
+  const doc: Record<string, unknown> = {
     batch: batchName,
     currency_defaults: settings.currency,
     currencies,
-    markets,
     tokens,
     translations: { fa },
     listing_rows: listingRows,
-  });
+  };
+  if (markets.length) doc.markets = markets;
+  const parsed = parseManifest(doc);
   if (!parsed.manifest) {
     errors.push(...parsed.errors);
     return undefined;

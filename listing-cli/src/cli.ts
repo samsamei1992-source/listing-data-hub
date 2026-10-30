@@ -89,9 +89,10 @@ async function runSteps(steps: Step[], o: Opts, rawIo: Io, env: NodeJS.ProcessEn
     io.err("error: pass exactly one of --manifest <file> or --batch <folder>");
     return 2;
   }
+  const buildMarkets = steps.some((s) => s.name === "market");
   let loaded;
   try {
-    loaded = o.batch ? loadBatchFolder(o.batch) : loadManifest(o.manifest!);
+    loaded = o.batch ? loadBatchFolder(o.batch, { buildMarkets }) : loadManifest(o.manifest!);
   } catch (e) {
     if (e instanceof ManifestError) {
       io.err(o.batch ? "batch validation failed; nothing written or sent:" : "manifest validation failed; nothing written or sent:");
