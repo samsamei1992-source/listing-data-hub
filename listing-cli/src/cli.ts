@@ -3,6 +3,7 @@
 import { Command, CommanderError } from "commander";
 import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { loadBatchFolder } from "./batch-folder.js";
 import { loadManifest, ManifestError } from "./manifest.js";
 import { formatTable, type Row } from "./report.js";
 import { logoStep } from "./steps/logo.js";
@@ -19,7 +20,7 @@ export const STEPS: Step[] = [pendingStep("token"), currencyStep, marketStep, lo
 export type Io = { out: (s: string) => void; err: (s: string) => void };
 const defaultIo: Io = { out: (s) => console.log(s), err: (s) => console.error(s) };
 
-type Opts = { manifest: string; apply?: boolean; cdnRepo?: string; out: string };
+type Opts = { manifest?: string; batch?: string; apply?: boolean; cdnRepo?: string; out: string };
 
 /** Runs the CLI and returns the exit code (0 ok, 1 failures, 2 usage / not implemented). */
 export async function main(argv: string[], io: Io = defaultIo, env: NodeJS.ProcessEnv = process.env): Promise<number> {
@@ -31,7 +32,8 @@ export async function main(argv: string[], io: Io = defaultIo, env: NodeJS.Proce
 
   const addCommon = (c: Command) =>
     c
-      .requiredOption("-m, --manifest <file>", "batch manifest (.yaml/.yml/.json)")
+      .option("-m, --manifest <file>", "batch manifest (.yaml/.yml/.json)")
+      .option("--batch <folder>", "batch folder: tokens.csv, settings.yaml, and logos/")
       .option("--apply", "actually write files / send requests that change data (default is dry-run)", false)
       .option("--cdn-repo <path>", "local checkout of the CDN git repo (logo step)")
       .option("--out <dir>", "output folder for the CDN merge request (logo step)", "./out/cdn-mr");
@@ -80,13 +82,19 @@ async function runSteps(steps: Step[], o: Opts, rawIo: Io, env: NodeJS.ProcessEn
     for (const m of envErrors) io.err(`  - ${m}`);
     return 1;
   }
-  // 2. the whole manifest.
+  // 2. the whole manifest, or a batch folder converted into that same manifest.
+  const hasManifest = Boolean(o.manifest);
+  const hasBatch = Boolean(o.batch);
+  if (hasManifest === hasBatch) {
+    io.err("error: pass exactly one of --manifest <file> or --batch <folder>");
+    return 2;
+  }
   let loaded;
   try {
-    loaded = loadManifest(o.manifest);
+    loaded = o.batch ? loadBatchFolder(o.batch) : loadManifest(o.manifest!);
   } catch (e) {
     if (e instanceof ManifestError) {
-      io.err("manifest validation failed; nothing written or sent:");
+      io.err(o.batch ? "batch validation failed; nothing written or sent:" : "manifest validation failed; nothing written or sent:");
       for (const m of e.errors) io.err(`  - ${m}`);
       return 1;
     }
