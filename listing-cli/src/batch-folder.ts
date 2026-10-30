@@ -91,26 +91,36 @@ function cell(raw: Record<string, string>, column: string): string | undefined {
   return value === "" ? undefined : value;
 }
 
-export function loadBatchFolder(folder: string): LoadedManifest {
+export type LoadBatchFolderOptions = {
+  /** Load config/alpha.yaml and build markets[] (market step only). Currency and logo omit this. */
+  requireAlphaConfig?: boolean;
+};
+
+export function loadBatchFolder(folder: string, options: LoadBatchFolderOptions = {}): LoadedManifest {
+  const requireAlpha = options.requireAlphaConfig ?? false;
   const abs = path.resolve(folder);
   const errors: string[] = [];
   if (!existsSync(abs) || !statSync(abs).isDirectory()) {
     throw new ManifestError([`batch folder ${abs} is not a directory`]);
   }
-  const alpha = loadAlphaConfig();
-  if (alpha.errors.length) throw new ManifestError(alpha.errors);
+  let alphaConfig: AlphaConfig | undefined;
+  if (requireAlpha) {
+    const alpha = loadAlphaConfig();
+    if (alpha.errors.length) throw new ManifestError(alpha.errors);
+    alphaConfig = alpha.config;
+  }
   const settingsPath = path.join(abs, "settings.yaml");
   const csvPath = path.join(abs, "tokens.csv");
   const settings = readSettings(settingsPath, errors);
   const rows = readCsv(csvPath, errors);
-  if (!settings || !rows || !alpha.config) throw new ManifestError(errors);
+  if (!settings || !rows) throw new ManifestError(errors);
 
   const parsed = rows.map((row) => parseRow(row, errors));
   const groups = groupRows(parsed, errors);
   checkLogos(abs, groups, errors);
   if (errors.length) throw new ManifestError(errors);
 
-  const manifest = buildManifest(abs, path.basename(abs), settings, alpha.config, groups, errors);
+  const manifest = buildManifest(abs, path.basename(abs), settings, alphaConfig, groups, errors, requireAlpha);
   if (errors.length || !manifest) throw new ManifestError(errors);
   return { file: abs, dir: abs, manifest };
 }
@@ -341,9 +351,10 @@ function buildManifest(
   folder: string,
   batchName: string,
   settings: BatchSettings,
-  alpha: AlphaConfig,
+  alpha: AlphaConfig | undefined,
   groups: Group[],
   errors: string[],
+  requireAlpha: boolean,
 ): Manifest | undefined {
   const currencies: Record<string, unknown>[] = [];
   const markets: Record<string, unknown>[] = [];
@@ -351,12 +362,14 @@ function buildManifest(
   const tokens: Record<string, unknown>[] = [];
   const fa: Record<string, { fa_name: string; fa_symbol: string }> = {};
   const marketFromSettings = settings.market ?? {};
-  const marketBase = {
-    ...alpha.market_defaults,
-    ...marketFromSettings,
-    is_prelaunch: marketFromSettings.is_prelaunch ?? alpha.market_defaults.is_prelaunch ?? false,
-    default_slippage_pct: marketFromSettings.default_slippage_pct ?? alpha.market_defaults.default_slippage_pct ?? 2.5,
-  };
+  const marketBase = alpha
+    ? {
+        ...alpha.market_defaults,
+        ...marketFromSettings,
+        is_prelaunch: marketFromSettings.is_prelaunch ?? alpha.market_defaults.is_prelaunch ?? false,
+        default_slippage_pct: marketFromSettings.default_slippage_pct ?? alpha.market_defaults.default_slippage_pct ?? 2.5,
+      }
+    : undefined;
 
   for (const group of groups) {
     const first = group.rows[0];
@@ -390,11 +403,6 @@ function buildManifest(
 
     for (const row of group.rows) {
       if (!row.network || !row.contract || row.decimals === undefined || !row.quote) continue;
-      const alphaNet = alphaNetworkForDesk(row.network, alpha.networks);
-      if (!alphaNet) {
-        errors.push(`tokens.csv row ${row.line} column network: desk chain "${row.network}" is not listed in config/alpha.yaml networks (add a mapping before running market)`);
-        continue;
-      }
       listingRows.push({
         symbol: first.symbol,
         desk_network: row.network,
@@ -402,6 +410,12 @@ function buildManifest(
         decimals: row.decimals,
         native_quote: row.quote,
       });
+      if (!requireAlpha || !alpha || !marketBase) continue;
+      const alphaNet = alphaNetworkForDesk(row.network, alpha.networks);
+      if (!alphaNet) {
+        errors.push(`tokens.csv row ${row.line} column network: desk chain "${row.network}" is not listed in config/alpha.yaml networks (add a mapping before running market)`);
+        continue;
+      }
       markets.push({
         base_currency: first.symbol,
         quote_currency: row.quote,
@@ -414,15 +428,16 @@ function buildManifest(
     }
   }
   if (errors.length) return undefined;
-  const parsed = parseManifest({
+  const doc: Record<string, unknown> = {
     batch: batchName,
     currency_defaults: settings.currency,
     currencies,
-    markets,
     tokens,
     translations: { fa },
     listing_rows: listingRows,
-  });
+  };
+  if (markets.length) doc.markets = markets;
+  const parsed = parseManifest(doc);
   if (!parsed.manifest) {
     errors.push(...parsed.errors);
     return undefined;

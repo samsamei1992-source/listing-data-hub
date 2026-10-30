@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { execSync } from "node:child_process";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, before, beforeEach, describe, it } from "node:test";
@@ -46,9 +47,9 @@ const row = (over: Partial<Record<string, string>> = {}) => {
   return [cell.symbol, cell.name, cell.network, cell.contract_address, cell.decimals, cell.ucid, cell.fa_name, cell.fa_symbol, cell.quote].join(",");
 };
 
-function load(dir: string) {
+function load(dir: string, requireAlphaConfig = false) {
   try {
-    return { manifest: loadBatchFolder(dir).manifest, errors: [] as string[] };
+    return { manifest: loadBatchFolder(dir, { requireAlphaConfig }).manifest, errors: [] as string[] };
   } catch (e) {
     if (e instanceof ManifestError) return { manifest: undefined, errors: e.errors };
     throw e;
@@ -61,7 +62,7 @@ before(() => {
 
 describe("batch folder", () => {
   it("parses desk-shaped export into currency without network links, markets per row, and listing_rows", () => {
-    const loaded = loadBatchFolder(example);
+    const loaded = loadBatchFolder(example, { requireAlphaConfig: true });
     assert.equal(loaded.manifest.currencies.length, 1);
     assert.equal(loaded.manifest.currencies[0]?.symbol, "EXAMPLE");
     assert.deepEqual(loaded.manifest.currencies[0]?.network_links, []);
@@ -74,6 +75,14 @@ describe("batch folder", () => {
     assert.equal(loaded.manifest.listing_rows?.length, 2);
     assert.equal(loaded.manifest.translations?.fa?.EXAMPLE?.fa_name, "نمونه");
     assert.equal(loaded.manifest.tokens[0]?.logo.png, "logos/example.png");
+  });
+
+  it("loads currency and logo data without config/alpha.yaml", () => {
+    const loaded = loadBatchFolder(example);
+    assert.equal(loaded.manifest.currencies.length, 1);
+    assert.equal(loaded.manifest.markets.length, 0);
+    assert.equal(loaded.manifest.listing_rows?.length, 2);
+    assert.equal(loaded.manifest.tokens.length, 1);
   });
 
   it("accepts a quoted comma and a BOM", () => {
@@ -95,7 +104,7 @@ describe("batch folder", () => {
   it("fails when a desk chain is missing from alpha config networks", () => {
     const dir = mkdtempSync(path.join(tmpdir(), "batch-folder-"));
     writeBatch(dir, `${header}\n${row({ network: "unknown_chain", quote: "ETH" })}\n`);
-    const result = load(dir);
+    const result = load(dir, true);
     assert.equal(result.manifest, undefined);
     assert.ok(result.errors.some((e) => /unknown_chain/.test(e) && /alpha\.yaml networks/.test(e)), result.errors.join(" | "));
   });
@@ -237,6 +246,81 @@ describe("example batch folder logo dry-run", () => {
   });
 });
 
+describe("alpha config scope", () => {
+  let savedAlphaEnv: string | undefined;
+
+  beforeEach(() => {
+    savedAlphaEnv = process.env.LISTING_CLI_ALPHA_CONFIG;
+    delete process.env.LISTING_CLI_ALPHA_CONFIG;
+  });
+
+  afterEach(() => {
+    if (savedAlphaEnv === undefined) delete process.env.LISTING_CLI_ALPHA_CONFIG;
+    else process.env.LISTING_CLI_ALPHA_CONFIG = savedAlphaEnv;
+  });
+
+  it("currency and logo dry-run without alpha.yaml", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "batch-no-alpha-"));
+    writeBatch(dir, `${header}\n${row()}\n`);
+    const nc = await startNcMock();
+    try {
+      const curOk = await run(["currency", "--batch", dir], {
+        ADMIN_BASE_URL: nc.base,
+        ADMIN_COOKIE: NC_COOKIE,
+        ADMIN_ALLOW_HTTP_LOCALHOST: "1",
+      });
+      assert.equal(curOk.code, 0, curOk.stdout + curOk.stderr);
+      assert.doesNotMatch(curOk.stderr + curOk.stdout, /alpha config/);
+    } finally {
+      await nc.close();
+    }
+    const out = path.join(mkdtempSync(path.join(tmpdir(), "batch-logo-")), "out");
+    const logo = await run(["logo", "--batch", dir, "--cdn-repo", cdn, "--out", out]);
+    assert.equal(logo.code, 0, logo.stdout + logo.stderr);
+    assert.doesNotMatch(logo.stderr + logo.stdout, /alpha config/);
+  });
+
+  it("market fails validation before any request when alpha.yaml is missing", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "batch-no-alpha-mkt-"));
+    writeBatch(dir, `${header}\n${row()}\n`);
+    const mock = await startMock();
+    try {
+      const result = await run(["market", "--batch", dir], {
+        ADMIN_BASE_URL: mock.base,
+        ADMIN_COOKIE: COOKIE,
+        ADMIN_ALLOW_HTTP_LOCALHOST: "1",
+      });
+      assert.equal(result.code, 1, result.stdout + result.stderr);
+      assert.match(result.stderr, /alpha config .* not found/);
+      assert.doesNotMatch(result.stderr, /dist\/config\/alpha\.yaml/);
+      assert.equal(mock.requests.length, 0);
+    } finally {
+      await mock.close();
+    }
+  });
+
+  it("default alpha path points at listing-cli/config (dist build)", () => {
+    const pkgRoot = path.join(root, "..");
+    const cfgPath = path.join(pkgRoot, "config", "alpha.yaml");
+    writeFileSync(cfgPath, readFileSync(alphaFixture));
+    try {
+      execSync("npm run build", { cwd: pkgRoot, stdio: "pipe" });
+      const out = execSync(
+        `node --input-type=module -e "import { defaultAlphaConfigPath } from './dist/src/alpha-config.js'; console.log(defaultAlphaConfigPath());"`,
+        { cwd: pkgRoot, encoding: "utf8" },
+      ).trim();
+      assert.equal(out, cfgPath);
+      assert.doesNotMatch(out, /dist[/\\]config/);
+    } finally {
+      try {
+        unlinkSync(cfgPath);
+      } catch {
+        /* removed test file */
+      }
+    }
+  });
+});
+
 describe("alpha config validation", () => {
   it("rejects an empty networks map before any request", () => {
     const dir = mkdtempSync(path.join(tmpdir(), "batch-alpha-"));
@@ -247,7 +331,7 @@ describe("alpha config validation", () => {
     try {
       const batch = mkdtempSync(path.join(tmpdir(), "batch-empty-net-"));
       writeBatch(batch, `${header}\n${row()}\n`);
-      const result = load(batch);
+      const result = load(batch, true);
       assert.equal(result.manifest, undefined);
       assert.ok(result.errors.some((e) => /networks map must not be empty/.test(e)), result.errors.join(" | "));
     } finally {

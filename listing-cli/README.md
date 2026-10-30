@@ -50,7 +50,7 @@ my-batch/
   logos/<lowercase symbol>.png    # optional <lowercase symbol>.svg
 ```
 
-Before the first `market --batch`, copy `config/alpha.yaml.example` to `config/alpha.yaml` (or set `LISTING_CLI_ALPHA_CONFIG` to another file) and fill in **networks** and **market_defaults**. The zip does not carry Alpha network strings or authoritative market status/side.
+Before the first **`market --batch`**, copy `config/alpha.yaml.example` to `config/alpha.yaml` (or set `LISTING_CLI_ALPHA_CONFIG`). **`currency --batch`** and **`logo --batch`** do not read this file.
 
 `tokens.csv` is UTF-8, with or without a BOM. The header is required. One row is one token on one network (the desk picks a single best network per token). Quoted fields are supported.
 
@@ -86,7 +86,7 @@ The desk may also echo `status` and `side` in `settings.yaml`; the CLI reads **s
 | `market_defaults.is_prelaunch` | optional bool; defaults to `false`. |
 | `market_defaults.default_slippage_pct` | optional; overridden by `settings.yaml` `market.default_slippage_pct` when set. |
 
-Validation before any network call fails the whole batch on: a desk chain missing from `networks`, empty `networks`, missing `market_defaults.status` or `side`, bad ucid/decimals/address, duplicate symbols/network pairs, or logo CDN rule violations.
+Validation before any network call fails the whole batch on bad ucid/decimals/address, duplicate symbols/network pairs, or logo CDN rule violations. **`market --batch`** additionally requires a valid `config/alpha.yaml` (every exported desk chain mapped, non-empty `networks`, and `market_defaults.status` / `side` set).
 
 **Currency step** (`currency --batch`): creates draft **Currency** rows only (symbol, name, ucid, display_precision, scale, binance_symbol). It does **not** create network links or send `hide_deposit_withdraw`. Existing currencies are reported as skipped (ucid conflict still fails). The report lists each row’s desk chain, contract, decimals, and native quote so you can add network links in admin by hand.
 
@@ -97,6 +97,8 @@ npx tsx src/cli.ts logo --batch examples/batch-folder --cdn-repo ~/src/cdn --out
 npx tsx src/cli.ts currency --batch my-batch
 npx tsx src/cli.ts market --batch my-batch --apply
 ```
+
+The `all` subcommand is not usable yet (`token` and `translation` are stubs); run **`currency`**, **`market`**, and **`logo`** separately as above.
 
 See `examples/batch-folder/` and `config/alpha.yaml.example`.
 

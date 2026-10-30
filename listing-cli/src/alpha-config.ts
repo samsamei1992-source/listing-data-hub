@@ -6,8 +6,6 @@ import { parse as parseYaml } from "yaml";
 import { z } from "zod";
 import { MARKET_SIDE, MARKET_STATUS, slippageSchema } from "./manifest.js";
 
-const CLI_ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
-
 const statusSchema = z.enum(Object.keys(MARKET_STATUS) as [keyof typeof MARKET_STATUS]);
 const sideSchema = z.enum(Object.keys(MARKET_SIDE) as [keyof typeof MARKET_SIDE]);
 
@@ -25,8 +23,28 @@ export const AlphaConfigSchema = z.strictObject({
 });
 export type AlphaConfig = z.infer<typeof AlphaConfigSchema>;
 
+/** Directory containing listing-cli's package.json (works from src/ or dist/src/). */
+export function listingCliPackageRoot(fromModuleDir = path.dirname(fileURLToPath(import.meta.url))): string {
+  let cur = fromModuleDir;
+  for (let depth = 0; depth < 6; depth++) {
+    const pkgPath = path.join(cur, "package.json");
+    if (existsSync(pkgPath)) {
+      try {
+        const name = (JSON.parse(readFileSync(pkgPath, "utf8")) as { name?: string }).name;
+        if (name === "listing-cli") return cur;
+      } catch {
+        /* try parent */
+      }
+    }
+    const parent = path.dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+  }
+  return path.join(fromModuleDir, "..");
+}
+
 export function defaultAlphaConfigPath(): string {
-  return process.env.LISTING_CLI_ALPHA_CONFIG ?? path.join(CLI_ROOT, "config", "alpha.yaml");
+  return process.env.LISTING_CLI_ALPHA_CONFIG ?? path.join(listingCliPackageRoot(), "config", "alpha.yaml");
 }
 
 export function loadAlphaConfig(file = defaultAlphaConfigPath()): { config?: AlphaConfig; errors: string[] } {
