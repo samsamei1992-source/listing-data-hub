@@ -229,8 +229,23 @@ function BatchReadinessPanel({ readiness }: { readiness: BatchReadiness | null }
         <span className="text-muted-foreground">, {readiness.notReadyCount.toLocaleString("en-US")} not ready</span>
       </p>
       <p className="text-sm text-muted-foreground">
-        Download exports only ready tokens. ucid comes from CoinMarketCap backfill; network names are desk chain ids; quote is the native coin per chain.
+        Download exports only ready tokens on their most liquid network. ucid comes from CoinMarketCap backfill; quote is the native coin per chain.
       </p>
+      {readiness.tokens.some((token) => token.ready && token.picked) ? (
+        <ul className="grid gap-2 text-sm" data-testid="batch-ready">
+          {readiness.tokens
+            .filter((token) => token.ready && token.picked)
+            .map((token) => (
+              <li key={token.canonical} className="rounded-lg border px-3 py-2">
+                <span className="font-medium">{token.canonical}</span>
+                <span className="text-muted-foreground">
+                  {" "}
+                  — {token.picked!.chainId}, ${token.picked!.liquidityUsd.toLocaleString("en-US")} liquidity
+                </span>
+              </li>
+            ))}
+        </ul>
+      ) : null}
       {readiness.notReady.length ? (
         <ul className="grid gap-2 text-sm" data-testid="batch-not-ready">
           {readiness.notReady.map((token) => (

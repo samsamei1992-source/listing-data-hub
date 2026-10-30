@@ -20,6 +20,7 @@ type ContractSql = {
   ambiguous: boolean;
   decimals: number | null;
   ucid: number | null;
+  liquidity_usd: string | null;
 };
 
 type LogoSql = { canonical: string; variant: "png" | "svg"; content: Buffer };
@@ -47,10 +48,18 @@ export async function loadBatchContext(selectionId: string): Promise<BatchContex
       `SELECT a.symbol AS canonical, a.ucid, c.id AS chain_id, c.name AS chain_name, ac.kind,
               COALESCE(ac.address, '') AS contract_address,
               (ac.status = 'ambiguous') AS ambiguous,
-              CASE WHEN ac.verified_at IS NOT NULL THEN ac.decimals ELSE NULL END AS decimals
+              CASE WHEN ac.verified_at IS NOT NULL THEN ac.decimals ELSE NULL END AS decimals,
+              dex.liquidity_usd::text AS liquidity_usd
        FROM v3.asset a
        JOIN v3.asset_contract ac ON ac.asset_id = a.id
        JOIN v3.chain c ON c.id = ac.chain_id
+       LEFT JOIN LATERAL (
+         SELECT d.liquidity_usd
+         FROM v3.dex_check_latest d
+         JOIN v3.data_source ds ON ds.id = d.data_source_id AND ds.code = 'dexscreener'
+         WHERE d.asset_contract_id = ac.id
+         LIMIT 1
+       ) dex ON TRUE
        WHERE a.symbol = ANY($1::text[])`,
       [canonicals],
     ),
@@ -78,6 +87,8 @@ export async function loadBatchContext(selectionId: string): Promise<BatchContex
   for (const row of contracts.rows) {
     ucidBySymbol.set(row.canonical, row.ucid === null || row.ucid === undefined ? null : Number(row.ucid));
     const check = checks.get(pairKey(row.canonical, row.chain_name, row.contract_address));
+    const liquidityRaw = row.liquidity_usd?.trim();
+    const liquidityParsed = liquidityRaw ? Number(liquidityRaw) : NaN;
     const contract: BundleContract = {
       chainId: row.chain_id,
       chainName: row.chain_name,
@@ -85,6 +96,7 @@ export async function loadBatchContext(selectionId: string): Promise<BatchContex
       contractAddress: row.contract_address,
       ambiguous: Boolean(row.ambiguous) || Boolean(check?.ambiguous),
       decimals: row.decimals === null || row.decimals === undefined ? null : Number(row.decimals),
+      liquidityUsd: Number.isFinite(liquidityParsed) ? liquidityParsed : null,
     };
     const list = grouped.get(row.canonical) ?? [];
     list.push(contract);
