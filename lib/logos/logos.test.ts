@@ -2,17 +2,14 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import sharp from "sharp";
-import { unzipSync } from "fflate";
 
 import { toChecksumAddress } from "./checksum";
 import { chooseContracts } from "./contracts";
 import { cdnSymbol, lookupCdn } from "./inventory";
 import { toPng256 } from "./image";
-import { toManifestCsv, type ManifestRow } from "./manifest";
 import { isPredictionMarket, isStockPerp, logoFailureAction, planLogoLookup, soleResolvedAddress } from "./policy";
 import { manualLogoRows } from "./review";
 import { normalizeSvg } from "./svg";
-import { zipSync, strToU8 } from "fflate";
 
 test("cdn stems are lowercase canonicals and the inventory is case-insensitive", () => {
   assert.equal(cdnSymbol("PEPE"), "pepe");
@@ -84,36 +81,6 @@ test("a raster becomes a 256 png and is not wrapped in an svg", async () => {
   assert.equal(meta.format, "png");
 });
 
-test("manifest and zip use the cdn layout", () => {
-  const rows: ManifestRow[] = [
-    {
-      symbol: "example",
-      name: "Example, Coin",
-      pngPath: "crypto/example.png",
-      svgPath: "",
-      sourceUrl: "https://example.test/logo.png",
-      status: "found",
-      contractAddress: "0xabc",
-      chain: "Ethereum",
-      decimals: "",
-    },
-  ];
-  const csv = toManifestCsv(rows);
-  assert.equal(
-    csv.split("\n")[0],
-    "symbol,name,png_path,svg_path,source_url,status,logo_status,contract_address,chain,decimals",
-  );
-  assert.match(csv, /"Example, Coin"/);
-  assert.equal(csv.trimEnd().split("\n")[1]?.endsWith(","), true);
-  const zipped = zipSync({
-    "logos.csv": strToU8(csv),
-    "crypto/example.png": new Uint8Array([1, 2, 3]),
-  });
-  const opened = unzipSync(zipped);
-  assert.deepEqual(Object.keys(opened).sort(), ["crypto/example.png", "logos.csv"]);
-  assert.match(csv, /,found,found,/);
-});
-
 test("a rate limit is retried and a prediction market is skipped", () => {
   assert.equal(logoFailureAction(new Error("HTTP 429 from https://api.coingecko.com")), "retry");
   assert.equal(logoFailureAction(new Error("HTTP 503 from https://api.coingecko.com")), "retry");
@@ -166,7 +133,7 @@ test("a stock perp is not fetched from its token contract", () => {
   assert.equal(plan.action, "review");
 });
 
-test("the review seed is the manual rows and the export names logos.csv", () => {
+test("the review seed is the manual rows", () => {
   const rows = manualLogoRows();
   assert.ok(rows.length > 100);
   assert.equal(rows.every((row) => row.nextAction.startsWith("manual:")), true);

@@ -21,6 +21,8 @@ export async function GET(request: Request) {
       tokens: listing.inputs.map((token) => ({
         canonical: token.canonical,
         exchangeName: token.exchangeName,
+        faName: token.faName,
+        faSource: token.faSource,
         hasPng: Boolean(token.png),
         hasStoredSvg: Boolean(token.svg),
         chains: token.contracts.map((row) => ({

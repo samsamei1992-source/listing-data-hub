@@ -3,7 +3,6 @@ import test from "node:test";
 
 import { chainProfile } from "./chains";
 import {
-  CSV_HEADER,
   buildFlags,
   chooseFa,
   decodeAbiString,
@@ -15,10 +14,8 @@ import {
   priceImpactPct,
   scaleAmount,
   symbolsMatch,
-  toChecklistCsv,
   verdicts,
 } from "./text";
-import type { ChecklistRow } from "./types";
 
 test("abi strings decode dynamic text and bytes32 tickers", () => {
   const dynamic = `0x${"0".repeat(62)}20${"0".repeat(62)}05${Buffer.from("TRUMP").toString("hex")}${"0".repeat(54)}`;
@@ -132,53 +129,6 @@ test("badges fail a symbol mismatch and pass a found route", () => {
     dex: "unchecked",
     screen: "unchecked",
   });
-});
-
-test("csv keeps the required columns first", () => {
-  assert.equal(CSV_HEADER[0], "symbol");
-  assert.equal(CSV_HEADER[4], "fa_source");
-  assert.equal(CSV_HEADER[5], "fa_symbol_source");
-  assert.equal(CSV_HEADER[21], "flags");
-  const csv = toChecklistCsv([
-    {
-      canonical: "TRUMP",
-      network: "Solana",
-      contractAddress: "Mint",
-      ambiguous: false,
-      decimals: "6",
-      name: "",
-      onchainSymbol: "",
-      exchangeName: "",
-      faName: "",
-      faSymbol: "",
-      faSource: "none",
-      faSymbolSource: "",
-      logoPath: "",
-      logoStatus: "unchecked",
-      rangoSupported: "",
-      rangoRoute: "",
-      kyberRoute: "",
-      kyberImpact1k: "",
-      kyberDexes: "",
-      dexscreenerPairs: "",
-      dexscreenerTopPairUrl: "",
-      dexscreenerLiquidityUsd: "",
-      dexscreenerVolume24hUsd: "",
-      dexscreenerPairCreated: "",
-      dexscreenerTopDex: "",
-      flags: "fa_missing",
-      checkedAt: "",
-      info: "unchecked",
-      dex: "unchecked",
-      screen: "unchecked",
-      explorerUrl: "",
-      dexscreenerUrl: "",
-      rangoUrl: "",
-      kyberUrl: "",
-    } satisfies ChecklistRow,
-  ]);
-  assert.equal(csv.split("\n")[0], CSV_HEADER.join(","));
-  assert.match(csv, /TRUMP/);
 });
 
 test("solana has a dexscreener id and no kyber router", () => {

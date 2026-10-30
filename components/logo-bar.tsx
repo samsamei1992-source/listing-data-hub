@@ -6,7 +6,6 @@ import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { FETCH_BATCH } from "@/lib/logos/limits";
-import { buildLogoZip } from "@/lib/logos/package";
 
 type LogoRow = {
   canonical: string;
@@ -36,8 +35,7 @@ export function LogoBar({
 }) {
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
-  const [includeCdn, setIncludeCdn] = useState(false);
-  const [busy, setBusy] = useState<"find" | "zip" | null>(null);
+  const [busy, setBusy] = useState<"find" | null>(null);
   const [progress, setProgress] = useState("");
   const [status, setStatus] = useState<Record<string, string>>({});
 
@@ -133,59 +131,6 @@ export function LogoBar({
     }
   }
 
-  async function download() {
-    if (!selectionId) {
-      setError("Tick a token and wait a moment for the selection link to save.");
-      return;
-    }
-    if (counts.unchecked > 0) {
-      setError("Find logos before downloading. Unchecked tokens are still in the selection.");
-      return;
-    }
-    setBusy("zip");
-    setError(null);
-    try {
-      const response = await fetch("/api/logos/export", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ selectionId, includeCdn }),
-      });
-      if (!response.ok) {
-        const body = await response.json();
-        throw new Error(body.error || "Export failed");
-      }
-      const body = (await response.json()) as {
-        filename: string;
-        csv: string;
-        files: { canonical: string; pngPath: string; svgPath: string }[];
-      };
-      const zipped = await buildLogoZip({
-        csv: body.csv,
-        files: body.files,
-        onProgress: (done, total) => setProgress(total ? `Packing ${done} of ${total}` : ""),
-        fetchAsset: async (canonical, part) => {
-          const file = await fetch(`/api/logos/asset/${encodeURIComponent(canonical)}?part=${part}`);
-          if (!file.ok) return null;
-          return new Uint8Array(await file.arrayBuffer());
-        },
-      });
-      const bytes = new ArrayBuffer(zipped.byteLength);
-      new Uint8Array(bytes).set(zipped);
-      const blob = new Blob([bytes], { type: "application/zip" });
-      const url = URL.createObjectURL(blob);
-      const anchor = document.createElement("a");
-      anchor.href = url;
-      anchor.download = body.filename || `crypto-logos-${selectionId}.zip`;
-      anchor.click();
-      URL.revokeObjectURL(url);
-      setProgress("");
-    } catch (reason: unknown) {
-      setError(reason instanceof Error ? reason.message : "Export failed");
-    } finally {
-      setBusy(null);
-    }
-  }
-
   return (
     <div className="grid gap-2 rounded-xl border bg-card p-3" data-testid="logo-bar">
       <div className="flex flex-col gap-2 lg:flex-row lg:items-center">
@@ -211,19 +156,6 @@ export function LogoBar({
           </Button>
           <Button type="button" disabled={selected.length === 0 || busy != null} data-testid="find-logos" onClick={findLogos}>
             {busy === "find" ? "Finding…" : "Find logos"}
-          </Button>
-          <label className="flex items-center gap-2 text-xs text-muted-foreground">
-            <input type="checkbox" checked={includeCdn} onChange={(event) => setIncludeCdn(event.target.checked)} />
-            Include files already on the CDN
-          </label>
-          <Button
-            type="button"
-            variant="outline"
-            disabled={selected.length === 0 || busy != null}
-            data-testid="download-logos"
-            onClick={download}
-          >
-            {busy === "zip" ? "Packing…" : "Download ZIP"}
           </Button>
           <Button
             type="button"

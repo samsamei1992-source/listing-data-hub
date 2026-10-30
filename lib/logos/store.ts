@@ -5,7 +5,6 @@ import { ensureDecimals } from "../collector/decimals";
 import { chooseContracts, type LogoContract } from "./contracts";
 import { lookupCdn } from "./inventory";
 import type { ManifestRow } from "./manifest";
-import { toManifestCsv } from "./manifest";
 import { LogoRetry } from "./policy";
 import { loadLogoCatalogs, resolveLogo, type ResolvedLogo } from "./sources";
 
@@ -325,42 +324,6 @@ export async function fetchLogos(canonicals: string[]): Promise<{ results: LogoS
   await Promise.all(workers);
   await attachDecimals(results);
   return { results, pending };
-}
-
-export type LogoPackage = {
-  filename: string;
-  csv: string;
-  files: { canonical: string; pngPath: string; svgPath: string }[];
-};
-
-export async function exportSelection(id: string, options?: { includeCdn?: boolean }): Promise<LogoPackage | { pending: string[] } | null> {
-  const selection = await getSelection(id);
-  if (!selection) return null;
-  const statuses = await logoStatus(selection.canonicals);
-  const waiting = statuses.filter((row) => row.status === "unchecked").map((row) => row.canonical);
-  if (waiting.length) return { pending: waiting };
-  const ready = statuses.filter(
-    (row): row is (typeof statuses)[number] & { status: ManifestRow["status"] } => row.status !== "unchecked",
-  );
-  const manifest: ManifestRow[] = ready.map((row) => ({
-    symbol: row.symbol,
-    name: row.name,
-    pngPath: row.pngPath,
-    svgPath: row.svgPath,
-    sourceUrl: row.sourceUrl,
-    status: row.status,
-    contractAddress: row.contractAddress,
-    chain: row.chain,
-    decimals: row.decimals,
-  }));
-  const files = ready
-    .filter((row) => {
-      if (!(row.pngPath || row.svgPath)) return false;
-      if (row.status === "found") return true;
-      return Boolean(options?.includeCdn && row.status === "on_cdn");
-    })
-    .map((row) => ({ canonical: row.canonical, pngPath: row.pngPath, svgPath: row.svgPath }));
-  return { filename: `crypto-logos-${selection.id}.zip`, csv: toManifestCsv(manifest), files };
 }
 
 type StoredLogo = {
