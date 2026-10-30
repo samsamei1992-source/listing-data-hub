@@ -237,19 +237,31 @@ async function resolveToken(client: AdminClient, m: Market, quoteCurrencyId?: nu
   const results = ((parseJson(r.text, "autocomplete") as { results?: AutocompleteItem[] }).results ?? []);
   const evm = EVM_ADDRESS_RE.test(ref.contract_address);
   const same = (a: string) => (evm ? a.toLowerCase() === ref.contract_address.toLowerCase() : a === ref.contract_address);
+  const deskMatch = quoteCurrencyId !== undefined;
   const nativeFilter = ref.native_currency ?? quoteCurrencyId;
-  const hits = results.filter(
-    (t) =>
-      same(String(t.contract_address ?? "")) &&
-      (ref.network === undefined || networkOf(t)?.toLowerCase() === ref.network.toLowerCase()) &&
-      (nativeFilter === undefined || t.native_currency === nativeFilter),
-  );
-  const want = `contract ${ref.contract_address}${ref.network ? ` network ${ref.network}` : ""}${nativeFilter !== undefined ? ` native_currency ${nativeFilter}` : ""}`;
+  const hits = results.filter((t) => {
+    if (!same(String(t.contract_address ?? ""))) return false;
+    if (nativeFilter !== undefined && t.native_currency !== nativeFilter) return false;
+    if (!deskMatch && ref.network !== undefined && networkOf(t)?.toLowerCase() !== ref.network.toLowerCase()) return false;
+    return true;
+  });
+  const want = deskMatch
+    ? `contract ${ref.contract_address} native_currency ${nativeFilter}`
+    : `contract ${ref.contract_address}${ref.network ? ` network ${ref.network}` : ""}${nativeFilter !== undefined ? ` native_currency ${nativeFilter}` : ""}`;
   if (!hits.length) throw new Error(`token not synced: no alpha token matches ${want}`);
-  if (hits.length > 1) throw new Error(`base_token: ${hits.length} alpha tokens match ${want}: ${hits.map((h) => `"${h.text}" native_currency=${h.native_currency}`).join("; ")}; add network/native_currency`);
+  if (hits.length > 1) {
+    throw new Error(
+      `base_token: ${hits.length} alpha tokens match ${want}: ${hits.map((h) => `"${h.text}" network=${networkOf(h) ?? "?"} native_currency=${h.native_currency}`).join("; ")}`,
+    );
+  }
   const t = hits[0]!;
   if (!Number.isInteger(t.native_currency)) throw new Error(`base_token: token ${t.id} has no native_currency`);
-  return { id: t.id, native: t.native_currency!, note: `base_token=${t.id} ("${t.text}", native_currency=${t.native_currency})` };
+  const net = networkOf(t);
+  return {
+    id: t.id,
+    native: t.native_currency!,
+    note: `base_token=${t.id} ("${t.text}"${net ? `, network=${net}` : ""}, native_currency=${t.native_currency})`,
+  };
 }
 
 /**

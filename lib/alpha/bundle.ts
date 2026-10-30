@@ -162,6 +162,7 @@ export function buildBatchFolder(source: BundleSource): { reasons: string[] } | 
   if (reasons.length || !rows.length) return { reasons: reasons.length ? reasons : ["no rows to export"] };
 
   const settings = {
+    // listing-cli market step reads status, side, and default_slippage_pct from this block (no separate config file).
     currency: { display_precision: FIXED_SETTINGS.displayPrecision, scale: FIXED_SETTINGS.scale },
     market: {
       status: FIXED_SETTINGS.status,
