@@ -9,6 +9,8 @@ import type { ChainMap, ListingForm } from "@/lib/alpha/bundle";
 type TokenRow = {
   canonical: string;
   exchangeName: string;
+  faName: string;
+  faSource: string;
   hasPng: boolean;
   hasStoredSvg: boolean;
   chains: Array<{ id: string; name: string; kind: string; decimals: number | null; contractAddress: string }>;
@@ -22,21 +24,21 @@ type Editor = {
   tokens: TokenRow[];
 };
 
-export async function downloadListingBundle(selectionId: string): Promise<{ ok: boolean; reasons: string[]; error?: string }> {
-  const response = await fetch(`/api/alpha/bundle?sel=${encodeURIComponent(selectionId)}`);
+export async function downloadBatchFolder(selectionId: string): Promise<{ ok: boolean; reasons: string[]; error?: string }> {
+  const response = await fetch(`/api/alpha/batch?sel=${encodeURIComponent(selectionId)}`);
   if (response.status === 409) {
     const body = (await response.json()) as { reasons?: string[]; error?: string };
-    return { ok: false, reasons: body.reasons?.length ? body.reasons : [body.error || "Listing bundle is not ready"] };
+    return { ok: false, reasons: body.reasons?.length ? body.reasons : [body.error || "Batch folder is not ready"] };
   }
   if (!response.ok) {
     const body = (await response.json().catch(() => ({}))) as { error?: string };
-    return { ok: false, reasons: [], error: body.error || "Could not download the listing bundle" };
+    return { ok: false, reasons: [], error: body.error || "Could not download the batch folder" };
   }
   const blob = await response.blob();
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;
-  link.download = `listing-bundle-${selectionId}.zip`;
+  link.download = `listing-batch-${selectionId}.zip`;
   link.click();
   URL.revokeObjectURL(url);
   return { ok: true, reasons: [] };
@@ -126,11 +128,12 @@ export function ListingBundleForm({
   return (
     <section id="listing-bundle" className="grid gap-4 rounded-xl border bg-card p-4" data-testid="listing-bundle">
       <div>
-        <h2 className="font-heading text-xl font-medium">Listing bundle</h2>
+        <h2 className="font-heading text-xl font-medium">Listing batch folder</h2>
         <p className="mt-1 max-w-3xl text-sm text-muted-foreground">
-          Download sends a ZIP the listing CLI can read: manifest.yaml, crypto logos, and desk-review.json.
-          ucid is the CoinMarketCap ID. Decimals come from the verified chain reading, not from this form.
-          Admin network symbols start empty. An unmapped chain blocks the download. The chain map is shared by every selection.
+          Download sends a ZIP that listing-cli reads as a batch folder: tokens.csv (one row per token and network),
+          settings.yaml, and logos/. ucid is the CoinMarketCap ID. Decimals come from the verified chain reading, not from this form.
+          Admin network symbols start empty. An unmapped chain, a missing value, or a generated Persian name nobody has
+          confirmed blocks the download. The chain map is shared by every selection.
         </p>
       </div>
       {error ? <p className="text-sm text-destructive" data-testid="listing-bundle-error">{error}</p> : null}
@@ -200,6 +203,16 @@ export function ListingBundleForm({
                     {token.canonical} <span className="font-normal text-muted-foreground">{token.exchangeName}</span>
                     <span className="font-normal text-muted-foreground">{token.hasPng ? "" : " · no PNG stored"}</span>
                   </p>
+                  {token.faSource === "generated" && token.faName ? (
+                    <label className="flex items-center gap-2 text-sm" data-testid="fa-name-confirm">
+                      <input
+                        type="checkbox"
+                        checked={row.faNameConfirmed === token.faName}
+                        onChange={(event) => patchToken(token.canonical, { faNameConfirmed: event.target.checked ? token.faName : "" })}
+                      />
+                      Confirm generated Persian name: <span dir="rtl">{token.faName}</span>
+                    </label>
+                  ) : null}
                   <p className="text-xs text-muted-foreground">
                     Decimals source: verified chain reading.
                     {token.chains.map((chain) => ` ${chain.name} ${chain.decimals === null ? "unverified" : chain.decimals}`).join(";") || " no contracts"}

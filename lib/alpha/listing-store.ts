@@ -74,7 +74,7 @@ type ContractSql = {
   decimals: number | null;
 };
 
-type LogoSql = { canonical: string; variant: "png" | "svg"; content: Buffer; source_url: string | null };
+type LogoSql = { canonical: string; variant: "png" | "svg"; content: Buffer };
 
 function pairKey(canonical: string, chain: string, address: string): string {
   return `${canonical}\n${chain}\n${address}`;
@@ -107,7 +107,7 @@ export async function loadListingContext(selectionId: string): Promise<ListingCo
       [canonicals],
     ),
     pool.query<LogoSql>(
-      `SELECT a.symbol AS canonical, l.variant, f.content, f.source_url
+      `SELECT a.symbol AS canonical, l.variant, f.content
        FROM v3.logo l
        JOIN v3.logo_file f ON f.id = l.logo_file_id
        JOIN v3.asset a ON a.id = l.asset_id
@@ -122,12 +122,10 @@ export async function loadListingContext(selectionId: string): Promise<ListingCo
   const checks = checklistIndex(checklist.rows);
   const png = new Map<string, Buffer>();
   const svg = new Map<string, Buffer>();
-  const sourceUrl = new Map<string, string>();
   for (const row of logos.rows) {
     const body = asBuffer(row.content);
     if (row.variant === "png" && !png.has(row.canonical)) png.set(row.canonical, body);
     if (row.variant === "svg" && !svg.has(row.canonical)) svg.set(row.canonical, body);
-    if (row.source_url && !sourceUrl.has(row.canonical)) sourceUrl.set(row.canonical, row.source_url);
   }
 
   const grouped = new Map<string, BundleContract[]>();
@@ -140,30 +138,17 @@ export async function loadListingContext(selectionId: string): Promise<ListingCo
       contractAddress: row.contract_address,
       ambiguous: Boolean(row.ambiguous) || Boolean(check?.ambiguous),
       decimals: row.decimals === null || row.decimals === undefined ? null : Number(row.decimals),
-      flags: check?.flags ?? "",
-      checkedAt: check?.checkedAt ?? "",
-      onchainName: check?.name ?? "",
-      onchainSymbol: check?.onchainSymbol ?? "",
-      rangoSupported: check?.rangoSupported ?? "",
-      rangoRoute: check?.rangoRoute ?? "",
-      kyberRoute: check?.kyberRoute ?? "",
-      kyberImpact1k: check?.kyberImpact1k ?? "",
-      kyberDexes: check?.kyberDexes ?? "",
-      dexscreenerPairs: check?.dexscreenerPairs ?? "",
-      dexscreenerTopPairUrl: check?.dexscreenerTopPairUrl ?? "",
-      dexscreenerLiquidityUsd: check?.dexscreenerLiquidityUsd ?? "",
-      dexscreenerVolume24hUsd: check?.dexscreenerVolume24hUsd ?? "",
-      dexscreenerPairCreated: check?.dexscreenerPairCreated ?? "",
-      logoSourceUrl: sourceUrl.get(row.canonical) ?? "",
     };
     const list = grouped.get(row.canonical) ?? [];
     list.push(contract);
     grouped.set(row.canonical, list);
   }
 
-  const fa = new Map<string, { exchangeName: string; faName: string; faSymbol: string }>();
+  const fa = new Map<string, { exchangeName: string; faName: string; faSymbol: string; faSource: string }>();
   for (const row of checklist.rows) {
-    if (!fa.has(row.canonical)) fa.set(row.canonical, { exchangeName: row.exchangeName, faName: row.faName, faSymbol: row.faSymbol });
+    if (!fa.has(row.canonical)) {
+      fa.set(row.canonical, { exchangeName: row.exchangeName, faName: row.faName, faSymbol: row.faSymbol, faSource: row.faSource });
+    }
   }
 
   const form = parseListingForm(storedForm) ?? emptyListingForm();
@@ -174,12 +159,13 @@ export async function loadListingContext(selectionId: string): Promise<ListingCo
     for (const row of tokenContracts) used.add(row.chainId);
     const saved = form.tokens[canonical];
     const chainId = saved?.defaultChainId || preferredChainId(tokenContracts);
-    form.tokens[canonical] = { ...emptyTokenForm(chainId), ...saved, defaultChainId: chainId, svgText: saved?.svgText ?? "" };
+    form.tokens[canonical] = { ...emptyTokenForm(chainId), ...saved, defaultChainId: chainId, svgText: saved?.svgText ?? "", faNameConfirmed: saved?.faNameConfirmed ?? "" };
     return {
       canonical,
       exchangeName: meta?.exchangeName || canonical,
       faName: meta?.faName ?? "",
       faSymbol: meta?.faSymbol ?? "",
+      faSource: meta?.faSource ?? "",
       png: png.get(canonical) ?? null,
       svg: svg.get(canonical) ?? null,
       contracts: tokenContracts,

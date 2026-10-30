@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useEffect, useState } from "react";
 
-import { ListingBundleForm, downloadListingBundle } from "@/components/listing-bundle-form";
+import { ListingBundleForm, downloadBatchFolder } from "@/components/listing-bundle-form";
 import { SiteNav } from "@/components/site-nav";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -129,26 +129,17 @@ export function AlphaChecklist() {
           <Button
             type="button"
             variant="outline"
-            data-testid="alpha-csv"
-            disabled={!selectionId || !data}
-            render={<a href={selectionId ? `/api/alpha/export?sel=${encodeURIComponent(selectionId)}` : undefined} />}
-          >
-            Download CSV
-          </Button>
-          <Button
-            type="button"
-            variant="outline"
-            data-testid="listing-bundle-download"
+            data-testid="batch-folder-download"
             disabled={!selectionId}
             onClick={() => {
               if (!selectionId) return;
-              void downloadListingBundle(selectionId).then((result) => {
+              void downloadBatchFolder(selectionId).then((result) => {
                 setBundleReasons(result.reasons);
                 setBundleError(result.error ?? null);
               });
             }}
           >
-            Download listing bundle
+            Download batch folder
           </Button>
         </div>
       </header>

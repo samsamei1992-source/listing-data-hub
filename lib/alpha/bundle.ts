@@ -1,10 +1,10 @@
-// Builds the listing-cli manifest for one desk selection. Validation matches the CLI:
-// PNG 256x256 and <150KB, optional SVG under the same safety rules, currency symbols
-// left for the CLI to resolve. Unknown review fields stay in desk-review.json.
+// Builds the listing-cli batch folder (tokens.csv, settings.yaml, logos/) for one desk
+// selection. Validation follows listing-cli/src/batch-folder.ts: one CSV row per
+// (symbol, network), PNG 256x256 and <150KB, optional SVG under the same safety rules.
 import { strToU8 } from "fflate";
 import { stringify } from "yaml";
 
-import { parseManifest } from "../../listing-cli/src/manifest";
+import { compareDecimal, decimalProblem } from "../../listing-cli/src/manifest";
 import { readPng } from "../../listing-cli/src/png";
 import { checkSvg } from "../../listing-cli/src/svg";
 
@@ -41,6 +41,8 @@ export type ListingTokenForm = {
   withdrawMin: string;
   withdrawMax: string;
   svgText: string;
+  /** The generated Persian name a person confirmed. A different current name needs a new confirmation. */
+  faNameConfirmed: string;
 };
 
 export type ListingForm = {
@@ -69,21 +71,6 @@ export type BundleContract = {
   contractAddress: string;
   ambiguous: boolean;
   decimals: number | null;
-  flags: string;
-  checkedAt: string;
-  onchainName: string;
-  onchainSymbol: string;
-  rangoSupported: string;
-  rangoRoute: string;
-  kyberRoute: string;
-  kyberImpact1k: string;
-  kyberDexes: string;
-  dexscreenerPairs: string;
-  dexscreenerTopPairUrl: string;
-  dexscreenerLiquidityUsd: string;
-  dexscreenerVolume24hUsd: string;
-  dexscreenerPairCreated: string;
-  logoSourceUrl: string;
 };
 
 export type BundleTokenInput = {
@@ -91,23 +78,17 @@ export type BundleTokenInput = {
   exchangeName: string;
   faName: string;
   faSymbol: string;
+  /** `generated` when the desk made the Persian name up; otherwise the exchange that publishes it. */
+  faSource: string;
   png: Buffer | null;
   svg: Buffer | null;
   contracts: BundleContract[];
 };
 
 export type BundleSource = {
-  selectionId: string;
-  batchName: string;
   chainMap: ChainMap;
   form: ListingForm;
   tokens: BundleTokenInput[];
-};
-
-export type BuiltBundle = {
-  yaml: string;
-  files: Record<string, Uint8Array>;
-  review: { selectionId: string; rows: Record<string, unknown>[] };
 };
 
 export function emptyTokenForm(defaultChainId = ""): ListingTokenForm {
@@ -120,6 +101,7 @@ export function emptyTokenForm(defaultChainId = ""): ListingTokenForm {
     withdrawMin: "",
     withdrawMax: "",
     svgText: "",
+    faNameConfirmed: "",
   };
 }
 
@@ -182,6 +164,7 @@ export function parseListingForm(value: unknown): ListingForm | null {
         withdrawMin: text(token.withdrawMin).trim(),
         withdrawMax: text(token.withdrawMax).trim(),
         svgText,
+        faNameConfirmed: text(token.faNameConfirmed).trim(),
       };
     }
   }
@@ -238,158 +221,184 @@ function slippageNumber(raw: string): number | undefined {
   return n;
 }
 
-/** Every problem that blocks the ZIP. Empty means the manifest matches listing-cli. */
-export function buildListingBundle(source: BundleSource): { reasons: string[] } | { reasons: []; bundle: BuiltBundle } {
+function decimalError(label: string, raw: string): string | undefined {
+  if (!raw) return `${label} is required`;
+  const problem = decimalProblem(raw);
+  return problem ? `${label} ${problem}` : undefined;
+}
+
+function singleLine(raw: string): boolean {
+  return raw.length > 0 && raw.length <= 255 && !/[\r\n]/.test(raw) && raw === raw.trim();
+}
+
+/** RFC 4180 cell: quoted only when it holds a comma, quote, or line break. */
+function csvCell(value: string): string {
+  return /[",\r\n]/.test(value) ? `"${value.replaceAll('"', '""')}"` : value;
+}
+
+/** tokens.csv header. The first eight are required by listing-cli; the rest are its per-row overrides. */
+export const TOKENS_CSV_COLUMNS = [
+  "symbol",
+  "name",
+  "network",
+  "contract_address",
+  "decimals",
+  "ucid",
+  "fa_name",
+  "fa_symbol",
+  "binance_symbol",
+  "default_network",
+  "alias",
+  "withdraw_fee",
+  "withdraw_min",
+  "withdraw_max",
+] as const;
+
+type CsvRow = Record<(typeof TOKENS_CSV_COLUMNS)[number], string>;
+
+export type BatchFolder = { files: Record<string, Uint8Array> };
+
+/** Every problem that blocks the ZIP, one line per row or setting. Empty means listing-cli can load the folder. */
+export function buildBatchFolder(source: BundleSource): { reasons: string[] } | { reasons: []; folder: BatchFolder } {
   const reasons: string[] = [];
   const form = source.form;
   const displayPrecision = smallint(form.displayPrecision);
   const scale = smallint(form.scale);
   const slippage = slippageNumber(form.defaultSlippagePct);
-  if (displayPrecision === undefined) reasons.push("currency display_precision must be an integer from -32768 to 32767");
-  if (scale === undefined) reasons.push("currency scale must be an integer from -32768 to 32767");
-  if (!form.withdrawFee) reasons.push("network link withdraw_fee is required");
-  if (!form.withdrawMin) reasons.push("network link withdraw_min is required");
-  if (!form.withdrawMax) reasons.push("network link withdraw_max is required");
-  if (!form.quoteCurrency) reasons.push("market quote_currency (symbol) is required");
-  if (!["available", "unavailable", "delisted"].includes(form.status)) reasons.push("market status must be available, unavailable, or delisted");
-  if (!["both", "buy_only", "sell_only", "closed"].includes(form.side)) reasons.push("market side must be both, buy_only, sell_only, or closed");
-  if (slippage === undefined) reasons.push("market default_slippage_pct must be from 0.1 to 30 with at most 4 decimals");
+  if (displayPrecision === undefined) reasons.push("settings: currency display_precision must be an integer from -32768 to 32767");
+  if (scale === undefined) reasons.push("settings: currency scale must be an integer from -32768 to 32767");
+  const linkErrors = [
+    decimalError("withdraw_fee", form.withdrawFee),
+    decimalError("withdraw_min", form.withdrawMin),
+    decimalError("withdraw_max", form.withdrawMax),
+  ].filter((error): error is string => Boolean(error));
+  for (const error of linkErrors) reasons.push(`settings: network_link ${error}`);
+  if (!linkErrors.length && compareDecimal(form.withdrawMin, form.withdrawMax) > 0) {
+    reasons.push(`settings: network_link withdraw_min ${form.withdrawMin} is greater than withdraw_max ${form.withdrawMax}`);
+  }
+  if (!singleLine(form.quoteCurrency) || /^\d+$/.test(form.quoteCurrency)) reasons.push("settings: quote must be a currency symbol");
+  if (!["available", "unavailable", "delisted"].includes(form.status)) reasons.push("settings: market status must be available, unavailable, or delisted");
+  if (!["both", "buy_only", "sell_only", "closed"].includes(form.side)) reasons.push("settings: market side must be both, buy_only, sell_only, or closed");
+  if (slippage === undefined) reasons.push("settings: market default_slippage_pct must be from 0.1 to 30 with at most 4 decimals");
   if (!source.tokens.length) reasons.push("this selection has no tokens");
 
-  const currencies: Record<string, unknown>[] = [];
-  const tokens: Record<string, unknown>[] = [];
-  const markets: Record<string, unknown>[] = [];
-  const fa: Record<string, { fa_name: string; fa_symbol: string }> = {};
+  const rows: CsvRow[] = [];
   const files: Record<string, Uint8Array> = {};
-  const reviewRows: Record<string, unknown>[] = [];
 
   for (const token of [...source.tokens].sort((a, b) => a.canonical.localeCompare(b.canonical))) {
-    const stem = token.canonical.trim().toLowerCase();
-    const where = token.canonical || "(blank symbol)";
+    const symbol = token.canonical.trim();
+    const stem = symbol.toLowerCase();
+    const where = symbol || "(blank symbol)";
+    const before = reasons.length;
     if (!SYMBOL_RE.test(stem)) reasons.push(`${where}: symbol must match ^[a-z0-9_]+$ after lowercasing`);
     const tokenForm = form.tokens[token.canonical] ?? emptyTokenForm(preferredChainId(token.contracts));
-    const ucid = positiveInt32(tokenForm.ucid.trim());
+    const ucid = positiveInt32(tokenForm.ucid);
     if (ucid === undefined) reasons.push(`${where}: ucid (CoinMarketCap ID) is required and must be a positive integer`);
+    const name = token.exchangeName.trim() || symbol;
+    if (!singleLine(name)) reasons.push(`${where}: name must be one line of at most 255 characters`);
+    const faName = token.faName.trim();
+    const faSymbol = token.faSymbol.trim();
+    if (!faName) reasons.push(`${where}: fa_name is missing`);
+    else if (token.faSource === "generated" && tokenForm.faNameConfirmed !== faName) {
+      reasons.push(`${where}: fa_name "${faName}" is generated; confirm it in the listing form`);
+    }
+    if (!faSymbol) reasons.push(`${where}: fa_symbol is missing`);
+    const binanceSymbol = tokenForm.binanceSymbol.trim();
+    if (binanceSymbol && !singleLine(binanceSymbol)) reasons.push(`${where}: binance_symbol must be one line of at most 255 characters`);
+    const alias = tokenForm.alias.trim();
+    if (alias && !singleLine(alias)) reasons.push(`${where}: alias must be one line of at most 255 characters`);
+    const overrides = [
+      tokenForm.withdrawFee ? decimalError("withdraw_fee override", tokenForm.withdrawFee) : undefined,
+      tokenForm.withdrawMin ? decimalError("withdraw_min override", tokenForm.withdrawMin) : undefined,
+      tokenForm.withdrawMax ? decimalError("withdraw_max override", tokenForm.withdrawMax) : undefined,
+    ].filter((error): error is string => Boolean(error));
+    for (const error of overrides) reasons.push(`${where}: ${error}`);
+    if (!overrides.length && !linkErrors.length && (tokenForm.withdrawMin || tokenForm.withdrawMax)) {
+      const min = tokenForm.withdrawMin || form.withdrawMin;
+      const max = tokenForm.withdrawMax || form.withdrawMax;
+      if (compareDecimal(min, max) > 0) reasons.push(`${where}: withdraw_min ${min} is greater than withdraw_max ${max}`);
+    }
 
     if (!token.contracts.length) reasons.push(`${where}: no contract`);
-    const chosenId = tokenForm.defaultChainId || preferredChainId(token.contracts);
-    const chosen = token.contracts.find((row) => row.chainId === chosenId);
+    const defaultId = tokenForm.defaultChainId || preferredChainId(token.contracts);
+    const chosen = token.contracts.find((row) => row.chainId === defaultId);
     if (token.contracts.length && !chosen) reasons.push(`${where}: default network is not one of this token's chains`);
-
-    for (const row of token.contracts) {
+    const ordered = [...token.contracts].sort((a, b) => Number(b === chosen) - Number(a === chosen));
+    const seen = new Set<string>();
+    const tokenRows: CsvRow[] = [];
+    for (const row of ordered) {
       const place = `${where} on ${row.chainName || row.chainId}`;
-      const mapped = source.chainMap[row.chainId];
-      if (!mapped?.adminSymbol) reasons.push(`${place}: chain ${row.chainId} has no admin network symbol`);
-      else if (/^\d+$/.test(mapped.adminSymbol)) reasons.push(`${place}: admin network symbol must not be a quoted id; write the symbol, or use a number in the CLI later`);
+      const network = source.chainMap[row.chainId]?.adminSymbol ?? "";
+      if (!network) reasons.push(`${place}: chain ${row.chainId} has no admin network symbol`);
+      else if (/^\d+$/.test(network) || !singleLine(network)) reasons.push(`${place}: admin network symbol "${network}" must be a Network symbol, not an id`);
+      else if (seen.has(network)) reasons.push(`${place}: admin network ${network} is used by two of this token's chains`);
+      seen.add(network);
       if (row.ambiguous) reasons.push(`${place}: ambiguous contract`);
-      if (row.kind !== "native" && !row.contractAddress) reasons.push(`${place}: missing contract`);
+      const contract = row.kind === "native" ? "" : row.contractAddress.trim();
+      if (!contract) reasons.push(`${place}: contract_address is blank (native coins are out of scope for listing-cli)`);
+      else if (!singleLine(contract)) reasons.push(`${place}: contract_address must be one line of at most 255 characters`);
       if (row.decimals === null || !Number.isInteger(row.decimals) || row.decimals < 0 || row.decimals > 36) {
         reasons.push(`${place}: decimals are not verified`);
       }
-      reviewRows.push({
-        symbol: token.canonical,
-        chainId: row.chainId,
-        chain: row.chainName,
-        contractAddress: row.kind === "native" ? "" : row.contractAddress,
-        kind: row.kind,
-        flags: row.flags,
-        checkedAt: row.checkedAt,
-        onchainName: row.onchainName,
-        onchainSymbol: row.onchainSymbol,
-        rangoSupported: row.rangoSupported,
-        rangoRoute: row.rangoRoute,
-        kyberRoute: row.kyberRoute,
-        kyberImpact1k: row.kyberImpact1k,
-        kyberDexes: row.kyberDexes,
-        dexscreenerPairs: row.dexscreenerPairs,
-        dexscreenerTopPairUrl: row.dexscreenerTopPairUrl,
-        dexscreenerLiquidityUsd: row.dexscreenerLiquidityUsd,
-        dexscreenerVolume24hUsd: row.dexscreenerVolume24hUsd,
-        dexscreenerPairCreated: row.dexscreenerPairCreated,
-        logoSourceUrl: row.logoSourceUrl,
+      tokenRows.push({
+        symbol,
+        name,
+        network,
+        contract_address: contract,
+        decimals: String(row.decimals ?? ""),
+        ucid: String(ucid ?? ""),
+        fa_name: faName,
+        fa_symbol: faSymbol,
+        binance_symbol: binanceSymbol,
+        default_network: chosen ? (source.chainMap[chosen.chainId]?.adminSymbol ?? "") : "",
+        alias,
+        withdraw_fee: tokenForm.withdrawFee,
+        withdraw_min: tokenForm.withdrawMin,
+        withdraw_max: tokenForm.withdrawMax,
       });
     }
 
     const png = token.png;
-    if (!png) reasons.push(`${where}: PNG is missing`);
+    if (!png) reasons.push(`${where}: logos/${stem}.png is missing`);
     else {
       try {
         const info = readPng(png);
         if (info.width !== info.height || info.width !== PNG_SIZE) {
-          reasons.push(`${where}: PNG is ${info.width}x${info.height}, must be ${PNG_SIZE}x${PNG_SIZE}`);
+          reasons.push(`${where}: logos/${stem}.png is ${info.width}x${info.height}, must be ${PNG_SIZE}x${PNG_SIZE}`);
         }
       } catch (error) {
-        reasons.push(`${where}: PNG ${error instanceof Error ? error.message : "is not a PNG"}`);
+        reasons.push(`${where}: logos/${stem}.png ${error instanceof Error ? error.message : "is not a PNG"}`);
       }
-      if (png.length >= PNG_MAX_BYTES) reasons.push(`${where}: PNG is ${png.length} bytes, must be under ${PNG_MAX_BYTES}`);
+      if (png.length >= PNG_MAX_BYTES) reasons.push(`${where}: logos/${stem}.png is ${png.length} bytes, must be under ${PNG_MAX_BYTES}`);
     }
 
     const uploaded = tokenForm.svgText.trim();
     const svg = uploaded ? Buffer.from(uploaded, "utf8") : token.svg;
     if (svg) {
-      const checked = checkSvg(svg.toString("utf8"));
-      for (const error of checked.errors) reasons.push(`${where}: SVG ${error}`);
-    }
-    if (chosen && (chosen.kind === "native" || !chosen.contractAddress)) {
-      reasons.push(`${where}: default network has no contract address, so the market base_token cannot be filled`);
+      for (const error of checkSvg(svg.toString("utf8")).errors) reasons.push(`${where}: logos/${stem}.svg ${error}`);
     }
 
-    if (reasons.length || !chosen || !png) continue;
-
-    const links = token.contracts.map((row) => {
-      const link: Record<string, unknown> = {
-        network: source.chainMap[row.chainId]!.adminSymbol,
-        contract_address: row.kind === "native" ? "" : row.contractAddress,
-        decimals: row.decimals,
-      };
-      if (tokenForm.alias.trim()) link.alias = tokenForm.alias.trim();
-      if (tokenForm.withdrawFee) link.withdraw_fee = tokenForm.withdrawFee;
-      if (tokenForm.withdrawMin) link.withdraw_min = tokenForm.withdrawMin;
-      if (tokenForm.withdrawMax) link.withdraw_max = tokenForm.withdrawMax;
-      return link;
-    });
-    const currency: Record<string, unknown> = {
-      symbol: token.canonical,
-      name: token.exchangeName.trim() || token.canonical,
-      ucid,
-      network_links: links,
-    };
-    if (tokenForm.binanceSymbol.trim()) currency.binance_symbol = tokenForm.binanceSymbol.trim();
-    const defaultSymbol = chosen ? source.chainMap[chosen.chainId]?.adminSymbol : "";
-    if (defaultSymbol) currency.default_network = defaultSymbol;
-    currencies.push(currency);
-
-    const logo: Record<string, string> = { png: `crypto/${stem}.png` };
-    if (svg) logo.svg = `crypto/${stem}.svg`;
-    tokens.push({
-      symbol: stem,
-      name: token.exchangeName.trim() || token.canonical,
-      chain: chosen?.chainId,
-      contractAddress: chosen && chosen.kind !== "native" ? chosen.contractAddress : "",
-      decimals: chosen?.decimals ?? undefined,
-      logo,
-    });
-    if (png) files[`crypto/${stem}.png`] = new Uint8Array(png);
-    if (svg) files[`crypto/${stem}.svg`] = new Uint8Array(svg);
-
-    const baseToken: Record<string, string> = { contract_address: chosen.contractAddress };
-    const alpha = source.chainMap[chosen.chainId]?.alphaNetwork ?? "";
-    if (alpha) baseToken.network = alpha;
-    markets.push({ base_currency: token.canonical, base_token: baseToken });
-
-    if (token.faName.trim() && token.faSymbol.trim()) {
-      fa[token.canonical] = { fa_name: token.faName.trim(), fa_symbol: token.faSymbol.trim() };
-    }
+    if (reasons.length > before || !png) continue;
+    rows.push(...tokenRows);
+    files[`logos/${stem}.png`] = new Uint8Array(png);
+    if (svg) files[`logos/${stem}.svg`] = new Uint8Array(svg);
   }
 
   if (reasons.length || displayPrecision === undefined || scale === undefined || slippage === undefined) {
     return { reasons };
   }
 
-  const manifest: Record<string, unknown> = {
-    batch: `${source.batchName || "selection"}-${source.selectionId}`.slice(0, 200),
-    currency_defaults: { display_precision: displayPrecision, scale },
-    network_link_defaults: {
+  const market: Record<string, unknown> = {
+    status: form.status,
+    side: form.side,
+    is_prelaunch: form.isPrelaunch,
+    default_slippage_pct: slippage,
+  };
+  if (form.quoteContractAddress) market.quote_contract_address = form.quoteContractAddress;
+  const settings = {
+    quote: form.quoteCurrency,
+    currency: { display_precision: displayPrecision, scale },
+    network_link: {
       withdraw_fee: form.withdrawFee,
       withdraw_min: form.withdrawMin,
       withdraw_max: form.withdrawMax,
@@ -398,34 +407,20 @@ export function buildListingBundle(source: BundleSource): { reasons: string[] } 
       high_volume_withdraw_enabled: form.highVolumeWithdrawEnabled,
       withdraw_gateway_enabled: form.withdrawGatewayEnabled,
     },
-    market_defaults: {
-      quote_currency: form.quoteCurrency,
-      status: form.status,
-      side: form.side,
-      is_prelaunch: form.isPrelaunch,
-      default_slippage_pct: slippage,
-      ...(form.quoteContractAddress ? { quote_contract_address: form.quoteContractAddress } : {}),
-    },
-    currencies,
-    tokens,
-    markets,
+    market,
   };
-  if (Object.keys(fa).length) manifest.translations = { fa };
-
-  const parsed = parseManifest(manifest);
-  if (!parsed.manifest) return { reasons: parsed.errors };
-  const yaml = stringify(manifest);
-  const review = { selectionId: source.selectionId, rows: reviewRows };
+  // Decimal amounts stay quoted strings so YAML does not turn "0.10" into a float.
+  const yaml = stringify(settings, { defaultStringType: "QUOTE_DOUBLE", defaultKeyType: "PLAIN" });
+  const lines = [TOKENS_CSV_COLUMNS.join(",")];
+  for (const row of rows) lines.push(TOKENS_CSV_COLUMNS.map((column) => csvCell(row[column])).join(","));
   return {
     reasons: [],
-    bundle: {
-      yaml,
+    folder: {
       files: {
-        "manifest.yaml": strToU8(yaml),
-        "desk-review.json": strToU8(`${JSON.stringify(review, null, 2)}\n`),
+        "tokens.csv": strToU8(`${lines.join("\n")}\n`),
+        "settings.yaml": strToU8(yaml),
         ...files,
       },
-      review,
     },
   };
 }

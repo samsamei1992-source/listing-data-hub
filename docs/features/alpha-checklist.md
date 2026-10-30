@@ -14,7 +14,7 @@ The selection is the one the desk already stores (`sel=<id>`). This feature does
 - Token info covers the contract, network, cached on-chain decimals, on-chain `name()` / `symbol()` where a reader exists, the Persian name and Persian symbol, and the logo from the logo export (CDN path, fetched PNG, missing, or not checked yet).
 - Every row has a Persian name and a Persian symbol. A real catalog value wins, and `fa_source` is `nobitex`, `wallex`, `bitpin`, or `tabdeal`. When no catalog lists that ticker, the name is generated in the same style and `fa_source` is `generated`. `fa_symbol` is the Persian reading of the Latin ticker, with `fa_symbol_source=generated`, unless a catalog actually publishes a Persian ticker (none does today). The table badges the source of each.
 - DEX checks Rango and KyberSwap for that contract. DexScreener is filtered to that chain. A source that does not answer stays blank and the reason is stored. Nothing is filled in from another chain or from a guess.
-- CSV download has the columns below. Extra columns may follow them. Unchecked rows are included, with blanks.
+- Download batch folder is the only download. It is the folder `listing-cli` reads with `--batch`: `tokens.csv`, `settings.yaml`, and `logos/`. Anything that would make the CLI refuse the folder is refused on the desk first, with one reason per row.
 - The desk runs the checks in batches that finish inside 60 seconds. Results are cached with `checked_at`. A row older than 12 hours is checked again. There is no new cron.
 
 ## Design
@@ -112,24 +112,26 @@ Unchecked until `checked_at` is set.
 
 `alpha_checks` stores one row per `(canonical, chain, contract_address)` with the three checks and `checked_at`. `POST /api/alpha/check` handles up to 4 rows and stops around 45 seconds, leaving the rest pending. The page loops until `pending` is zero. `reset: true` clears `checked_at` for the selection and then checks a batch, which is the recheck control.
 
-`GET /api/alpha/checklist?sel=` only reads the database and the CDN inventory. `GET /api/alpha/export?sel=` returns the CSV. Both call `ensureSchema` so the new tables exist on the first request after a deploy.
+`GET /api/alpha/checklist?sel=` only reads the database and the CDN inventory. `GET /api/alpha/batch?sel=` returns the batch folder ZIP. Both call `ensureSchema` so the new tables exist on the first request after a deploy.
 
-### CSV
-
-Required columns, in order:
-
-`symbol,name,fa_name,fa_symbol,fa_source,fa_symbol_source,network,contract_address,decimals,logo_path,logo_status,rango_supported,rango_route,kyber_route,kyber_impact_1k,kyber_dexes,dexscreener_pairs,dexscreener_top_pair_url,dexscreener_liquidity_usd,dexscreener_volume_24h_usd,dexscreener_pair_created,flags`
-
-Then `onchain_symbol`, `exchange_name`, `checked_at`.
+### Columns
 
 `rango_supported`, `rango_route`, and `kyber_route` are `yes`, `no`, or empty. Empty means that source was not answered, not that the answer was no.
 
 ### Desk
 
-The selection bar links to `/alpha?sel=<id>`. The page has its own empty state when `sel` is missing, a loading state, an error state, Run checks, Recheck, Download CSV, and Download listing bundle.
+The selection bar links to `/alpha?sel=<id>`. The page has its own empty state when `sel` is missing, a loading state, an error state, Run checks, Recheck, and Download batch folder.
 
-### Listing bundle
+### Batch folder
 
-`GET /api/alpha/bundle?sel=` returns a ZIP: `manifest.yaml` (listing-cli schema), `crypto/<symbol>.png` and `.svg` when an SVG exists, and `desk-review.json` for flags and DEX checks. The CSV route is unchanged. The form on the page stores per-selection defaults and per-token ucid (CoinMarketCap ID) in `v3.app_setting` (`listing_bundle:<id>`). The chain id → admin network symbol map is the same table under `listing_chain_map` and starts empty. A 409 lists every reason the bundle was refused. No new migration: `ensureSchema` already creates `app_setting`.
+`GET /api/alpha/batch?sel=` returns `listing-batch-<id>.zip`, the input `listing-cli/src/batch-folder.ts` loads:
+
+- `tokens.csv`, UTF-8, one row per `(token, network)`. Columns: `symbol,name,network,contract_address,decimals,ucid,fa_name,fa_symbol` (required), then the per-row overrides `binance_symbol,default_network,alias,withdraw_fee,withdraw_min,withdraw_max`. An empty override is unset. The default network's row comes first. `network` is the admin Network symbol from the chain map. `decimals` is the verified chain reading.
+- `settings.yaml`: `quote`, `currency` (`display_precision`, `scale`), `network_link` (`withdraw_fee`, `withdraw_min`, `withdraw_max` as quoted decimal strings, and the four enabled flags), and `market` (`status`, `side`, `is_prelaunch`, `default_slippage_pct`, and `quote_contract_address` when set).
+- `logos/<lowercase symbol>.png`, 256×256 and under 150 KB, and `logos/<symbol>.svg` when a real SVG is stored or uploaded and passes the CLI's SVG checks.
+
+The form on the page stores the settings and per-token values (ucid, Binance symbol, default network, alias, fee overrides, SVG upload, Persian name confirmation) in `v3.app_setting` (`listing_bundle:<id>`). The chain id → admin network symbol map is the same table under `listing_chain_map` and starts empty. No migration: `ensureSchema` already creates `app_setting`.
+
+A 409 lists every reason the folder was refused: an unmapped or numeric admin network, an ambiguous or blank contract (native coins), unverified decimals, a missing ucid, a missing Persian name or symbol, a generated Persian name nobody confirmed, a missing or invalid PNG or SVG, or an invalid setting. A generated Persian name is confirmed with a checkbox on the form; the confirmation stores the name, so a new generated name needs a new confirmation.
 
 Links from a row go to the chain explorer, DexScreener’s token page, the Kyber swap page for that chain, and the Rango app. Rango does not document a stable per-token URL that this desk verified, so that link is the app home.

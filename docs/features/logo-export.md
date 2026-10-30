@@ -4,6 +4,8 @@
 
 As the PM of Alpha, I want to tick about 50 tokens on the desk and download a logo folder that matches the company CDN, so I can review it and commit it to that repo.
 
+The logo ZIP download (`/api/logos/export`, Download ZIP) was removed. Logos found here leave the desk only inside the Alpha checklist's batch folder (`logos/<symbol>.png`, see `docs/features/alpha-checklist.md`). The rest of this page describes finding and storing them.
+
 A later feature will emit a database insert script from the same selection. This feature does not build that script. The selection is stored on its own so the script can read it later.
 
 ## Acceptance criteria
@@ -13,10 +15,9 @@ A later feature will emit a database insert script from the same selection. This
 - A selection can be the whole current filter, including sets larger than 80. Select-all does not drop tokens. A request guard of 20,000 canonicals rejects a broken payload instead of truncating; the book is a few thousand tokens, so every real filter fits.
 - `data/cdn_logos.csv` is the committed inventory (symbol, png_path, svg_path, black_variant). A symbol matches case-insensitively.
 - Each selected token is one of: `on_cdn`, `found`, `missing`, `ambiguous`.
-- Export is a ZIP. New artwork is `crypto/<symbol>.png` and, when a real SVG exists, `crypto/<symbol>.svg`. `logos.csv` lists the whole selection. Files already on the CDN are not put in the ZIP.
 - PNG output is 256×256 with a transparent background. An official SVG is kept as SVG. A raster is never traced into an SVG.
 - `decimals` on a manifest row is the on-chain value for that row’s contract, or blank when it could not be read. The token page shows the blank reason. The number is never guessed.
-- Fetch and export stay inside a 60 second function. Find logos keeps going across batches of 8. The browser builds the ZIP from a small manifest plus one image request per file, because a single function response cannot carry a large package (Vercel’s hobby response limit is about 4.5 MB).
+- Fetch stays inside a 60 second function. Find logos keeps going across batches of 8.
 
 ## Design
 
@@ -59,7 +60,7 @@ An SVG is stored only when the response is real SVG. It is not redrawn. Trust Wa
 
 The PNG is produced with `sharp`: the SVG or the raster is fitted inside 256×256, contained, on a transparent canvas, and the file keeps an alpha channel. Stored files are under 150 KB. `logo_file.width_px` and `height_px` are 256. The path is `crypto/<lowercase symbol>.png`, and `.svg` when the source file is real SVG. If the only source is a raster, `svg_path` is empty and the status is still `found`.
 
-`logos.csv` also has `logo_status` (`found`, `missing`, `ambiguous`, `skipped`, or `on_cdn`). Download ZIP skips files already on the CDN unless "Include files already on the CDN" is checked. That option still needs the bytes in `v3.logo_file`; the CDN inventory alone has no image.
+Each token's logo status is `found`, `missing`, `ambiguous`, `skipped`, or `on_cdn`.
 
 ### Fetch order
 
@@ -84,23 +85,11 @@ Before the first skipped write on an existing database, apply `scripts/migrate-v
 
 The name is the Binance catalog name for that ticker when Binance lists it, including when the image itself came from Trust Wallet. If Binance has no such asset and the image came from CoinGecko, the name is the CoinGecko name. Otherwise the name is blank.
 
-### Manifest
-
-`logos.csv` columns, in order:
-
-`symbol,name,png_path,svg_path,source_url,status,contract_address,chain,decimals`
-
-`decimals` is the cached on-chain integer for the contract on that row, or empty. Contract and chain are the unambiguous `token_contracts` row that was used, or blank. An ambiguous ticker does not get a decimals guess. A native coin with no contract stays blank.
-
-`status` is `on_cdn`, `found`, `missing`, or `ambiguous`.
-
-Rows with `on_cdn` or `ambiguous` or `missing` do not add image files. `found` adds the PNG and the SVG when one exists.
-
 ### Cache and the 60 second limit
 
 `logo_assets` stores the fetched PNG bytes, SVG text, status, name, source URL, contract, and chain, keyed by canonical. A second export of the same selection does not download again.
 
-`POST /api/logos/fetch` accepts up to 8 canonicals and stops around 45 seconds. The desk calls it in a loop until every selected token has a status, and the bar shows how far that loop has got. The same batch reads decimals for the contracts it touches when they are not cached yet. `POST /api/logos/status` only reads the inventory, the logo cache, and the decimals cache. `POST /api/logos/export` returns the manifest JSON, not the ZIP. `GET /api/logos/asset/:canonical?part=png|svg` returns one cached file. The browser zips those responses with `logos.csv`. Fetch and export routes set `maxDuration` to 60. There is no new cron.
+`POST /api/logos/fetch` accepts up to 8 canonicals and stops around 45 seconds. The desk calls it in a loop until every selected token has a status, and the bar shows how far that loop has got. The same batch reads decimals for the contracts it touches when they are not cached yet. `POST /api/logos/status` only reads the inventory, the logo cache, and the decimals cache. `GET /api/logos/asset/:canonical?part=png|svg` returns one cached file. The fetch route sets `maxDuration` to 60. There is no new cron.
 
 ### Decimals
 
@@ -116,6 +105,6 @@ The networks cron runs this backfill in the time left inside its existing 60 sec
 
 ### Desk UI
 
-The token cell has a checkbox. The header checkbox selects or clears every token in the current filter, across pages, with no package cap. A bar shows the count, a name field, Find logos, and Download ZIP. A badge under the ticker shows On CDN as soon as the inventory matches, and New logo, No logo, or Ambiguous after a fetch. Download ZIP shows packing progress while the browser fetches each new file.
+The token cell has a checkbox. The header checkbox selects or clears every token in the current filter, across pages, with no package cap. A bar shows the count, a name field, Find logos, and a link to the Alpha checklist. A badge under the ticker shows On CDN as soon as the inventory matches, and New logo, No logo, or Ambiguous after a fetch.
 
 Empty, loading, and error states stay on the desk. The bar reports a failed save or a failed batch and leaves the ticks in place.
