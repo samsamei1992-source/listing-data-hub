@@ -36,6 +36,7 @@ export function LogoBar({
 }) {
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
+  const [includeCdn, setIncludeCdn] = useState(false);
   const [busy, setBusy] = useState<"find" | "zip" | null>(null);
   const [progress, setProgress] = useState("");
   const [status, setStatus] = useState<Record<string, string>>({});
@@ -147,7 +148,7 @@ export function LogoBar({
       const response = await fetch("/api/logos/export", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ selectionId }),
+        body: JSON.stringify({ selectionId, includeCdn }),
       });
       if (!response.ok) {
         const body = await response.json();
@@ -211,6 +212,10 @@ export function LogoBar({
           <Button type="button" disabled={selected.length === 0 || busy != null} data-testid="find-logos" onClick={findLogos}>
             {busy === "find" ? "Finding…" : "Find logos"}
           </Button>
+          <label className="flex items-center gap-2 text-xs text-muted-foreground">
+            <input type="checkbox" checked={includeCdn} onChange={(event) => setIncludeCdn(event.target.checked)} />
+            Include files already on the CDN
+          </label>
           <Button
             type="button"
             variant="outline"

@@ -1,6 +1,7 @@
 import { chainProfile } from "../../lib/alpha/chains";
 import { ANNOUNCEMENT_SOURCES } from "../../lib/announcements/sources";
 import { COLUMNS, EXCHANGES, type Column } from "../../lib/columns";
+import { CG_PLATFORM, TW_CHAIN } from "../../lib/logos/chains";
 import { marketUrl } from "../../lib/links";
 import { ADDED_CHAINS, EXTRA_DISPLAYS } from "./chain-seed";
 
@@ -105,39 +106,6 @@ for (const chain of CHAINS) {
 export function chainByDisplay(text: string): ChainSeed | null {
   return CHAIN_BY_DISPLAY.get(text) ?? null;
 }
-
-/** Trust Wallet and CoinGecko maps, copied from lib/logos/sources.ts. Not exported there. */
-const TW_CHAIN: Record<string, string> = {
-  Ethereum: "ethereum",
-  BSC: "smartchain",
-  Base: "base",
-  Arbitrum: "arbitrum",
-  Optimism: "optimism",
-  Polygon: "polygon",
-  Avalanche: "avalanchec",
-  Solana: "solana",
-  Tron: "tron",
-  TON: "ton",
-  Sui: "sui",
-  Bitcoin: "bitcoin",
-  Scroll: "scroll",
-  zkSync: "zksync",
-  Starknet: "starknet",
-  Aptos: "aptos",
-};
-
-const CG_PLATFORM: Record<string, string> = {
-  Ethereum: "ethereum",
-  BSC: "binance-smart-chain",
-  Base: "base",
-  Arbitrum: "arbitrum-one",
-  Optimism: "optimistic-ethereum",
-  Polygon: "polygon-pos",
-  Avalanche: "avalanche",
-  Solana: "solana",
-  Tron: "tron",
-  TON: "the-open-network",
-};
 
 export type SourceRef = { chainId: string; source: string; externalId: string };
 

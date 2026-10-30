@@ -4,7 +4,9 @@ export type ManifestRow = {
   pngPath: string;
   svgPath: string;
   sourceUrl: string;
-  status: "on_cdn" | "found" | "missing" | "ambiguous";
+  status: "on_cdn" | "found" | "missing" | "ambiguous" | "skipped";
+  /** Same value as status, written so a spreadsheet can filter gaps. */
+  logoStatus?: string;
   contractAddress: string;
   chain: string;
   decimals: string;
@@ -22,6 +24,7 @@ export const MANIFEST_HEADER = [
   "svg_path",
   "source_url",
   "status",
+  "logo_status",
   "contract_address",
   "chain",
   "decimals",
@@ -38,6 +41,7 @@ export function toManifestCsv(rows: ManifestRow[]): string {
         row.svgPath,
         row.sourceUrl,
         row.status,
+        row.logoStatus || row.status,
         row.contractAddress,
         row.chain,
         row.decimals,

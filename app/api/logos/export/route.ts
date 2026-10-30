@@ -6,10 +6,10 @@ export const maxDuration = 60;
 
 export async function POST(request: Request) {
   try {
-    const body = (await request.json()) as { selectionId?: string };
+    const body = (await request.json()) as { selectionId?: string; includeCdn?: boolean };
     const id = (body.selectionId ?? "").trim();
     if (!id) return NextResponse.json({ error: "Missing selection" }, { status: 400 });
-    const result = await exportSelection(id);
+    const result = await exportSelection(id, { includeCdn: body.includeCdn === true });
     if (!result) return NextResponse.json({ error: "Selection not found" }, { status: 404 });
     if ("pending" in result) {
       return NextResponse.json(

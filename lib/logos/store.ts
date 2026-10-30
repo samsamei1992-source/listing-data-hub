@@ -6,7 +6,8 @@ import { chooseContracts, type LogoContract } from "./contracts";
 import { lookupCdn } from "./inventory";
 import type { ManifestRow } from "./manifest";
 import { toManifestCsv } from "./manifest";
-import { resolveLogo, type ResolvedLogo } from "./sources";
+import { LogoRetry } from "./policy";
+import { loadLogoCatalogs, resolveLogo, type ResolvedLogo } from "./sources";
 
 import { FETCH_BATCH, PAYLOAD_LIMIT } from "./limits";
 
@@ -290,6 +291,13 @@ export async function fetchLogos(canonicals: string[]): Promise<{ results: LogoS
   } catch {
     // A decimals miss does not block the logo itself.
   }
+  let catalogs;
+  try {
+    catalogs = await loadLogoCatalogs();
+  } catch (error) {
+    if (error instanceof LogoRetry) return { results: [], pending: tokens };
+    throw error;
+  }
   const results: LogoStatus[] = [];
   const pending: string[] = [];
   const queue = [...tokens];
@@ -299,7 +307,7 @@ export async function fetchLogos(canonicals: string[]): Promise<{ results: LogoS
       if (!canonical) return;
       let resolved: Awaited<ReturnType<typeof resolveLogo>>;
       try {
-        resolved = await resolveLogo(canonical, contracts.get(canonical) ?? [], deadline);
+        resolved = await resolveLogo(canonical, contracts.get(canonical) ?? [], deadline, catalogs);
       } catch {
         pending.push(canonical);
         continue;
@@ -308,7 +316,7 @@ export async function fetchLogos(canonicals: string[]): Promise<{ results: LogoS
         pending.push(canonical);
         continue;
       }
-      if (resolved.status === "found" || resolved.status === "missing") {
+      if (resolved.status === "found" || resolved.status === "missing" || resolved.status === "ambiguous" || resolved.status === "skipped") {
         await saveResolvedLogo(resolved);
       }
       results.push(statusFromResolved(resolved));
@@ -325,7 +333,7 @@ export type LogoPackage = {
   files: { canonical: string; pngPath: string; svgPath: string }[];
 };
 
-export async function exportSelection(id: string): Promise<LogoPackage | { pending: string[] } | null> {
+export async function exportSelection(id: string, options?: { includeCdn?: boolean }): Promise<LogoPackage | { pending: string[] } | null> {
   const selection = await getSelection(id);
   if (!selection) return null;
   const statuses = await logoStatus(selection.canonicals);
@@ -346,7 +354,11 @@ export async function exportSelection(id: string): Promise<LogoPackage | { pendi
     decimals: row.decimals,
   }));
   const files = ready
-    .filter((row) => row.status === "found" && (row.pngPath || row.svgPath))
+    .filter((row) => {
+      if (!(row.pngPath || row.svgPath)) return false;
+      if (row.status === "found") return true;
+      return Boolean(options?.includeCdn && row.status === "on_cdn");
+    })
     .map((row) => ({ canonical: row.canonical, pngPath: row.pngPath, svgPath: row.svgPath }));
   return { filename: `crypto-logos-${selection.id}.zip`, csv: toManifestCsv(manifest), files };
 }
@@ -416,25 +428,45 @@ async function saveResolvedLogo(resolved: {
       if (content && content.length) {
         const sha = createHash("sha256").update(content).digest("hex");
         const file = await client.query<{ id: string }>(
-          `INSERT INTO v3.logo_file (asset_id, variant, sha256, content, source_url, source, fetched_at)
-           VALUES ($1, $2::v3.logo_variant, $3, $4, $5, $6, NOW())
-           ON CONFLICT (asset_id, variant, sha256) DO UPDATE SET source_url = EXCLUDED.source_url
+          `INSERT INTO v3.logo_file (asset_id, variant, sha256, content, source_url, source, width_px, height_px, fetched_at)
+           VALUES ($1, $2::v3.logo_variant, $3, $4, $5, $6, $7, $8, NOW())
+           ON CONFLICT (asset_id, variant, sha256) DO UPDATE SET
+             source_url = EXCLUDED.source_url,
+             width_px = COALESCE(EXCLUDED.width_px, v3.logo_file.width_px),
+             height_px = COALESCE(EXCLUDED.height_px, v3.logo_file.height_px)
            RETURNING id::text`,
-          [assetId, variant, sha, content, resolved.sourceUrl, `${resolved.chain}:${resolved.contractAddress}`],
+          [
+            assetId,
+            variant,
+            sha,
+            content,
+            resolved.sourceUrl,
+            `${resolved.chain}:${resolved.contractAddress}`,
+            variant === "png" ? 256 : null,
+            variant === "png" ? 256 : null,
+          ],
         );
         fileId = file.rows[0]?.id ?? null;
       }
-      const status = resolved.status === "found" && (fileId || variant === "svg" && !resolved.svg) ? (fileId ? "found" : "missing") : resolved.status === "missing" ? "missing" : fileId ? "found" : "missing";
-      if (resolved.status === "found" && variant === "png" && !fileId) continue;
-      if (resolved.status === "found" && variant === "svg" && !fileId) continue;
+      const storedStatus =
+        resolved.status === "found" ? (fileId ? "found" : null)
+        : resolved.status === "ambiguous" ? "ambiguous"
+        : resolved.status === "skipped" ? "skipped"
+        : resolved.status === "missing" ? "missing"
+        : null;
+      if (!storedStatus) continue;
+      if (resolved.status === "found" && !fileId) continue;
+      const cdnPath = variant === "png" && fileId ? `crypto/${resolved.canonical.toLowerCase()}.png` : variant === "svg" && fileId ? `crypto/${resolved.canonical.toLowerCase()}.svg` : null;
       await client.query(
-        `INSERT INTO v3.logo (asset_id, variant, status, logo_file_id, checked_at)
-         VALUES ($1, $2::v3.logo_variant, $3::v3.logo_status, $4, NOW())
+        `INSERT INTO v3.logo (asset_id, variant, status, logo_file_id, cdn_path, checked_at)
+         VALUES ($1, $2::v3.logo_variant, $3::v3.logo_status, $4, $5, NOW())
          ON CONFLICT (asset_id, variant) DO UPDATE SET
            status = EXCLUDED.status,
            logo_file_id = COALESCE(EXCLUDED.logo_file_id, v3.logo.logo_file_id),
-           checked_at = NOW()`,
-        [assetId, variant, status === "found" ? "found" : "missing", fileId],
+           cdn_path = COALESCE(v3.logo.cdn_path, EXCLUDED.cdn_path),
+           checked_at = NOW()
+         WHERE NOT (v3.logo.status = 'found' AND v3.logo.logo_file_id IS NOT NULL AND EXCLUDED.status <> 'found')`,
+        [assetId, variant, storedStatus, fileId, cdnPath],
       );
     }
     await client.query("COMMIT");
