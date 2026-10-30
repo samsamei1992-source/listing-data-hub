@@ -12,6 +12,7 @@ import {
   placeholderAddress,
   placeholderPattern,
 } from "../../scripts/migrate-v3/rules";
+import { fillMissingUcids } from "./cmc-ucid";
 import { finishRun, openRun } from "./runs";
 
 type Candidate = ContractRow & { chainId: string; chainName: string; address: string | null };
@@ -280,6 +281,7 @@ async function insertNewContracts(client: PoolClient, rows: Candidate[]): Promis
     remember(symbol, group, kept);
   }
 
+  const createdSymbols: string[] = [];
   if (create.size) {
     await client.query(
       `INSERT INTO v3.asset (symbol, name)
@@ -287,6 +289,7 @@ async function insertNewContracts(client: PoolClient, rows: Candidate[]): Promis
        WHERE NOT EXISTS (SELECT 1 FROM v3.asset a WHERE a.symbol = row.symbol)`,
       [[...create.keys()], [...create.values()]],
     );
+    createdSymbols.push(...create.keys());
   }
   let inserted = 0;
   if (assetIds.length) {
@@ -307,6 +310,13 @@ async function insertNewContracts(client: PoolClient, rows: Candidate[]): Promis
     inserted = result.rowCount ?? 0;
   }
   await insertReviewRows(client, reviews);
+  if (createdSymbols.length) {
+    try {
+      await fillMissingUcids({ symbols: createdSymbols });
+    } catch {
+      // networks cron also backfills; do not fail contract insert
+    }
+  }
   if (linkSymbols.length) {
     await client.query(
       `INSERT INTO v3.asset_contract_source (asset_contract_id, data_source_id, first_seen_at, last_seen_at)

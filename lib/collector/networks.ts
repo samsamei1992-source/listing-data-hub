@@ -1,4 +1,5 @@
 import { applyContracts, knownTickers } from "../v3/contracts";
+import { fillMissingUcids } from "../v3/cmc-ucid";
 import { closeStaleRuns, finishRun, openRun } from "../v3/runs";
 import { canonicalBase } from "./aliases";
 import { isNativeAsset, normalizeChain, normalizeContract } from "./chains";
@@ -384,6 +385,17 @@ async function collectNetworks(now: number, results: SourceResult[]): Promise<Ne
       const detail = messageOf(error).slice(0, 500);
       console.log(`[fail] ${"Contract decimals".padEnd(28)} ${detail}`);
       results.push({ source: "Contract decimals", status: "fail", rowCount: null, detail });
+    }
+  }
+
+  if (Date.now() < deadline - 2_000) {
+    try {
+      const filled = await fillMissingUcids();
+      if (filled) console.log(`[cmc] ucid filled ${filled}`);
+    } catch (error) {
+      const detail = messageOf(error).slice(0, 500);
+      console.log(`[fail] ${"CoinMarketCap ucid".padEnd(28)} ${detail}`);
+      results.push({ source: "CoinMarketCap ucid", status: "fail", rowCount: null, detail });
     }
   }
 

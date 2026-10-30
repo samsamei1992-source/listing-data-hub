@@ -75,7 +75,7 @@ curl -H "Authorization: Bearer $CRON_SECRET" http://127.0.0.1:43123/api/cron
 Tests:
 
 ```bash
-npx tsx --test lib/collector/normalize.test.ts lib/collector/networks.test.ts lib/collector/decimals.test.ts lib/collector/local-markets.test.ts lib/filter.test.ts lib/links.test.ts lib/db.test.ts lib/announcements/classify.test.ts lib/logos/logos.test.ts lib/alpha/text.test.ts lib/alpha/bundle.test.ts
+npx tsx --test lib/collector/normalize.test.ts lib/collector/networks.test.ts lib/collector/decimals.test.ts lib/collector/local-markets.test.ts lib/filter.test.ts lib/links.test.ts lib/db.test.ts lib/announcements/classify.test.ts lib/logos/logos.test.ts lib/alpha/text.test.ts lib/alpha/bundle.test.ts lib/v3/cmc-ucid.test.ts
 ```
 
 ## Vercel
@@ -151,7 +151,7 @@ Two saved examples:
 
 The token cell has a checkbox. Select-all applies to the current filter, across pages, with no package cap. The selection is stored in `v3.alpha_batch` and the desk URL keeps `sel=<id>`, which a later database-script export can read with `GET /api/selections/<id>`. Find logos checks Trust Wallet, the Binance asset catalog, OKX’s icon URL, and CoinGecko, eight tokens at a time, and keeps going until the selection is done. It also reads `decimals()` (or the chain’s equivalent) for those contracts when the value is not cached. Symbols already in `data/cdn_logos.csv` show On CDN. Rasters are not traced into SVGs. Decimals come from the chain and stay blank, with a reason on the token page, when the chain cannot be read. Details are in `docs/features/logo-export.md`.
 
-The same selection opens an Alpha checklist at `/alpha?sel=<id>`. Each network and contract is one row: on-chain name, symbol, and decimals, a Persian name and Persian symbol, the logo status, a Rango and Kyber route check, and DexScreener liquidity for that chain. The Persian name is the one Nobitex, Wallex, Bitpin, or Tabdeal publish for that ticker, and a generated reading in the same style when they do not. The Persian symbol is the letter-by-letter reading of the Latin ticker. Run checks walks the rows a few at a time. Download batch folder (`GET /api/alpha/batch?sel=<id>`) is the desk's only download: a ZIP with `tokens.csv`, `settings.yaml`, and `logos/` that `listing-cli` reads as a batch folder. It returns 409 with one reason per row when a value, a chain mapping, or a logo is missing or invalid. Details are in `docs/features/alpha-checklist.md`.
+The same selection opens an Alpha checklist at `/alpha?sel=<id>`. Each network and contract is one row: on-chain name, symbol, and decimals, a Persian name and Persian symbol, the logo status, a Rango and Kyber route check, and DexScreener liquidity for that chain. The Persian name is the one Nobitex, Wallex, Bitpin, or Tabdeal publish for that ticker, and a generated reading in the same style when they do not. The Persian symbol is the letter-by-letter reading of the Latin ticker. Run checks walks the rows a few at a time. The page shows how many tokens are ready for listing and why the rest are not. Download batch folder (`GET /api/alpha/batch?sel=<id>`) exports only ready tokens as a ZIP with `tokens.csv`, `settings.yaml`, and `logos/` for `listing-cli`. It returns 409 when none are ready. Details are in `docs/features/alpha-checklist.md`.
 
 Named filters are stored in the browser. Export CSV downloads the rows that match the current filter and sort, not only the visible page. A link with `?q=` restores the same conditions, for example:
 

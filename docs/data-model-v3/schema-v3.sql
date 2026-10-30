@@ -69,6 +69,7 @@ CREATE TABLE asset (
   symbol        text NOT NULL,                                        -- canonical ticker, not unique on purpose
   name          text NOT NULL,
   coingecko_id  text UNIQUE,
+  ucid          integer CHECK (ucid IS NULL OR (ucid > 0 AND ucid <= 2147483647)), -- CoinMarketCap id
   created_at    timestamptz NOT NULL DEFAULT now(),
   updated_at    timestamptz NOT NULL DEFAULT now()
 );
