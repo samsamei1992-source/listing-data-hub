@@ -2,8 +2,8 @@
 import { strToU8 } from "fflate";
 import { stringify } from "yaml";
 
-import { readPng } from "../../listing-cli/src/png";
-import { checkSvg } from "../../listing-cli/src/svg";
+import { readPng } from "../../listing-cli/png";
+import { checkSvg } from "../../listing-cli/svg";
 import { nativeQuoteForChain } from "./native-quote";
 
 const PNG_SIZE = 256;

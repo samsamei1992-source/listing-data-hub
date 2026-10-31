@@ -10,7 +10,7 @@ import { deflateSync } from "node:zlib";
 export type MockToken = { id: number; symbol: string; name: string; network: string; contract_address: string; native_currency: number | null; precision: number; usd_price: string | null };
 export type MockMarket = { id: number; status: number; side: number; base_token: number; base_currency: number; quote_currency: number; quote_contract_address: string; is_prelaunch: boolean; default_slippage_pct: string };
 /** A row of the network_currency currency list. currencyId null means the draft has not been launched. */
-export type MockNcCurrency = { pk: number; symbol: string; name: string; currencyId: number | null };
+export type MockNcCurrency = { pk: number; symbol: string; name: string; currencyId: number | null; ucid?: number };
 export type Seen = { method: string; path: string; headers: IncomingMessage["headers"]; body: string };
 
 export const SESSION = "s3ss10nSECRETvalue0123456789abcd";
@@ -127,6 +127,44 @@ function route(mock: Mock, req: IncomingMessage, res: ServerResponse, body: stri
     res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(renderNcCurrencyList(mock, url));
     return;
   }
+  if (url.pathname === "/network-currency/currencies/create/") {
+    if (!mock.sessions.has(c.get("sessionid") ?? "")) {
+      res.writeHead(302, { location: `/accounts/login/?next=${encodeURIComponent(url.pathname)}` }).end();
+      return;
+    }
+    if (req.method === "GET") {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(renderNcCurrencyCreateForm(CSRF));
+      return;
+    }
+    if (req.method === "POST") {
+      const form = new URLSearchParams(body);
+      const cookieTok = c.get("csrftoken");
+      const tok = form.get("csrfmiddlewaretoken") ?? (req.headers["x-csrftoken"] as string | undefined);
+      if (!cookieTok || tok !== cookieTok) {
+        res.writeHead(403, { "content-type": "text/html" }).end("<h1>CSRF failed</h1>");
+        return;
+      }
+      const symbol = form.get("symbol") ?? "";
+      const pk = Math.max(0, ...mock.ncCurrencies.map((r) => r.pk)) + 1;
+      const newId = Math.max(9000, ...mock.ncCurrencies.map((r) => r.currencyId ?? 0)) + 1;
+      const ucid = Number(form.get("ucid") ?? "0");
+      mock.ncCurrencies.push({ pk, symbol, name: form.get("name") ?? symbol, currencyId: newId, ucid });
+      mock.currencies.set(newId, symbol);
+      res.writeHead(302, { location: "/network-currency/currencies/" }).end();
+      return;
+    }
+  }
+  const curDetail = /^\/network-currency\/currencies\/(\d+)\/$/.exec(url.pathname);
+  if (curDetail && req.method === "GET") {
+    if (!mock.sessions.has(c.get("sessionid") ?? "")) {
+      res.writeHead(302, { location: `/accounts/login/?next=${encodeURIComponent(url.pathname)}` }).end();
+      return;
+    }
+    const row = mock.ncCurrencies.find((r) => r.pk === Number(curDetail[1]));
+    if (!row) return res.writeHead(404).end("not found");
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(renderNcCurrencyDetail(row));
+    return;
+  }
   if (url.pathname === "/alpha/alpha-market/create/" && req.method === "POST") {
     const form = new URLSearchParams(body);
     // CsrfViewMiddleware: Origin must match; token (field or header) must match the csrftoken cookie.
@@ -214,7 +252,7 @@ export function djangoMessagesCookie(msgs: Array<[number, string]>, forceCompres
 function seedNcCurrencies(currencies: Map<number, string>): MockNcCurrency[] {
   const rows: MockNcCurrency[] = [];
   let pk = 1;
-  for (const [id, name] of currencies) rows.push({ pk: pk++, symbol: name, name, currencyId: id });
+  for (const [id, name] of currencies) rows.push({ pk: pk++, symbol: name, name, currencyId: id, ucid: id });
   // A draft with no currency_id, two spellings of one symbol, and a search substring that must not count.
   rows.push({ pk: pk++, symbol: "DraftCoin", name: "Draft Coin", currencyId: null });
   rows.push({ pk: pk++, symbol: "Twin", name: "Twin A", currencyId: 880 });
@@ -243,6 +281,22 @@ function renderNcCurrencyList(mock: Mock, url: URL): string {
     <thead><tr><th>ردیف</th><th>شناسه ارز</th><th>نماد</th><th>نام</th><th>وضعیت</th><th>عملیات</th></tr></thead>
     <tbody>${body}</tbody>
   </table></body></html>`;
+}
+
+function renderNcCurrencyCreateForm(csrf: string): string {
+  return `<html><body><form method="post" action="/network-currency/currencies/create/">
+<input type="hidden" name="csrfmiddlewaretoken" value="${csrf}">
+<input name="symbol"><input name="name"><input name="display_precision" value="-2"><input name="ucid"><input name="binance_symbol"><input name="scale" value="0"><select name="default_network"><option value=""></option></select>
+</form></body></html>`;
+}
+
+function renderNcCurrencyDetail(row: MockNcCurrency): string {
+  return `<html><body>
+<strong>symbol:</strong> <span>${esc(row.symbol)}</span>
+<strong>ucid:</strong> <span>${row.ucid ?? ""}</span>
+<strong>currency id:</strong> <span>${row.currencyId ?? ""}</span>
+<table><thead><tr><th>شبکه</th><th>واریز فعال</th></tr></thead><tbody></tbody></table>
+</body></html>`;
 }
 
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");

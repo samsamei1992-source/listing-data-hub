@@ -124,7 +124,7 @@ The selection bar links to `/alpha?sel=<id>`. The page has its own empty state w
 
 ### Batch folder
 
-`GET /api/alpha/batch?sel=` returns `listing-batch-<id>.zip`, the input `listing-cli/src/batch-folder.ts` loads:
+`GET /api/alpha/batch?sel=` returns `listing-batch-<id>.zip`, the input `listing-cli/listing.ts` loads:
 
 - `tokens.csv`, UTF-8, one row per `(token, network)`. Columns: `symbol,name,network,contract_address,decimals,ucid,fa_name,fa_symbol,quote`. `network` is the desk chain id (for example `ethereum`, `base`, `solana`). `quote` is the native coin for that chain (for example `ETH` on Ethereum and Base, `BNB` on BSC, `SOL` on Solana). `decimals` is the verified chain reading. `ucid` is stored on `v3.asset` and filled from CoinMarketCap when `CMC_API_KEY` is set.
 - `settings.yaml`: `currency` (`display_precision` −2, `scale` 0) and `market` (`status` available, `side` both, `is_prelaunch` false, `default_slippage_pct` 2.5). There is no global `quote` and no `network_link` withdraw fields (those are set later in admin).
