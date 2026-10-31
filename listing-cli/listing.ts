@@ -345,10 +345,10 @@ function runLogoStep(
     const pngSrc = path.join(batch.dir, "logos", `${stem}.png`);
     const svgSrc = path.join(batch.dir, "logos", `${stem}.svg`);
     const hasSvg = existsSync(svgSrc) && statSync(svgSrc).isFile();
-    const names = [`${symbol}.png`, ...(hasSvg ? [`${symbol}.svg`] : [])];
-    const inRepo = names.filter((n) => repoIndex.has(n.toLowerCase()));
+    const names = [`${stem}.png`, ...(hasSvg ? [`${stem}.svg`] : [])];
+    const inRepo = names.filter((n) => repoIndex.has(n));
     if (cdnRepo && inRepo.length === names.length) {
-      rows.push({ token: symbol, step: "logo", status: "skipped", detail: `already exists in CDN repo: ${inRepo.map((n) => `${CDN_DIR}/${repoIndex.get(n.toLowerCase())}`).join(", ")}` });
+      rows.push({ token: symbol, step: "logo", status: "skipped", detail: `already exists in CDN repo: ${inRepo.map((n) => `${CDN_DIR}/${repoIndex.get(n)}`).join(", ")}` });
       continue;
     }
     if (cdnRepo && inRepo.length > 0) {
@@ -356,8 +356,8 @@ function runLogoStep(
       rows.push({ token: symbol, step: "logo", status: "failed", detail: `conflict: CDN repo has partial files for ${symbol}; fix manually` });
       continue;
     }
-    const destPng = path.join(outDir, `${symbol}.png`);
-    const destSvg = path.join(outDir, `${symbol}.svg`);
+    const destPng = path.join(outDir, `${stem}.png`);
+    const destSvg = path.join(outDir, `${stem}.svg`);
     const pngData = readFileSync(pngSrc);
     const plans: Array<{ dest: string; data: Buffer; label: string }> = [{ dest: destPng, data: pngData, label: "png" }];
     if (hasSvg) plans.push({ dest: destSvg, data: readFileSync(svgSrc), label: "svg" });

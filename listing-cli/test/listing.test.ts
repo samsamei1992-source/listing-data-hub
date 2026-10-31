@@ -56,7 +56,21 @@ describe("listing.ts", () => {
       assert.match(result.stdout, /dry-run/);
       assert.match(result.stdout, /would-create/);
       assert.match(result.stdout, /network=Ethereum/);
+      assert.match(result.stdout, /out\/crypto\/democoin\.png/);
+      assert.doesNotMatch(result.stdout, /out\/crypto\/DemoCoin\.png/);
       assert.equal(mock.posts().length, 0);
+    });
+
+    it("writes logo files under lowercase symbol stem when CSV symbol is mixed case", async () => {
+      const cwd = process.cwd();
+      process.chdir(outRoot);
+      try {
+        const result = await run([dir, "--apply"], env());
+        assert.equal(result.code, 0, result.stderr + result.stdout);
+        assert.ok(existsSync(path.join(outRoot, "out", "crypto", "democoin.png")));
+      } finally {
+        process.chdir(cwd);
+      }
     });
 
     it("first --apply creates logo and market; second run skips", async () => {
@@ -65,7 +79,8 @@ describe("listing.ts", () => {
       try {
         const first = await run([dir, "--apply"], env());
         assert.equal(first.code, 0, first.stderr + first.stdout);
-        assert.ok(existsSync(path.join(outRoot, "out", "crypto", "DemoCoin.png")));
+        assert.ok(existsSync(path.join(outRoot, "out", "crypto", "democoin.png")));
+        assert.ok(!existsSync(path.join(outRoot, "out", "crypto", "DemoCoin.png")));
         assert.ok(mock.posts().length >= 1);
         const postsAfterFirst = mock.posts().length;
         const again = await run([dir, "--apply"], env());
