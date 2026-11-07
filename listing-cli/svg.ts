@@ -1,98 +1,133 @@
-// SVG safety checks for CDN logos. Returns a list of problems (empty = OK).
+// Deliberately restricted static SVG subset for logos. Unsupported artwork should be rasterized.
 import { XMLParser, XMLValidator } from "fast-xml-parser";
-
-// Embedded raster images only. data:image/svg+xml is NOT allowed (could smuggle script).
-const ALLOWED_DATA_URI = /^data:image\/(png|jpe?g|gif|webp)[;,]/i;
-const URL_FN = /url\(\s*(['"]?)(.*?)\1\s*\)/gi;
-const IMPORT = /@import/i;
-
-type Node = Record<string, unknown>;
-
 export type SvgInfo = { viewBox?: string; errors: string[] };
+type Node = Record<string, unknown>;
+const ELEMENTS = new Set(
+  "svg g defs path rect circle ellipse line polyline polygon text tspan title desc linearGradient radialGradient stop clipPath mask pattern use image symbol".split(
+    " ",
+  ),
+);
+const ATTRS = new Set(
+  "id class viewBox width height x y x1 x2 y1 y2 cx cy r rx ry d points transform fill fill-opacity fill-rule stroke stroke-width stroke-opacity stroke-linecap stroke-linejoin stroke-miterlimit stroke-dasharray stroke-dashoffset opacity clip-path clip-rule mask color offset stop-color stop-opacity gradientUnits gradientTransform spreadMethod fx fy fr patternUnits patternContentUnits patternTransform preserveAspectRatio text-anchor dominant-baseline font-family font-size font-weight font-style letter-spacing word-spacing dx dy rotate textLength lengthAdjust href xlink:href xmlns xmlns:xlink xml:space style role aria-label aria-hidden".split(
+    " ",
+  ),
+);
+const CSS_PROPERTIES = new Set(
+  "fill fill-opacity fill-rule stroke stroke-width stroke-opacity stroke-linecap stroke-linejoin stroke-miterlimit stroke-dasharray stroke-dashoffset opacity clip-path clip-rule mask color stop-color stop-opacity text-anchor dominant-baseline font-family font-size font-weight font-style letter-spacing word-spacing".split(
+    " ",
+  ),
+);
+const DATA = /^data:image\/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+={0,2}$/i;
 
-export function checkSvg(text: string): SvgInfo {
+export function checkSvg(source: string): SvgInfo {
   const errors: string[] = [];
-  if (/<!DOCTYPE/i.test(text) || /<!ENTITY/i.test(text)) {
-    // Entities are an XXE / billion-laughs vector and never needed for a logo.
+  if (Buffer.byteLength(source, "utf8") > 512 * 1024)
+    return { errors: ["SVG must be at most 512 KiB"] };
+  if (/<!DOCTYPE|<!ENTITY/i.test(source))
     return { errors: ["DOCTYPE/ENTITY declarations are not allowed"] };
-  }
-  const valid = XMLValidator.validate(text);
-  if (valid !== true) {
-    return { errors: [`not well-formed XML: ${valid.err.msg} (line ${valid.err.line})`] };
-  }
+  // Only an XML declaration is allowed, never stylesheet or other processing instructions.
+  if (/<\?(?!xml\s)/i.test(source))
+    return { errors: ["processing instructions are not allowed"] };
+  const valid = XMLValidator.validate(source);
+  if (valid !== true)
+    return { errors: [`not well-formed XML: ${valid.err.msg}`] };
   const parser = new XMLParser({
     preserveOrder: true,
     ignoreAttributes: false,
     attributeNamePrefix: "",
-    processEntities: false,
+    processEntities: true,
     parseTagValue: false,
     parseAttributeValue: false,
     cdataPropName: "#cdata",
     commentPropName: "#comment",
   });
-  const doc = parser.parse(text) as Node[];
-  const roots = doc.filter((n) => elementName(n) !== undefined);
-  if (roots.length !== 1 || localName(elementName(roots[0]!)!) !== "svg") {
-    return { errors: ["root element must be <svg>"] };
+  let doc: Node[];
+  try {
+    doc = parser.parse(source) as Node[];
+  } catch (e) {
+    return { errors: [`SVG parse failed: ${(e as Error).message}`] };
   }
+  const element = (n: Node) =>
+    Object.keys(n).find(
+      (k) => k !== ":@" && !k.startsWith("#") && !k.startsWith("?"),
+    );
+  const roots = doc.filter((n) => element(n) !== undefined);
+  if (roots.length !== 1 || element(roots[0]!) !== "svg")
+    return { errors: ["root element must be <svg>"] };
+  const attrs = (n: Node) => (n[":@"] ?? {}) as Record<string, string>;
   const root = roots[0]!;
-  const viewBox = attrs(root)["viewBox"];
-  if (!viewBox || !viewBox.trim()) errors.push("missing viewBox attribute on <svg>");
-
-  const walk = (n: Node, inStyle: boolean) => {
-    const name = elementName(n);
-    if (name === undefined) {
-      // text / cdata / comment node
-      if (inStyle) checkCss(textOf(n), "<style>", errors);
+  const viewBox = attrs(root).viewBox;
+  const box = viewBox
+    ?.trim()
+    .split(/[\s,]+/)
+    .map(Number);
+  if (
+    !box ||
+    box.length !== 4 ||
+    !box.every(Number.isFinite) ||
+    box[2]! <= 0 ||
+    box[3]! <= 0
+  )
+    errors.push(
+      "viewBox must contain four finite numbers with positive width/height",
+    );
+  const ref = (value: string) => {
+    if (/^#[A-Za-z_][\w.:-]*$/.test(value.trim()) || DATA.test(value.trim()))
+      return;
+    errors.push("external or unsupported reference is not allowed");
+  };
+  const css = (value: string) => {
+    // Reject escapes/comments/at-rules rather than pretending regex is a CSS parser.
+    if (/[\\@{}]|\/\*/.test(value)) {
+      errors.push("CSS escapes, comments and at-rules are not allowed");
       return;
     }
-    const local = localName(name).toLowerCase();
-    if (local === "script") errors.push("<script> element is not allowed");
-    if (local === "foreignobject") errors.push("<foreignObject> element is not allowed");
-    for (const [k, v] of Object.entries(attrs(n))) {
-      const ak = localName(k).toLowerCase();
-      if (ak.startsWith("on")) errors.push(`event handler attribute ${k} on <${name}> is not allowed`);
-      if (k === "xmlns" || k.startsWith("xmlns:")) continue; // namespace declarations, not references
-      if (ak === "href") checkRef(v, `${k} on <${name}>`, errors);
-      if (ak === "style" || v.includes("url(")) checkCss(v, `${k} on <${name}>`, errors);
-    }
-    for (const child of children(n, name)) walk(child, local === "style");
+    const remaining = value.replace(
+      /url\(\s*(['"]?)(.*?)\1\s*\)/gi,
+      (_match, _quote, target: string) => {
+        ref(target);
+        return "";
+      },
+    );
+    if (/url\s*\(/i.test(remaining)) errors.push("malformed CSS URL reference");
   };
-  walk(root, false);
+  let count = 0;
+  const walk = (node: Node, depth: number) => {
+    if (++count > 10000 || depth > 64)
+      throw new Error("SVG exceeds node/depth limits");
+    const name = element(node);
+    if (!name) return;
+    if (!ELEMENTS.has(name))
+      errors.push(`<${name}> is not in the static SVG allowlist`);
+    for (const [key, value] of Object.entries(attrs(node))) {
+      if (!ATTRS.has(key)) errors.push(`attribute ${key} is not allowed`);
+      if (key === "xmlns" && value !== "http://www.w3.org/2000/svg")
+        errors.push("invalid SVG namespace");
+      if (key === "xmlns:xlink" && value !== "http://www.w3.org/1999/xlink")
+        errors.push("invalid xlink namespace");
+      if (key === "href" || key === "xlink:href") ref(value);
+      else if (key === "style") {
+        css(value);
+        for (const declaration of value.split(";").filter((x) => x.trim())) {
+          const colon = declaration.indexOf(":");
+          if (
+            colon < 0 ||
+            !CSS_PROPERTIES.has(
+              declaration.slice(0, colon).trim().toLowerCase(),
+            )
+          )
+            errors.push("unsupported inline CSS property");
+        }
+      } else if (key !== "xmlns" && key !== "xmlns:xlink") css(value);
+    }
+    const children = node[name];
+    if (Array.isArray(children))
+      for (const child of children) walk(child as Node, depth + 1);
+  };
+  try {
+    walk(root, 0);
+  } catch (e) {
+    errors.push((e as Error).message);
+  }
   return { viewBox, errors: [...new Set(errors)] };
-}
-
-function checkRef(v: string, where: string, errors: string[]) {
-  const ref = v.trim();
-  if (ref.startsWith("#")) return; // same-document fragment
-  if (ALLOWED_DATA_URI.test(ref)) return;
-  errors.push(`external reference not allowed in ${where}: "${truncate(ref)}"`);
-}
-
-function checkCss(css: string, where: string, errors: string[]) {
-  if (IMPORT.test(css)) errors.push(`@import not allowed in ${where}`);
-  for (const m of css.matchAll(URL_FN)) checkRef(m[2] ?? "", `url() in ${where}`, errors);
-}
-
-function elementName(n: Node): string | undefined {
-  return Object.keys(n).find((k) => k !== ":@" && !k.startsWith("#") && !k.startsWith("?"));
-}
-function localName(qname: string): string {
-  const i = qname.indexOf(":");
-  return i === -1 ? qname : qname.slice(i + 1);
-}
-function attrs(n: Node): Record<string, string> {
-  return (n[":@"] as Record<string, string> | undefined) ?? {};
-}
-function children(n: Node, name: string): Node[] {
-  const c = n[name];
-  return Array.isArray(c) ? (c as Node[]) : [];
-}
-function textOf(n: Node): string {
-  const pick = (v: unknown): string =>
-    typeof v === "string" ? v : Array.isArray(v) ? v.map((x) => pick(Object.values(x as Node)[0])).join("") : "";
-  return pick(n["#text"] ?? n["#cdata"] ?? "");
-}
-function truncate(s: string): string {
-  return s.length > 60 ? `${s.slice(0, 57)}...` : s;
 }

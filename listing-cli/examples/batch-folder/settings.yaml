@@ -1,8 +1,0 @@
-currency:
-  display_precision: -2
-  scale: 0
-market:
-  status: available
-  side: both
-  is_prelaunch: false
-  default_slippage_pct: 2.5

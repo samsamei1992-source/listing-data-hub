@@ -154,7 +154,7 @@ describe("listing batch folder", () => {
     assert.equal(settings.network_link, undefined);
     assert.equal(settings.market?.status, "available");
     assert.equal(settings.market?.side, "both");
-    assert.equal(settings.market?.is_prelaunch, false);
+    assert.equal(settings.market?.is_prelaunch, true);
     assert.equal(settings.market?.default_slippage_pct, 2.5);
 
     const yamlText = strFromU8(files["settings.yaml"]!);

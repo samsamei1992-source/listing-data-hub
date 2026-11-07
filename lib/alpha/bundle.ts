@@ -41,7 +41,7 @@ export const FIXED_SETTINGS = {
   scale: 0,
   status: "available",
   side: "both",
-  isPrelaunch: false,
+  isPrelaunch: true,
   defaultSlippagePct: 2.5,
 } as const;
 

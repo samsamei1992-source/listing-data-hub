@@ -10,7 +10,9 @@ import { deflateSync } from "node:zlib";
 export type MockToken = { id: number; symbol: string; name: string; network: string; contract_address: string; native_currency: number | null; precision: number; usd_price: string | null };
 export type MockMarket = { id: number; status: number; side: number; base_token: number; base_currency: number; quote_currency: number; quote_contract_address: string; is_prelaunch: boolean; default_slippage_pct: string };
 /** A row of the network_currency currency list. currencyId null means the draft has not been launched. */
-export type MockNcCurrency = { pk: number; symbol: string; name: string; currencyId: number | null; ucid?: number };
+/** status is the CurrencyStatus display (models/enums.py); default: Draft without a currency_id, else Active. */
+export type MockNcCurrency = { pk: number; symbol: string; name: string; currencyId: number | null; ucid?: number; status?: "Draft" | "Active" | "Inactive" | "Delist" };
+const ncStatus = (r: MockNcCurrency) => r.status ?? (r.currencyId === null ? "Draft" : "Active");
 export type Seen = { method: string; path: string; headers: IncomingMessage["headers"]; body: string };
 
 export const SESSION = "s3ss10nSECRETvalue0123456789abcd";
@@ -33,6 +35,8 @@ export type Mock = {
   sessions: Set<string>;
   /** Runs when a create POST arrives, before the view logic (e.g. simulate a concurrent create). */
   beforeCreate?: () => void;
+  /** Runs inside the launch POST before the draft check (simulates a concurrent status change). */
+  beforeLaunch?: () => void;
   close: () => Promise<void>;
 };
 
@@ -146,13 +150,39 @@ function route(mock: Mock, req: IncomingMessage, res: ServerResponse, body: stri
       }
       const symbol = form.get("symbol") ?? "";
       const pk = Math.max(0, ...mock.ncCurrencies.map((r) => r.pk)) + 1;
-      const newId = Math.max(9000, ...mock.ncCurrencies.map((r) => r.currencyId ?? 0)) + 1;
       const ucid = Number(form.get("ucid") ?? "0");
-      mock.ncCurrencies.push({ pk, symbol, name: form.get("name") ?? symbol, currencyId: newId, ucid });
-      mock.currencies.set(newId, symbol);
+      // CurrencyCreateView: a new currency is a draft with no currency_id until it is launched.
+      mock.ncCurrencies.push({ pk, symbol, name: form.get("name") ?? symbol, currencyId: null, ucid, status: "Draft" });
       res.writeHead(302, { location: "/network-currency/currencies/" }).end();
       return;
     }
+  }
+  const curLaunch = /^\/network-currency\/currencies\/(\d+)\/launch\/$/.exec(url.pathname);
+  if (curLaunch && req.method === "POST") {
+    // CurrencyLaunchView.post + NetworkCurrencyRepository.launch_currency (repositories/network_currency.py:484).
+    if (!mock.sessions.has(c.get("sessionid") ?? "")) {
+      res.writeHead(302, { location: `/accounts/login/?next=${encodeURIComponent(url.pathname)}` }).end();
+      return;
+    }
+    const form = new URLSearchParams(body);
+    const cookieTok = c.get("csrftoken");
+    const origin = req.headers.origin;
+    const referer = req.headers.referer;
+    const originOk = origin ? origin === mock.base : (referer ?? "").startsWith(mock.base + "/");
+    if (!originOk || !cookieTok || form.get("csrfmiddlewaretoken") !== cookieTok) {
+      res.writeHead(403, { "content-type": "text/html" }).end("<html><head><title>403 Forbidden</title></head><body>CSRF verification failed.</body></html>");
+      return;
+    }
+    if (!referer) return res.writeHead(500, { "content-type": "text/html" }).end("<h1>KeyError: 'HTTP_REFERER'</h1>");
+    const row = mock.ncCurrencies.find((r) => r.pk === Number(curLaunch[1]));
+    if (!row) return redirect(res, req, [[40, "Currency not found."]]);
+    mock.beforeLaunch?.();
+    if (ncStatus(row) !== "Draft") return redirect(res, req, [[40, "Currency must be in draft state."]]);
+    const newId = Math.max(0, ...mock.ncCurrencies.map((r) => r.currencyId ?? 0), ...mock.currencies.keys()) + 1;
+    row.currencyId = newId;
+    row.status = "Active";
+    mock.currencies.set(newId, row.symbol);
+    return redirect(res, req, [[25, "ارز با موفقیت لانچ شد."]]);
   }
   const curDetail = /^\/network-currency\/currencies\/(\d+)\/$/.exec(url.pathname);
   if (curDetail && req.method === "GET") {
@@ -164,6 +194,23 @@ function route(mock: Mock, req: IncomingMessage, res: ServerResponse, body: stri
     if (!row) return res.writeHead(404).end("not found");
     res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(renderNcCurrencyDetail(row));
     return;
+  }
+  const marketEdit = /^\/alpha\/alpha-market\/(\d+)\/edit\/$/.exec(url.pathname);
+  if (marketEdit && req.method === "POST") {
+    const form = new URLSearchParams(body);
+    if (req.headers.origin !== mock.base || form.get("csrfmiddlewaretoken") !== c.get("csrftoken"))
+      return res.writeHead(403).end("CSRF failed");
+    const market = mock.markets.find(m => m.id === Number(marketEdit[1]));
+    if (!market) return res.writeHead(404).end("missing");
+    market.base_currency = pyInt(form.get("base_currency"));
+    market.quote_currency = pyInt(form.get("quote_currency"));
+    market.base_token = pyInt(form.get("base_token"));
+    market.status = pyInt(form.get("status"));
+    market.side = pyInt(form.get("side"));
+    market.quote_contract_address = form.get("quote_contract_address") ?? "";
+    market.default_slippage_pct = form.get("slippage_pct") ?? "1";
+    market.is_prelaunch = form.get("is_prelaunch") === "on";
+    return redirect(res, req, [[25, "updated"]]);
   }
   if (url.pathname === "/alpha/alpha-market/create/" && req.method === "POST") {
     const form = new URLSearchParams(body);
@@ -272,7 +319,7 @@ function renderNcCurrencyList(mock: Mock, url: URL): string {
         <td>${row.currencyId === null ? "—" : String(row.currencyId)}</td>
         <td>${esc(row.symbol)}</td>
         <td>${esc(row.name)}</td>
-        <td>${row.currencyId === null ? "Draft" : "Active"}</td>
+        <td><span class="badge">${ncStatus(row)}</span></td>
         <td><a href="/network-currency/currencies/${row.pk}/" class="btn btn-sm btn-info">مشاهده</a></td>
       </tr>`,
     )
@@ -291,11 +338,16 @@ function renderNcCurrencyCreateForm(csrf: string): string {
 }
 
 function renderNcCurrencyDetail(row: MockNcCurrency): string {
-  return `<html><body>
+  // currency_detail.html: the launch form only for drafts (is_draft and can_launch); a delete form is always there.
+  const launch = ncStatus(row) === "Draft"
+    ? `<form method="post" action="/network-currency/currencies/${row.pk}/launch/"><input type="hidden" name="csrfmiddlewaretoken" value="${CSRF}"><button type="submit">لانچ کردن</button></form>`
+    : `<div class="alert">${ncStatus(row)}</div>`;
+  return `<html><body>${launch}
+<form method="post" action="/network-currency/currencies/${row.pk}/delete/"><input type="hidden" name="csrfmiddlewaretoken" value="${CSRF}"></form>
 <strong>symbol:</strong> <span>${esc(row.symbol)}</span>
 <strong>ucid:</strong> <span>${row.ucid ?? ""}</span>
 <strong>currency id:</strong> <span>${row.currencyId ?? ""}</span>
-<table><thead><tr><th>شبکه</th><th>واریز فعال</th></tr></thead><tbody></tbody></table>
+<table><thead><tr><th>شبکه</th><th>وضعیت</th><th>واریز فعال</th></tr></thead><tbody></tbody></table>
 </body></html>`;
 }
 
@@ -410,6 +462,9 @@ function renderRow(mock: Mock, m: MockMarket, n: number): string {
           </option>
         </select></div>
       <input type="text" name="quote_contract_address" class="form-control" value="${esc(m.quote_contract_address)}">
+      <select name="status"><option value="${m.status}" selected>${STATUS[m.status]}</option></select>
+      <select name="side"><option value="${m.side}" selected>${SIDE[m.side]}</option></select>
+      <input type="checkbox" name="is_prelaunch" ${m.is_prelaunch ? "checked" : ""}>
       <input type="number" lang="en" step="0.0001" min="0" max="100" name="slippage_pct" class="form-control" value="${Number(m.default_slippage_pct).toFixed(4)}">
     </div>
   </form></div></div></div>

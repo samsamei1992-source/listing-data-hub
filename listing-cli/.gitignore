@@ -1,3 +1,14 @@
 node_modules/
 dist/
 out/
+market-diagnostic.json
+run-*.json
+
+# Local exports and sample assets
+listing-batch*/
+examples/
+test/fixtures/
+*.png
+*.svg
+*.csv
+*.zip
