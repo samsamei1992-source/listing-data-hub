@@ -79,6 +79,117 @@ and quote contract address. Missing or ambiguous forms block writes. Markets alr
 in prelaunch are skipped. A later failure stops further edits; earlier successful
 edits remain applied. A lost POST response is never retried automatically.
 
+## Add translations and content to the content panel
+
+`content.ts` reads the **same exported folder**, independently of the admin-market
+listing command. It only needs `tokens.csv`; it does not validate or upload logos,
+create markets, or connect to Neon. Mapping:
+
+| CSV column | Content panel field |
+| --- | --- |
+| `name` | `name` |
+| `symbol` | `symbol` |
+| `fa_name` | `faName` |
+
+Symbols are sent in lowercase to match the content catalog (`4STOCK` → `4stock`);
+English and Persian display names keep their original text. This does not change
+the exported CSV or the symbols used by the separate market-listing script.
+
+`fa_symbol` has no corresponding field in the supplied form and is not copied
+into `altSymbol` or `altName`. UCID is used to reject conflicting rows for one
+symbol, not sent as a content field. Identical rows on multiple networks produce
+one content entry. Required text follows the form limits: 64 characters for names,
+32 for symbols. Optional fields remain **omitted** unless configured; market
+`is_prelaunch` does not set content `toBeListed`.
+
+Use your content panel's **admin Bearer token**, separately from `ADMIN_COOKIE`.
+The default origin is `https://content.nobitex.ir`; `CONTENT_BASE_URL` can override
+it with another HTTPS origin. The script sends JSON and Authorization headers;
+analytics cookies and browser-specific headers are unnecessary.
+
+To inspect an authentication failure using the **already exported token**, run
+`npx tsx content.ts --diagnose-auth`. This prints the origin, environment variable
+name, a short SHA-256 fingerprint and any JWT expiry claim, then performs one
+authenticated GET. It never prints or replaces the token and never writes content.
+The fingerprint lets you compare which token is used across runs. Decoding an
+expiry claim does not validate a JWT signature or prove the session is accepted;
+the server's response is the actual authentication check.
+
+```sh
+# Paste the token at the hidden prompt, then press Enter.
+read -r -s CONTENT_ADMIN_TOKEN
+export CONTENT_ADMIN_TOKEN
+
+# Read-only preview; authenticated GET requests check for existing entries.
+npx tsx content.ts ./Alpha_Batch_Nov_8
+
+# Create missing entries after successful preflight.
+npx tsx content.ts ./Alpha_Batch_Nov_8 --apply
+
+# Preview explicitly requested edits to existing entries, then apply.
+npx tsx content.ts ./Alpha_Batch_Nov_8 --update-existing
+npx tsx content.ts ./Alpha_Batch_Nov_8 --update-existing --apply
+```
+
+For optional content, place `content.json` in the exported folder or pass an
+external file with `--overrides /path/to/content.json`. Example configuration
+(documentation only; no sample file needs to be committed):
+
+```json
+{
+  "defaults": {
+    "listingDate": "2026-11-07T20:30:00.000Z"
+  },
+  "tokens": {
+    "4": {
+      "toBeListed": null,
+      "category": ["{'value':'meme','en':'Meme', 'fa':'‌میم‌کوین'}"]
+    }
+  }
+}
+```
+
+Only use a common default when it is appropriate for **every** token in the batch.
+Allowed optional fields are `listingDate`, `toBeListed`, `category`, `keywords`,
+`altSymbol`, and `altName`; a token override can also replace `name` and `faName`.
+Per-token overrides take precedence over defaults. Symbols are case-insensitive
+for lookups, exclusions and override keys. Unknown keys/symbols are errors.
+
+Dates require an explicit timezone: `2026-11-08T00:00:00+03:30` is converted to
+`2026-11-07T20:30:00.000Z`. `toBeListed` accepts `true`, `false`, or `null`.
+Categories are arrays of the exact option **strings** your panel uses, as in the
+supplied response. Their inner single-quoted text is preserved, not evaluated or
+converted to objects. A JSON-encoded array is also accepted in the config and
+normalized to an array for the request. Allowed category options depend on your
+server's model; the script does not invent or infer categories.
+
+By default, an existing entry must match every **supplied** field. Differences or
+duplicate matches block the whole batch before any write. `--update-existing`
+permits PUT edits addressed by Strapi `documentId`; omitted optional fields and
+relations are not sent. `--exclude SYMBOL,...` leaves those entries untouched.
+There are no delete, publish or relation mutations. Publication follows the
+content type's server settings, just like saving the supplied form.
+
+The script uses the admin collection endpoint you supplied, not Strapi's public
+Content API. It validates the content-manager `results`/`pagination` response
+instead of treating errors or incomplete reads as an empty collection. It
+rechecks each symbol immediately before writing and verifies the returned entry.
+This is not an atomic batch: earlier successful writes remain if a later request
+fails. A timeout, redirect, HTTP 5xx or malformed successful write response is an
+**unknown outcome** and is never retried automatically. Inspect that token in the
+panel before rerunning. Concurrent clients can still race between lookup and
+create if the server does not enforce symbol uniqueness. Preview confirms read
+access and data consistency, not create/update permissions.
+
+HTTP errors include the token symbol and redacted Strapi validation messages,
+including field paths when provided. Raw response objects, headers and validation
+`value` properties are not printed. If a create is rejected with HTTP 400, the
+field-specific message should explain the server constraint that needs fixing.
+
+Tests use generated temporary CSV/config data and mocked API requests. No live
+content-panel credentials or writes are needed. Local `Alpha_Batch_*` folders,
+PNGs and CSVs stay ignored by Git.
+
 ## Batch format
 
 Each folder contains `settings.yaml`, `tokens.csv`, and `logos/<lowercase-symbol>.png`. An optional static SVG uses the same stem. Check contract/UCID correctness against your own authoritative asset records.

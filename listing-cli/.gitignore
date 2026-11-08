@@ -6,6 +6,7 @@ run-*.json
 
 # Local exports and sample assets
 listing-batch*/
+Alpha_Batch_*/
 examples/
 test/fixtures/
 *.png

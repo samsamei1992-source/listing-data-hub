@@ -1,5 +1,8 @@
 # Unreleased
 
+- Add `content.ts` to preview/create content-panel translations from the same exported folder, with optional content overrides, duplicate checks and explicit updates.
+- Normalize content-panel symbols to lowercase and include redacted field validation details in HTTP errors.
+- Add a read-only authentication diagnostic with a safe token fingerprint and JWT expiry claim.
 - Keep exported batches and PNG files out of version control; generate test fixtures at runtime.
 - Promote version 3 to the main `listing-cli/` package.
 - Add `set-prelaunch.ts` to enable پیش‌عرضه on existing batch markets while preserving their other edit-form values.
