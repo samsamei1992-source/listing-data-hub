@@ -128,8 +128,11 @@ export function isEvmAddress(address: string): boolean {
   return /^0x[0-9a-fA-F]{40}$/.test(address);
 }
 
-export const RANGO_API_KEY = process.env.RANGO_API_KEY || "c6381a79-2817-4602-83bf-6a641a409e32";
-export const RANGO_API_BASE = process.env.RANGO_API_BASE || "https://public-api.rango.exchange";
+export function rangoApiKey(): string {
+  // Public client key used by app.rango.exchange. An override is optional.
+  return process.env.RANGO_API_KEY?.trim() || "4a624ab5-16ff-4f96-90b7-ab00ddfc342c";
+}
+export const RANGO_API_BASE = process.env.RANGO_API_BASE || "https://api-edge.rango.exchange";
 
 export const CHECK_BATCH = 4;
 export const CHECK_BUDGET_MS = 45_000;

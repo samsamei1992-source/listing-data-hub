@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 
 import { runChecklistBatch } from "@/lib/alpha/store";
+import { loadBatchContext } from "@/lib/alpha/listing-store";
 import { ensureSchema } from "@/lib/collector/store";
 
 export const maxDuration = 60;
@@ -13,7 +14,9 @@ export async function POST(request: Request) {
     await ensureSchema();
     const checklist = await runChecklistBatch(id, body.reset === true);
     if (!checklist) return NextResponse.json({ error: "Selection not found" }, { status: 404 });
-    return NextResponse.json(checklist);
+    const batch = await loadBatchContext(id);
+    if (!batch) return NextResponse.json({ error: "Selection not found" }, { status: 404 });
+    return NextResponse.json({ ...checklist, batchReadiness: batch.readiness });
   } catch (error) {
     const message = error instanceof Error ? error.message : "Could not run the checklist";
     return NextResponse.json({ error: message }, { status: 500 });

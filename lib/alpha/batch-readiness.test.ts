@@ -21,7 +21,7 @@ function token(overrides: Partial<BundleTokenInput> & Pick<BundleTokenInput, "ca
 function row(
   chainId: string,
   address: string,
-  opts?: { decimals?: number | null; liquidityUsd?: number | null; ambiguous?: boolean },
+  opts?: { decimals?: number | null; liquidityUsd?: number | null; ambiguous?: boolean; rangoRoute?: string },
 ) {
   return {
     chainId,
@@ -29,12 +29,38 @@ function row(
     kind: "token" as const,
     contractAddress: address,
     ambiguous: opts?.ambiguous ?? false,
+    rangoRoute: opts?.rangoRoute ?? "yes",
     decimals: opts?.decimals ?? 18,
     liquidityUsd: opts && "liquidityUsd" in opts ? opts.liquidityUsd ?? null : 1000,
   };
 }
 
 describe("best network batch readiness", () => {
+  it("blocks no-route, unknown, and missing Rango checks", () => {
+    for (const rangoRoute of ["no", "", undefined]) {
+      const contract = { ...row("ethereum", "0x1"), rangoRoute };
+      const input = token({ canonical: "BLOCKED", contracts: [contract] });
+      const readiness = assessBatchReadiness([input]);
+      assert.equal(readiness.readyCount, 0);
+      assert.ok(readiness.notReady[0]?.rows.some(r => r.reasons.includes(REASON.rangoRouteRequired)));
+      assert.deepEqual(inputsForExport([input], readiness), []);
+      assert.ok(buildBatchFolder({ tokens: [input] }).reasons.some(r => /Rango route not confirmed/.test(r)));
+    }
+  });
+
+  it("selects the most liquid network with a confirmed Rango route", () => {
+    const input = token({ canonical: "ROUTED", contracts: [
+      row("ethereum", "0x1", { liquidityUsd: 100000, rangoRoute: "no" }),
+      row("bsc", "0x2", { liquidityUsd: 1000, rangoRoute: "yes" }),
+      row("solana", "Mint", { liquidityUsd: 10000, rangoRoute: "" }),
+    ] });
+    const readiness = assessBatchReadiness([input]);
+    assert.equal(readiness.tokens[0]?.picked?.chainId, "bsc");
+    const exports = inputsForExport([input], readiness);
+    assert.equal(exports[0]?.contracts[0]?.rangoRoute, "yes");
+    assert.ok("folder" in buildBatchFolder({ tokens: exports }));
+  });
+
   it("exports only the most liquid candidate network", () => {
     const input = token({
       canonical: "AAA",

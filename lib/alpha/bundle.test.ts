@@ -26,6 +26,7 @@ function trump(ucid = 35336): BundleTokenInput {
         contractAddress: "0x0000000000000000000000000000000000000001",
         ambiguous: false,
         decimals: 18,
+        rangoRoute: "yes",
         liquidityUsd: 1000,
       },
       {
@@ -35,6 +36,7 @@ function trump(ucid = 35336): BundleTokenInput {
         contractAddress: "6p6xgHyF7AeE6TZkSmFsko444wqoP15icUSqi2jfGiPN",
         ambiguous: false,
         decimals: 6,
+        rangoRoute: "yes",
         liquidityUsd: 9000,
       },
     ],
@@ -58,6 +60,7 @@ function pepe(ucid = 24478): BundleTokenInput {
         contractAddress: "0x6982508145454Ce325dDbE47a25d4ec3d2311933",
         ambiguous: false,
         decimals: 18,
+        rangoRoute: "yes",
         liquidityUsd: 8000,
       },
     ],

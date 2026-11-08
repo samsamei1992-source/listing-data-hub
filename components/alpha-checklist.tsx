@@ -229,7 +229,7 @@ function BatchReadinessPanel({ readiness }: { readiness: BatchReadiness | null }
         <span className="text-muted-foreground">, {readiness.notReadyCount.toLocaleString("en-US")} not ready</span>
       </p>
       <p className="text-sm text-muted-foreground">
-        Download exports only ready tokens on their most liquid network. ucid comes from CoinMarketCap backfill; quote is the native coin per chain.
+        Export requires a confirmed Rango route on the selected network. Each token uses its most liquid eligible network. ucid comes from CoinMarketCap backfill; quote is the native coin per chain.
       </p>
       {readiness.tokens.some((token) => token.ready && token.picked) ? (
         <ul className="grid gap-2 text-sm" data-testid="batch-ready">
@@ -318,10 +318,10 @@ function ChecklistLine({ row }: { row: ChecklistRow }) {
         <div className="mt-1 flex flex-wrap gap-2 text-xs">
           {row.rangoUrl ? (
             <a href={row.rangoUrl} className="hover:underline" target="_blank" rel="noreferrer">
-              Rango {row.rangoRoute || row.rangoSupported || "—"}
+              Rango route {row.rangoRoute || "unknown"}
             </a>
           ) : (
-            <span>Rango {row.rangoRoute || row.rangoSupported || "—"}</span>
+            <span>Rango route {row.rangoRoute || "unknown"}</span>
           )}
           {row.kyberUrl ? (
             <a href={row.kyberUrl} className="hover:underline" target="_blank" rel="noreferrer">

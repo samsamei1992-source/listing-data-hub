@@ -15,6 +15,7 @@ export const REASON = {
   badLogoPng: "logo PNG invalid or wrong size",
   noLiquidityData: "no liquidity data, run checks",
   liquidityTie: "liquidity tie",
+  rangoRouteRequired: "Rango route not confirmed on this network",
 } as const;
 
 export type RowReason = { chainId: string; network: string; reasons: string[] };
@@ -82,6 +83,7 @@ function chainRowReasons(tokenReasons: string[], row: BundleContract, chainAmbig
   }
   if (row.ambiguous) placeReasons.push(REASON.ambiguousChain);
   if (!nativeQuoteForChain(row.chainId)) placeReasons.push(REASON.noNativeQuote);
+  if (row.rangoRoute !== "yes") placeReasons.push(REASON.rangoRouteRequired);
   return placeReasons;
 }
 
@@ -199,6 +201,7 @@ export function inputsForExport(inputs: BundleTokenInput[], readiness: BatchRead
             ambiguous: false,
             decimals: picked.decimals,
             liquidityUsd: picked.liquidityUsd,
+            rangoRoute: token.contracts.find((row) => row.chainId === picked.chainId && row.contractAddress.trim() === picked.contractAddress)?.rangoRoute,
           },
         ],
       };

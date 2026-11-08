@@ -1,5 +1,5 @@
 import { getJson, messageOf } from "../collector/http";
-import { chainProfile, RANGO_API_BASE, RANGO_API_KEY } from "./chains";
+import { chainProfile, RANGO_API_BASE, rangoApiKey } from "./chains";
 import { kyberDexes, pickDexPairs, priceImpactPct, scaleAmount, type DexPair } from "./text";
 
 export type RangoToken = { blockchain: string; address: string; symbol: string };
@@ -7,7 +7,8 @@ export type RangoToken = { blockchain: string; address: string; symbol: string }
 export type RangoBook = { tokens: RangoToken[]; error: string };
 
 export function tidySourceError(value: string): string {
-  const text = value.replace(/apiKey=[^&\s]+/gi, "apiKey=…");
+  const key = rangoApiKey();
+  const text = (key ? value.split(key).join("[redacted]") : value).replace(/apiKey=[^&\s]+/gi, "apiKey=…");
   const status = text.match(/HTTP (\d+)/);
   if (/<!doctype|<html|cloudflare/i.test(text)) {
     return status ? `HTTP ${status[1]} from the source` : "source returned HTML instead of JSON";
@@ -19,28 +20,54 @@ function publicError(error: unknown): string {
   return tidySourceError(messageOf(error));
 }
 
+function rangoError(error: unknown): string {
+  const message = publicError(error);
+  if (/HTTP 403\b/.test(message)) return "Rango API denied access (HTTP 403); route unknown, not a missing route";
+  return message;
+}
+
+async function rangoRequest(endpoint: string, body?: unknown): Promise<Record<string, unknown>> {
+  const key = rangoApiKey();
+  if (!key) throw new Error("RANGO_API_KEY is not configured");
+  const url = new URL(endpoint, RANGO_API_BASE);
+  url.searchParams.set("apiKey", key);
+  const response = await fetch(url, {
+    method: body === undefined ? "GET" : "POST",
+    headers: {
+      Accept: "application/json",
+      "User-Agent": "listing-desk/1.0",
+      Origin: "https://app.rango.exchange",
+      Referer: "https://app.rango.exchange/",
+      ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+    },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    signal: AbortSignal.timeout(body === undefined ? 20_000 : 15_000),
+  });
+  if (!response.ok) throw new Error(`HTTP ${response.status} from Rango`);
+  const payload: unknown = await response.json();
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) throw new Error("Rango returned invalid JSON structure");
+  return payload as Record<string, unknown>;
+}
+
 export async function fetchRangoBook(): Promise<RangoBook> {
   try {
-    const payload = await getJson(
-      `${RANGO_API_BASE}/basic/meta`,
-      { apiKey: RANGO_API_KEY },
-      20_000,
-    );
-    const tokens = (payload as { tokens?: unknown }).tokens;
+    // Compact metadata uses b/s/a rather than blockchain/symbol/address.
+    // Centralized swappers remain disabled for the eligibility check.
+    const payload = await rangoRequest("/meta/compact");
+    const tokens = payload.tokens;
     if (!Array.isArray(tokens)) return { tokens: [], error: "rango meta has no tokens list" };
     const rows: RangoToken[] = [];
     for (const value of tokens) {
       if (!value || typeof value !== "object") continue;
-      const row = value as { blockchain?: unknown; address?: unknown; symbol?: unknown };
-      const blockchain = String(row.blockchain ?? "").trim();
-      const symbol = String(row.symbol ?? "").trim();
-      if (!blockchain || !symbol) continue;
-      const address = row.address == null ? "" : String(row.address).trim();
-      rows.push({ blockchain, address, symbol });
+      const row = value as { b?: unknown; a?: unknown; s?: unknown };
+      const blockchain = typeof row.b === "string" ? row.b.trim() : "";
+      const symbol = typeof row.s === "string" ? row.s.trim() : "";
+      if (!blockchain || !symbol || (row.a != null && typeof row.a !== "string")) continue;
+      rows.push({ blockchain, symbol, address: row.a == null ? "" : row.a.trim() });
     }
-    return { tokens: rows, error: "" };
+    return { tokens: rows, error: rows.length ? "" : "rango meta has no valid tokens" };
   } catch (error) {
-    return { tokens: [], error: publicError(error) };
+    return { tokens: [], error: rangoError(error) };
   }
 }
 
@@ -57,22 +84,49 @@ export function findRangoToken(tokens: RangoToken[], blockchain: string, address
   );
 }
 
+function matchesRangoAsset(value: unknown, expected: RangoToken): boolean {
+  if (!value || typeof value !== "object") return false;
+  const asset = value as Record<string, unknown>;
+  return asset.blockchain === expected.blockchain &&
+    (asset.address == null || typeof asset.address === "string") &&
+    sameAddress(String(asset.address ?? ""), expected.address) &&
+    (!!expected.address || asset.symbol === expected.symbol);
+}
+
 export async function quoteRango(from: RangoToken, to: RangoToken): Promise<{ route: string; error: string }> {
-  const fromId = from.address ? `${from.blockchain}.${from.symbol}--${from.address}` : `${from.blockchain}.${from.symbol}`;
-  const toId = to.address ? `${to.blockchain}.${to.symbol}--${to.address}` : `${to.blockchain}.${to.symbol}`;
+  if (from.blockchain !== to.blockchain)
+    return { route: "", error: "rango eligibility requires a same-chain quote" };
   try {
-    const payload = (await getJson(
-      `${RANGO_API_BASE}/basic/quote`,
-      { apiKey: RANGO_API_KEY, from: fromId, to: toId, amount: "1", slippage: "1" },
-      15_000,
-    )) as { resultType?: string; error?: unknown };
-    const result = String(payload.resultType ?? "");
-    if (result === "OK" || result === "HIGH_IMPACT") return { route: "yes", error: "" };
-    if (result === "NO_ROUTE") return { route: "no", error: "" };
-    const reason = payload.error == null ? result || "quote returned no resultType" : String(payload.error);
-    return { route: "", error: reason.slice(0, 160) };
+    const asset = (token: RangoToken) => ({ ...token, address: token.address || null });
+    const payload = await rangoRequest("/routing/bests", {
+      from: asset(from), to: asset(to), amount: "1", slippage: "1.0",
+      blockchains: [from.blockchain], enableCentralizedSwappers: false,
+    });
+    if (payload.error || payload.errorCode)
+      return { route: "", error: tidySourceError(String(payload.error || payload.errorCode)) };
+    if (!Array.isArray(payload.results) || !matchesRangoAsset(payload.from, from) || !matchesRangoAsset(payload.to, to))
+      return { route: "", error: "rango response is malformed or quotes different assets" };
+    for (const value of payload.results) {
+      if (!value || typeof value !== "object") continue;
+      const route = value as Record<string, unknown>;
+      if (!["OK", "HIGH_IMPACT"].includes(String(route.resultType))) continue;
+      if (!Number.isFinite(Number(route.outputAmount)) || Number(route.outputAmount) <= 0) continue;
+      const swaps = route.swaps;
+      if (!Array.isArray(swaps) || !swaps.length) continue;
+      const valid = swaps.every((swap, index) => {
+        if (!swap || typeof swap !== "object" || !swap.from || !swap.to) return false;
+        return swap.from.blockchain === from.blockchain && swap.to.blockchain === from.blockchain &&
+          (index !== 0 || matchesRangoAsset(swap.from, from)) &&
+          (index !== swaps.length - 1 || matchesRangoAsset(swap.to, to)) &&
+          (index === 0 || matchesRangoAsset(swaps[index - 1].to, { ...swap.from, address: swap.from.address ?? "" }));
+      });
+      if (valid) return { route: "yes", error: "" };
+    }
+    if (payload.results.length || payload.processingLimitReached)
+      return { route: "", error: "rango returned no confirmed same-chain route" };
+    return { route: "no", error: "" };
   } catch (error) {
-    return { route: "", error: publicError(error) };
+    return { route: "", error: rangoError(error) };
   }
 }
 

@@ -19,6 +19,8 @@ export type BundleContract = {
   decimals: number | null;
   /** Latest dexscreener liquidity_usd when known (batch readiness only). */
   liquidityUsd?: number | null;
+  /** Confirmed Rango route for this exact contract/network. Empty or absent is unknown. */
+  rangoRoute?: string;
 };
 
 export type BundleTokenInput = {
@@ -126,6 +128,10 @@ export function buildBatchFolder(source: BundleSource): { reasons: string[] } | 
     const exportRows = [...token.contracts].filter((row) => row.kind !== "native" && row.contractAddress.trim());
     for (const row of exportRows.sort((a, b) => a.chainId.localeCompare(b.chainId))) {
       const network = row.chainId;
+      if (row.rangoRoute !== "yes") {
+        reasons.push(`${where} on ${network}: Rango route not confirmed on this network`);
+        continue;
+      }
       const quote = nativeQuoteForChain(network);
       if (!quote) {
         reasons.push(`${where} on ${network}: no native quote for the chain`);

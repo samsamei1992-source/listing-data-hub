@@ -348,10 +348,9 @@ export function verdicts(row: Pick<
   ) {
     info = "warn";
   }
-  const routes = [row.rangoRoute, row.kyberRoute];
   let dex: Tri = "warn";
-  if (routes.includes("yes")) dex = "pass";
-  else if (routes.every((value) => value === "no")) dex = "fail";
+  if (row.rangoRoute === "yes") dex = "pass";
+  else if (row.rangoRoute === "no") dex = "fail";
   let screen: Tri = "warn";
   if (row.dexscreenerPairs === "") screen = "warn";
   else if (Number(row.dexscreenerPairs) > 0) screen = "pass";

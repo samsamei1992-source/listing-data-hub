@@ -503,12 +503,12 @@ async function saveRango(tokens: RangoToken[]): Promise<void> {
   }
 }
 
-async function refreshRango(deadline: number): Promise<{ tokens: RangoToken[]; error: string }> {
+async function refreshRango(deadline: number, force = false): Promise<{ tokens: RangoToken[]; error: string }> {
   const age = await getPool().query<{ at: Date | null }>("SELECT MAX(fetched_at) AS at FROM v3.rango_token");
   const at = age.rows[0]?.at?.getTime() ?? 0;
-  if (at && Date.now() - at < STALE_MS) return { tokens: await loadRango(), error: "" };
+  if (!force && at && Date.now() - at < STALE_MS) return { tokens: await loadRango(), error: "" };
   const recent = await metaValue("rango_meta_error");
-  if (recent && Date.now() - recent.at < 10 * 60 * 1000) {
+  if (!force && recent?.value && Date.now() - recent.at < 10 * 60 * 1000) {
     return { tokens: await loadRango(), error: recent.value };
   }
   if (Date.now() > deadline - 8_000) return { tokens: await loadRango(), error: "skipped rango meta to stay inside the batch" };
@@ -747,7 +747,7 @@ export async function runChecklistBatch(selectionId: string, reset: boolean): Pr
     await mergeJsonMap("alpha_recheck_after", patch);
   }
   await refreshCatalogs(deadline);
-  const rango = await refreshRango(deadline);
+  const rango = await refreshRango(deadline, reset);
   const current = await loadChecklist(selectionId);
   if (!current) return null;
   const contracts = await contractRows(selection.canonicals);
@@ -774,6 +774,21 @@ export async function runChecklistBatch(selectionId: string, reset: boolean): Pr
   let checkedNow = 0;
   for (const row of todo) {
     if (Date.now() > deadline - 3_000) break;
+    const decimal = await getPool().query<{ decimals: number | null }>(
+      `SELECT ac.decimals
+       FROM v3.asset_contract ac
+       JOIN v3.chain c ON c.id = ac.chain_id
+       WHERE c.name = $1::text
+         AND ac.verified_at IS NOT NULL
+         AND (
+           ($2::text = '' AND ac.address IS NULL)
+           OR ac.address = $2::text
+           OR (left(ac.address, 2) = '0x' AND lower(ac.address) = lower($2::text))
+         )
+       ORDER BY ac.id
+       LIMIT 1`,
+      [row.chain, row.contractAddress],
+    );
     const profile = chainProfile(row.chain);
     let rangoSupported = "";
     let rangoRoute = "";
@@ -787,9 +802,9 @@ export async function runChecklistBatch(selectionId: string, reset: boolean): Pr
     } else {
       const token = findRangoToken(rango.tokens, profile.rango, row.contractAddress);
       if (!token) {
-        rangoSupported = "no";
+        rangoSupported = rango.error ? "" : "no";
         rangoRoute = "";
-        rangoError = "";
+        rangoError = rango.error;
       } else {
         rangoSupported = "yes";
         const usdt = rango.tokens.find((item) => item.blockchain === profile.rango && item.symbol.toUpperCase() === "USDT" && item.address);
@@ -809,21 +824,6 @@ export async function runChecklistBatch(selectionId: string, reset: boolean): Pr
         }
       }
     }
-    const decimal = await getPool().query<{ decimals: number | null }>(
-      `SELECT ac.decimals
-       FROM v3.asset_contract ac
-       JOIN v3.chain c ON c.id = ac.chain_id
-       WHERE c.name = $1::text
-         AND ac.verified_at IS NOT NULL
-         AND (
-           ($2::text = '' AND ac.address IS NULL)
-           OR ac.address = $2::text
-           OR (left(ac.address, 2) = '0x' AND lower(ac.address) = lower($2::text))
-         )
-       ORDER BY ac.id
-       LIMIT 1`,
-      [row.chain, row.contractAddress],
-    );
     const kyber = await quoteKyber(row.chain, row.contractAddress, decimal.rows[0]?.decimals ?? null, deadline);
     const screen = dex.get(pairKey(row.canonical, row.chain, row.contractAddress));
     const named = names.get(nameKey(row.chain, row.contractAddress)) ?? { name: "", symbol: "", note: "" };

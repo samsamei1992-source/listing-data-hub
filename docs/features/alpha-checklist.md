@@ -82,9 +82,13 @@ The logo is the canonical’s logo, repeated on every network row. `on_cdn` uses
 
 ### Rango
 
-Documented test key `c6381a79-2817-4602-83bf-6a641a409e32` on `https://public-api.rango.exchange` (their public test host, not `api.rango.exchange`). `RANGO_API_KEY` and `RANGO_API_BASE` override those when a private key is set. The test key is rate-limited and is not a production key.
+The checklist uses the website's Main API at `https://api-edge.rango.exchange`: `GET /meta/compact` and `POST /routing/bests`. The website's public client key is the default in `lib/alpha/chains.ts`, so no environment configuration is required. `RANGO_API_KEY` and `RANGO_API_BASE` are optional overrides. The documented public test key does not work on this host.
 
-`GET /basic/meta` is cached in `rango_tokens` for 12 hours. A token is supported when that chain’s Rango blockchain id contains the contract (native rows match the empty address). `GET /basic/quote` then asks for a route of 1 whole token to USDT on the same chain, or to the native token when this row is that USDT or USDT is absent. `resultType` `OK` or `HIGH_IMPACT` is a route. `NO_ROUTE` is no. A Cloudflare block, HTTP error, or missing meta leaves both cells blank and stores the reason. Supported `no` does not also pretend a quote was asked: `rango_route` stays blank.
+Compact token metadata (`b` blockchain, `s` symbol, `a` address) is normalized and cached in `v3.rango_token` for 12 hours. Native addresses are stored as an empty string. Contract matching is case-insensitive only for EVM addresses; tokens are never matched across chains. Recheck forces a metadata refresh and bypasses the recent error backoff.
+
+The Main API receives JSON asset objects and the human-readable amount `"1"` (one whole token). The destination is USDT on the same chain, or its native token when quoting USDT or when USDT is absent. Routing is restricted to that chain and centralized swappers are disabled. A positive route must have `OK` or `HIGH_IMPACT`, a positive output, matching requested assets, and a continuous sequence of swaps staying on that chain. An empty results list with no API error is `no`; an API error, malformed payload, rate limit, timeout, or unfinished routing is unknown. Unknown and `no` both block eligibility. A supported token without a confirmed route is insufficient.
+
+The DEX badge and the shared checklist/export readiness gate require `rango_route = yes` for the exact contract and network. Kyber is supplemental and cannot substitute for Rango. Among structurally valid networks with confirmed Rango routes, the most liquid network is exported. The ZIP builder also enforces the route requirement. No database migration is needed; run Recheck to replace the old Basic API results.
 
 ### KyberSwap
 
@@ -105,7 +109,7 @@ Chain ids used when DexScreener documents them: `ethereum`, `bsc`, `base`, `arbi
 Unchecked until `checked_at` is set.
 
 - Token info fails on `symbol_mismatch` or `logo_missing`. It warns on an ambiguous contract, a Persian name that is still empty, unread decimals, an unread name, a missing contract, a logo that is still unchecked, or a logo status of `ambiguous`. A generated Persian name does not warn. Otherwise it passes.
-- DEX passes when Rango or Kyber found a route. It fails when both answered `no`. It warns when a route was not found and at least one source was blank.
+- DEX passes only when Rango confirmed a route. It fails when Rango answered `no` and warns when the Rango result is unknown, even if Kyber found a route.
 - DexScreener passes when the pair count is greater than zero. It fails on zero. It warns when the count is blank.
 
 ### Cache and the 60 second limit
@@ -130,9 +134,9 @@ The selection bar links to `/alpha?sel=<id>`. The page has its own empty state w
 - `settings.yaml`: `currency` (`display_precision` −2, `scale` 0) and `market` (`status` available, `side` both, `is_prelaunch` true / پیش‌عرضه, `default_slippage_pct` 2.5). There is no global `quote` and no `network_link` withdraw fields (those are set later in admin).
 - `logos/<lowercase symbol>.png`, 256×256 and under 150 KB, and `logos/<symbol>.svg` when a stored SVG passes the CLI checks.
 
-The checklist and the export share one readiness summary. The page shows how many tokens are ready, lists each not-ready token with per-network reasons, and the download includes only ready tokens. HTTP 409 is returned only when zero tokens are ready.
+The checklist and the export share one readiness summary, refreshed after every check batch. The page shows how many tokens are ready, lists each not-ready token with per-network reasons, and the download includes only ready tokens. HTTP 409 is returned only when zero tokens are ready.
 
-Not-ready reasons: missing contract address; decimals not verified; missing ucid; more than one contract on the same chain; missing logo; missing Persian name or symbol; no native quote for the chain.
+Not-ready reasons: Rango route not confirmed on the network; missing contract address; decimals not verified; missing ucid; more than one contract on the same chain; missing logo; missing Persian name or symbol; no native quote for the chain.
 
 CoinMarketCap backfill runs in the networks cron (`/api/cron/networks`) and when new assets are inserted. It uses `GET /v1/cryptocurrency/map` (active listings) plus `GET /v2/cryptocurrency/info?address=&platform=` when a contract address and mapped platform slug are known, then falls back to a unique symbol match on the map. Existing ucids are never overwritten. When `CMC_API_KEY` is unset the step is skipped with a single log line.
 

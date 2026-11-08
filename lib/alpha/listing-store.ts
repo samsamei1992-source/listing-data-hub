@@ -97,6 +97,7 @@ export async function loadBatchContext(selectionId: string): Promise<BatchContex
       ambiguous: Boolean(row.ambiguous) || Boolean(check?.ambiguous),
       decimals: row.decimals === null || row.decimals === undefined ? null : Number(row.decimals),
       liquidityUsd: Number.isFinite(liquidityParsed) ? liquidityParsed : null,
+      rangoRoute: check?.checkedAt ? check.rangoRoute : "",
     };
     const list = grouped.get(row.canonical) ?? [];
     list.push(contract);

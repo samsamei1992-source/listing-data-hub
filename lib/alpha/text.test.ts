@@ -124,6 +124,8 @@ test("badges fail a symbol mismatch and pass a found route", () => {
     dexscreenerPairs: "4",
   };
   assert.deepEqual(verdicts(row), { info: "warn", dex: "pass", screen: "pass" });
+  assert.equal(verdicts({ ...row, rangoRoute: "no", kyberRoute: "yes" }).dex, "fail");
+  assert.equal(verdicts({ ...row, rangoRoute: "", kyberRoute: "yes" }).dex, "warn");
   assert.deepEqual(verdicts({ ...row, checkedAt: "", rangoRoute: "no", kyberRoute: "no", dexscreenerPairs: "0" }), {
     info: "unchecked",
     dex: "unchecked",
