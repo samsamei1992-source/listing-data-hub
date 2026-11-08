@@ -11,7 +11,7 @@ export async function GET(request: Request) {
     await ensureSchema();
     const [checklist, batch] = await Promise.all([loadChecklist(id), loadBatchContext(id)]);
     if (!checklist || !batch) return NextResponse.json({ error: "Selection not found" }, { status: 404 });
-    return NextResponse.json({ ...checklist, batchReadiness: batch.readiness });
+    return NextResponse.json({ ...checklist, rows: batch.checklistRows, batchReadiness: batch.readiness });
   } catch (error) {
     const message = error instanceof Error ? error.message : "Could not read the checklist";
     return NextResponse.json({ error: message }, { status: 500 });

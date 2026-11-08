@@ -7,6 +7,8 @@ import { cdnSymbol, lookupCdn } from "./inventory";
 import type { ManifestRow } from "./manifest";
 import { LogoRetry, isPredictionMarket, isStockPerp, isTransientLogoError, planLogoLookup } from "./policy";
 import { normalizeSvg } from "./svg";
+import { identityLogoUrl, resolveAssetIdentity, verifiedIdentityLogo, type AssetIdentity } from "../alpha/asset-identity";
+import { reviewedAsset, normalizedAssetChain, assetAddressKey } from "../alpha/reviewed-assets";
 
 export type ResolvedLogo = ManifestRow & {
   canonical: string;
@@ -248,21 +250,20 @@ export function loadLogoCatalogs(): Promise<LogoCatalogs> {
   return Promise.all([alphaPromise, cgPromise]).then(([alpha, coingecko]) => ({ alpha, coingecko }));
 }
 
-export function coingeckoMatches(list: CgCoin[], symbol: string, addresses: string[]): string[] {
-  const want = new Set(addresses.map((item) => item.toLowerCase()));
+export function coingeckoMatches(list: CgCoin[], symbol: string, contracts: LogoContract[]): string[] {
   const ids = new Set<string>();
   for (const coin of list) {
     if (coin.symbol.toUpperCase() !== symbol.toUpperCase()) continue;
-    for (const address of Object.values(coin.platforms)) {
-      if (want.has(address.toLowerCase())) ids.add(coin.id);
-    }
+    for (const row of contracts)
+      if (assetAddressKey(coin.platforms[chainSlug(CG_PLATFORM, row.chain) ?? ""] ?? "") === assetAddressKey(row.contractAddress)) ids.add(coin.id);
   }
   return [...ids];
 }
 
-function alphaMatches(icons: AlphaIcon[], symbol: string, addresses: string[]): AlphaIcon[] {
-  const want = new Set(addresses.map((item) => item.toLowerCase()));
-  return icons.filter((icon) => icon.symbol === symbol.toUpperCase() && want.has(icon.address.toLowerCase()));
+export function alphaMatches(icons: AlphaIcon[], symbol: string, contracts: LogoContract[]): AlphaIcon[] {
+  return icons.filter(icon => icon.symbol === symbol.toUpperCase() && contracts.some(row =>
+    normalizedAssetChain(row.chain) === normalizedAssetChain(icon.chain) &&
+    assetAddressKey(row.contractAddress) === assetAddressKey(icon.address)));
 }
 
 async function rasterFrom(url: string): Promise<Buffer | null> {
@@ -306,16 +307,35 @@ export async function resolveLogo(
   rows: LogoContract[],
   deadline: number,
   catalogs?: LogoCatalogs,
+  ucid: number | null = null,
 ): Promise<ResolvedLogo | null> {
   if (Date.now() > deadline) return null;
   if (isPredictionMarket(canonical)) return blank(canonical, "skipped");
   const choice = chooseContracts(rows);
+  // Reviewed contract identities take precedence over stale CDN/database art.
+  const reviewed = choice.contracts.map(row => reviewedAsset(canonical, row.chain, row.address)).find(Boolean);
+  let verified: AssetIdentity | null = reviewed ? { ...reviewed, sourceUrl: identityLogoUrl(reviewed) } : null;
+  if (!verified && !choice.ambiguous && ucid) {
+    for (const row of choice.contracts) {
+      verified = await resolveAssetIdentity({ symbol: canonical, chain: row.chain, address: row.address, ucid }, fetch, deadline);
+      if (verified) break;
+    }
+  }
+  if (verified && !choice.ambiguous) {
+    const matchedContract = choice.contracts.find(row => normalizedAssetChain(row.chain) === normalizedAssetChain(verified.chain) && assetAddressKey(row.address) === assetAddressKey(verified.address));
+    let png: Buffer;
+    try { png = await verifiedIdentityLogo(verified, fetch, deadline); }
+    catch { throw new LogoRetry("Verified logo source unavailable; not falling back to ticker artwork"); }
+    return { canonical, symbol: canonical.toLowerCase(), name: verified.name,
+      pngPath: `crypto/${canonical.toLowerCase()}.png`, svgPath: "", sourceUrl: identityLogoUrl(verified),
+      status: "found", contractAddress: verified.address, chain: matchedContract?.chain ?? verified.chain, decimals: "", png, svg: null };
+  }
   const cdn = lookupCdn(canonical);
   const loaded = catalogs ?? (await loadLogoCatalogs());
   const pool = choice.ambiguous ? rows.filter((row) => row.contractAddress) : choice.contracts.map((item) => ({ chain: item.chain, contractAddress: item.address, ambiguous: false }));
   const addresses = pool.map((row) => row.contractAddress);
-  const alphaHits = alphaMatches(loaded.alpha, canonical, addresses);
-  const cgIds = coingeckoMatches(loaded.coingecko, canonical, addresses);
+  const alphaHits = alphaMatches(loaded.alpha, canonical, pool);
+  const cgIds = coingeckoMatches(loaded.coingecko, canonical, pool);
   const want = new Set(addresses.map((item) => item.toLowerCase()));
   const cgCoin = cgIds.length === 1 ? loaded.coingecko.find((coin) => coin.id === cgIds[0]) : undefined;
   const resolvedHits = [
@@ -396,7 +416,7 @@ export async function resolveLogo(
     return blank(canonical, "ambiguous", { name: "Several CoinGecko ids match this contract." });
   }
 
-  if (!raster) {
+  if (!raster && !plan.address) {
     try {
       const catalog = await binanceCatalog();
       const hit = catalog.get(canonical.toUpperCase());

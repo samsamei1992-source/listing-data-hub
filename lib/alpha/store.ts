@@ -25,9 +25,10 @@ import {
   verdicts,
   type FaHit,
 } from "./text";
-import { ingestNobitexContent, primeNobitexLexicon } from "../collector/nobitex-content";
+import { ingestNobitexContent } from "../collector/nobitex-content";
 import { resolveFa, withReference } from "./fa-generate";
 import type { Checklist, ChecklistRow } from "./types";
+import { reviewedAsset } from "./reviewed-assets";
 
 const CHAIN_ORDER = [
   "Ethereum",
@@ -216,7 +217,7 @@ function assemble(
     const saved = checks.get(pairKey(row.canonical, row.chain, row.contractAddress));
     const decimal = decimals.get(`${row.chain}|${row.contractAddress}`);
     const live = chooseFa(row.canonical, withReference(row.canonical, faHits));
-    const fa = resolveFa({
+    let fa = resolveFa({
       canonical: row.canonical,
       onchainName: saved?.onchain_name ?? "",
       liveName: live.faName,
@@ -224,6 +225,8 @@ function assemble(
       liveSource: live.faSource === "none" ? "" : live.faSource,
       liveEn: live.enName,
     });
+    const reviewed = reviewedAsset(row.canonical, row.chain, row.contractAddress);
+    if (reviewed) fa = { enName: reviewed.name, faName: reviewed.faName, faSymbol: reviewed.faSymbol, faSource: "reviewed", faSymbolSource: "reviewed" };
     const logo = logoOf(row.canonical, logos.get(row.canonical));
     const checkedAt = saved?.checked_at ? saved.checked_at.toISOString() : "";
     const decimalsText = decimal?.decimals == null ? "" : String(decimal.decimals);

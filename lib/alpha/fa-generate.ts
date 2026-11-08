@@ -514,17 +514,22 @@ export function resolveFa(input: {
   liveSymbol: string;
   liveSource: string;
   liveEn: string;
+  verifiedName?: string;
 }): FaChoice {
   const canonical = input.canonical.trim().toUpperCase();
   const nonLatin = isNonLatinTicker(canonical);
-  const ref = referenceFor(canonical);
+  const candidateRef = referenceFor(canonical);
+  const verified = input.verifiedName?.trim();
+  const ref = !verified || normEn(candidateRef?.enName ?? "") === normEn(verified) ? candidateRef : null;
+  const matchingLive = !verified || normEn(input.liveEn) === normEn(verified);
   // A non-Latin ticker is not an English name. Use only names we already collected.
-  const enName = nonLatin
+  const enName = verified || (nonLatin
     ? englishText(input.liveEn) || englishText(ref?.enName) || englishText(input.onchainName)
-    : input.liveEn.trim() || ref?.enName || "";
+    : (input.liveEn.trim().toUpperCase() !== canonical ? input.liveEn.trim() : "") ||
+      ref?.enName || englishText(input.onchainName) || input.liveEn.trim());
   let faName = "";
   let faSource = "generated";
-  if (hasPersian(input.liveName)) {
+  if (matchingLive && hasPersian(input.liveName)) {
     faName = input.liveName.trim();
     faSource = input.liveSource;
   } else if (ref && hasPersian(ref.faName)) {
@@ -536,10 +541,10 @@ export function resolveFa(input: {
       faSource = "generated";
     }
   } else {
-    const english = input.onchainName.trim() || enName || canonical;
+    const english = verified || input.onchainName.trim() || enName || canonical;
     faName = byName().get(normEn(english)) || generateFaName(english, canonical);
   }
-  const publishedSymbol = hasPersian(input.liveSymbol);
+  const publishedSymbol = matchingLive && hasPersian(input.liveSymbol);
   return {
     faName,
     faSymbol: publishedSymbol ? input.liveSymbol.trim() : nonLatin ? "" : spellSymbol(canonical),

@@ -5,10 +5,11 @@ import { ensureDecimals } from "../collector/decimals";
 import { chooseContracts, type LogoContract } from "./contracts";
 import { lookupCdn } from "./inventory";
 import type { ManifestRow } from "./manifest";
-import { LogoRetry } from "./policy";
-import { loadLogoCatalogs, resolveLogo, type ResolvedLogo } from "./sources";
+import { resolveLogo, type ResolvedLogo } from "./sources";
 
 import { FETCH_BATCH, PAYLOAD_LIMIT } from "./limits";
+import { reviewedAsset } from "../alpha/reviewed-assets";
+import { identityLogoUrl, resolveAssetIdentity, verifiedIdentityLogo } from "../alpha/asset-identity";
 
 export type Selection = {
   id: string;
@@ -224,6 +225,16 @@ export async function logoStatus(canonicals: string[]): Promise<LogoStatus[]> {
         decimals: "",
       };
     }
+    const reviewed = choice.contracts.map(row => reviewedAsset(canonical, row.chain, row.address)).find(Boolean);
+    if (reviewed) {
+      const matchedContract = choice.contracts.find(row => reviewedAsset(canonical, row.chain, row.address));
+      const hit = byCanonical.get(canonical);
+      const current = hit?.has_png && hit.source_url === identityLogoUrl(reviewed);
+      return { canonical, symbol: canonical.toLowerCase(), name: reviewed.name,
+        pngPath: current ? `crypto/${canonical.toLowerCase()}.png` : "", svgPath: "",
+        sourceUrl: identityLogoUrl(reviewed), status: current ? "found" : "unchecked",
+        contractAddress: reviewed.address, chain: matchedContract?.chain ?? reviewed.chain, decimals: "" };
+    }
     if (cdn) {
       const used = choice.contracts[0];
       return {
@@ -277,6 +288,8 @@ export async function fetchLogos(canonicals: string[]): Promise<{ results: LogoS
   const tokens = cleanCanonicals(canonicals).slice(0, FETCH_BATCH);
   const deadline = Date.now() + 45_000;
   const contracts = await contractsFor(tokens);
+  const assets = await getPool().query<{ symbol: string; ucid: number | null }>("SELECT symbol, ucid FROM v3.asset WHERE symbol = ANY($1::text[])", [tokens]);
+  const ucids = new Map(assets.rows.map(row => [row.symbol, row.ucid]));
   const pairs: { chain: string; contractAddress: string }[] = [];
   for (const rows of contracts.values()) {
     const choice = chooseContracts(rows);
@@ -290,13 +303,6 @@ export async function fetchLogos(canonicals: string[]): Promise<{ results: LogoS
   } catch {
     // A decimals miss does not block the logo itself.
   }
-  let catalogs;
-  try {
-    catalogs = await loadLogoCatalogs();
-  } catch (error) {
-    if (error instanceof LogoRetry) return { results: [], pending: tokens };
-    throw error;
-  }
   const results: LogoStatus[] = [];
   const pending: string[] = [];
   const queue = [...tokens];
@@ -306,7 +312,7 @@ export async function fetchLogos(canonicals: string[]): Promise<{ results: LogoS
       if (!canonical) return;
       let resolved: Awaited<ReturnType<typeof resolveLogo>>;
       try {
-        resolved = await resolveLogo(canonical, contracts.get(canonical) ?? [], deadline, catalogs);
+        resolved = await resolveLogo(canonical, contracts.get(canonical) ?? [], deadline, undefined, ucids.get(canonical) ?? null);
       } catch {
         pending.push(canonical);
         continue;
@@ -350,7 +356,7 @@ async function storedLogoRows(tokens: string[]): Promise<{ rows: StoredLogo[] }>
               ELSE 'missing'
             END AS status,
             a.name,
-            COALESCE(MAX(f.source_url), '') AS source_url,
+            COALESCE(MAX(CASE WHEN l.variant = 'png' THEN f.source_url END), '') AS source_url,
             COALESCE(MAX(CASE WHEN f.source LIKE '%:%' THEN substr(f.source, strpos(f.source, ':') + 1) ELSE '' END), '') AS contract_address,
             COALESCE(MAX(split_part(f.source, ':', 1)), '') AS chain,
             bool_or(l.variant = 'png' AND l.status = 'found' AND (l.logo_file_id IS NOT NULL OR l.on_cdn)) AS has_png,
@@ -444,6 +450,26 @@ async function saveResolvedLogo(resolved: {
 export async function logoAsset(canonical: string, part: "png" | "svg"): Promise<{ body: Buffer; type: string } | null> {
   const token = cleanCanonicals([canonical])[0];
   if (!token) return null;
+  const contracts = chooseContracts((await contractsFor([token])).get(token) ?? []);
+  if (contracts.ambiguous) return null;
+  const reviewed = contracts.contracts.map(row => reviewedAsset(token, row.chain, row.address)).find(Boolean);
+  if (reviewed && !contracts.ambiguous) {
+    if (part === "svg") return null; // An old SVG may belong to a different asset.
+    const body = await verifiedIdentityLogo({ ...reviewed, sourceUrl: identityLogoUrl(reviewed) });
+    return { body, type: "image/png" };
+  }
+  if (contracts.contracts.length) {
+    if (contracts.ambiguous || part === "svg") return null;
+    const assets = await getPool().query<{ ucid: number | null }>("SELECT ucid FROM v3.asset WHERE symbol = $1", [token]);
+    const ids = new Set(assets.rows.map(row => row.ucid).filter((id): id is number => id !== null));
+    if (ids.size !== 1) return null;
+    const deadline = Date.now() + 15_000;
+    for (const contract of contracts.contracts) {
+      const identity = await resolveAssetIdentity({ symbol: token, chain: contract.chain, address: contract.address, ucid: [...ids][0]! }, fetch, deadline);
+      if (identity) return { body: await verifiedIdentityLogo(identity, fetch, deadline), type: "image/png" };
+    }
+    return null;
+  }
   const file = await getPool().query<{ content: Buffer | null }>(
     `SELECT f.content
      FROM v3.logo l

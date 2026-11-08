@@ -72,6 +72,7 @@ function tokenLevelReasons(token: BundleTokenInput): string[] {
 
 function chainRowReasons(tokenReasons: string[], row: BundleContract, chainAmbiguous: boolean): string[] {
   const placeReasons = [...tokenReasons];
+  if (row.identityError) placeReasons.push(row.identityError);
   if (chainAmbiguous) {
     placeReasons.push(REASON.ambiguousChain);
     return placeReasons;
@@ -202,6 +203,7 @@ export function inputsForExport(inputs: BundleTokenInput[], readiness: BatchRead
             decimals: picked.decimals,
             liquidityUsd: picked.liquidityUsd,
             rangoRoute: token.contracts.find((row) => row.chainId === picked.chainId && row.contractAddress.trim() === picked.contractAddress)?.rangoRoute,
+            identityError: token.contracts.find((row) => row.chainId === picked.chainId && row.contractAddress.trim() === picked.contractAddress)?.identityError,
           },
         ],
       };

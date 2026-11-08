@@ -2,6 +2,8 @@
 import type { Pool } from "pg";
 
 import { getPool } from "../db";
+import { cmcMatchesContract } from "../alpha/asset-identity";
+import { assetAddressKey, reviewedAsset } from "../alpha/reviewed-assets";
 
 /** Desk chain id → CMC platform slug for /v2/cryptocurrency/info contract lookups. */
 export const CMC_PLATFORM_BY_CHAIN: Record<string, string> = {
@@ -50,7 +52,7 @@ export function __testOnlyResetMissingKeyLog(): void {
 type MapEntry = { id: number; symbol: string; platform?: { slug?: string; token_address?: string } | null };
 
 type MapIndex = {
-  byPlatformAddress: Map<string, number>;
+  byPlatformAddress: Map<string, number | null>;
   bySymbol: Map<string, number[]>;
 };
 
@@ -70,8 +72,9 @@ function mergeMapEntries(index: MapIndex, entries: MapEntry[]): void {
     index.bySymbol.set(sym, list);
     const platform = entry.platform;
     if (platform?.slug && platform.token_address) {
-      const key = `${platform.slug.toLowerCase()}\0${platform.token_address.toLowerCase()}`;
-      if (!index.byPlatformAddress.has(key)) index.byPlatformAddress.set(key, entry.id);
+      const key = `${platform.slug.toLowerCase()}\0${assetAddressKey(platform.token_address)}`;
+      const previous = index.byPlatformAddress.get(key);
+      index.byPlatformAddress.set(key, previous === undefined || previous === entry.id ? entry.id : null);
     }
   }
 }
@@ -90,6 +93,7 @@ async function fetchInfoByAddress(
   apiKey: string,
   platform: string,
   address: string,
+  chain: string,
 ): Promise<number | null> {
   const url = `${INFO_URL}?address=${encodeURIComponent(address)}&platform=${encodeURIComponent(platform)}`;
   const response = await fetchImpl(url, { headers: { "X-CMC_PRO_API_KEY": apiKey, Accept: "application/json" } });
@@ -97,8 +101,9 @@ async function fetchInfoByAddress(
   if (!response.ok) throw new Error(`CMC info HTTP ${response.status}`);
   const body = (await response.json()) as { data?: Record<string, { id?: number }> };
   const ids = Object.values(body.data ?? {});
-  if (ids.length !== 1) return null;
-  const id = ids[0]?.id;
+  const matching = ids.filter(value => cmcMatchesContract(value, chain, address));
+  if (matching.length !== 1) return null;
+  const id = matching[0]?.id;
   return typeof id === "number" && id > 0 ? id : null;
 }
 
@@ -182,19 +187,23 @@ async function resolveUcid(
   fetchImpl: CmcFetch,
   apiKey: string,
 ): Promise<number | null> {
+  const verified = new Set<number>();
   for (const row of contracts) {
-    const platform = CMC_PLATFORM_BY_CHAIN[row.chain_id];
     const address = row.address?.trim();
-    if (!platform || !address) continue;
-    const fromMap = index.byPlatformAddress.get(`${platform}\0${address.toLowerCase()}`);
-    if (fromMap) return fromMap;
+    if (!address) continue;
+    const reviewed = reviewedAsset(asset.symbol, row.chain_id, address);
+    if (reviewed) { verified.add(reviewed.ucid); continue; }
+    const platform = CMC_PLATFORM_BY_CHAIN[row.chain_id];
+    if (!platform) continue;
+    const fromMap = index.byPlatformAddress.get(`${platform}\0${assetAddressKey(address)}`);
+    if (fromMap) { verified.add(fromMap); continue; }
     try {
-      const fromInfo = await fetchInfoByAddress(fetchImpl, apiKey, platform, address);
-      if (fromInfo !== null) return fromInfo;
-    } catch {
-      // try next contract
-    }
+      const fromInfo = await fetchInfoByAddress(fetchImpl, apiKey, platform, address, row.chain_id);
+      if (fromInfo !== null) verified.add(fromInfo);
+    } catch { /* A failed contract lookup cannot justify a ticker fallback. */ }
   }
+  if (verified.size === 1) return [...verified][0]!;
+  if (verified.size > 1 || contracts.some(row => row.address?.trim())) return null;
   if (!mapComplete) return null;
   const matches = index.bySymbol.get(asset.symbol.trim().toUpperCase()) ?? [];
   if (matches.length === 1) return matches[0] ?? null;

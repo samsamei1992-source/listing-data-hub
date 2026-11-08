@@ -16,6 +16,19 @@ import {
 } from "./fa-generate";
 import { chooseFa } from "./text";
 
+test("a verified project name rejects labels from a different same-symbol project", () => {
+  const choice = resolveFa({ canonical: "DNA", onchainName: "DNA", liveName: "اشتباه", liveSymbol: "اشتباه",
+    liveSource: "catalog", liveEn: "Different Project", verifiedName: "NeoSoul" });
+  assert.equal(choice.enName, "NeoSoul");
+  assert.notEqual(choice.faName, "اشتباه");
+  assert.notEqual(choice.faSymbol, "اشتباه");
+});
+
+test("a ticker-only catalog name does not hide a collected project name", () => {
+  const choice = resolveFa({ canonical: "NOVEL", onchainName: "Useful Project", liveName: "", liveSymbol: "", liveSource: "", liveEn: "NOVEL" });
+  assert.equal(choice.enName, "Useful Project");
+});
+
 test("rule-only names follow the exchange pattern", () => {
   const empty = new Map<string, string>();
   const name = (en: string, symbol: string) => generateFaName(en, symbol, empty);

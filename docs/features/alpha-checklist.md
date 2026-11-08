@@ -126,6 +126,18 @@ Unchecked until `checked_at` is set.
 
 The selection bar links to `/alpha?sel=<id>`. The page has its own empty state when `sel` is missing, a loading state, an error state, Run checks, Recheck, a ready/not-ready summary, and Download batch folder.
 
+### Export identity and reviewed labels
+
+Export metadata is resolved by `(network, contract)`, not ticker alone. `lib/alpha/reviewed-assets.ts` contains the audited production identities and user-approved Persian labels for the 45 reviewed tokens, including DNA `42524`, FIGHT `38963`, and MIA `36535`. It also supplies complete project names such as Axis Robotics, CESS Network, Teller, and RollX. Corrections cannot apply to an unrelated same-symbol contract or another network. These records are production metadata, not sample batches or PNGs.
+
+For other assets, the stored UCID is checked against CoinMarketCap's public detail metadata. The exact contract and chain must match. An optional CMC Pro address lookup may repair a stale identifier, but its response must also match the contract/network. An unresolved or conflicting identity blocks that network from export. Source requests are cached for a day and work is bounded; a source failure never makes an old UCID or ticker-only label trustworthy.
+
+Known project names take precedence over ticker placeholders. Persian catalog/reference labels from a different project are discarded when a verified project name is available. The checklist and exports use the same corrected metadata.
+
+Export PNGs are fetched from the verified CMC identity's image URL, normalized to 256 × 256, and kept below 150 KiB. The export does not reuse old ticker-matched PNGs or unrelated SVGs. The logo preview and Find logos prefer reviewed/verified identities over stale CDN/database artwork. No image binaries are stored in Git; only source URLs and identity/label rules are versioned. Detailed artwork uses palette compression when necessary to stay within the CLI limit.
+
+Root causes addressed: the UCID backfill no longer falls back to a unique ticker when a contract lookup fails; contract-info responses are validated; conflicting contract IDs are not resolved by whichever match arrives first; Alpha/CoinGecko logo matching includes the network and preserves non-EVM address case; contract tokens cannot use Binance's ticker-only logo fallback. Already stored incorrect UCIDs are overridden by verified export identity, so no destructive bulk database rewrite is needed.
+
 ### Batch folder
 
 `GET /api/alpha/batch?sel=` returns `listing-batch-<id>.zip`, the input `listing-cli/listing.ts` loads:
@@ -136,7 +148,7 @@ The selection bar links to `/alpha?sel=<id>`. The page has its own empty state w
 
 The checklist and the export share one readiness summary, refreshed after every check batch. The page shows how many tokens are ready, lists each not-ready token with per-network reasons, and the download includes only ready tokens. HTTP 409 is returned only when zero tokens are ready.
 
-Not-ready reasons: Rango route not confirmed on the network; missing contract address; decimals not verified; missing ucid; more than one contract on the same chain; missing logo; missing Persian name or symbol; no native quote for the chain.
+Not-ready reasons: unverified or conflicting contract identity; Rango route not confirmed on the network; missing contract address; decimals not verified; missing ucid; more than one contract on the same chain; missing logo; missing Persian name or symbol; no native quote for the chain.
 
 CoinMarketCap backfill runs in the networks cron (`/api/cron/networks`) and when new assets are inserted. It uses `GET /v1/cryptocurrency/map` (active listings) plus `GET /v2/cryptocurrency/info?address=&platform=` when a contract address and mapped platform slug are known, then falls back to a unique symbol match on the map. Existing ucids are never overwritten. When `CMC_API_KEY` is unset the step is skipped with a single log line.
 

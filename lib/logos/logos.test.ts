@@ -10,6 +10,35 @@ import { toPng256 } from "./image";
 import { isPredictionMarket, isStockPerp, logoFailureAction, planLogoLookup, soleResolvedAddress } from "./policy";
 import { manualLogoRows } from "./review";
 import { normalizeSvg } from "./svg";
+import { alphaMatches, coingeckoMatches } from "./sources";
+
+test("logo catalog matches require chain plus contract, including case-sensitive non-EVM addresses", () => {
+  const contracts = [{ chain: "Base", contractAddress: "0xABC", ambiguous: false }];
+  assert.deepEqual(alphaMatches([
+    { chain: "Ethereum", address: "0xabc", symbol: "SAME", url: "wrong" },
+    { chain: "8453", address: "0xabc", symbol: "SAME", url: "right" },
+  ], "SAME", contracts).map(hit => hit.url), ["right"]);
+  assert.deepEqual(coingeckoMatches([
+    { id: "wrong", symbol: "same", platforms: { ethereum: "0xabc" } },
+    { id: "right", symbol: "same", platforms: { base: "0xabc" } },
+  ], "SAME", contracts), ["right"]);
+  assert.deepEqual(alphaMatches([{ chain: "Solana", address: "AbCd", symbol: "SAME", url: "wrong" }], "SAME", [{ chain: "Solana", contractAddress: "abcd", ambiguous: false }]), []);
+});
+
+test("detailed artwork stays within the CLI PNG size limit after scaling", async () => {
+  const pixels = Buffer.alloc(200 * 200 * 4);
+  let state = 1234567;
+  for (let i = 0; i < pixels.length; i++) {
+    state ^= state << 13; state ^= state >>> 17; state ^= state << 5;
+    pixels[i] = i % 4 === 3 ? 255 : state & 255;
+  }
+  const original = await sharp(pixels, { raw: { width: 200, height: 200, channels: 4 } }).png().toBuffer();
+  const png = await toPng256(original);
+  assert.ok(png.length < 150 * 1024);
+  const meta = await sharp(png).metadata();
+  assert.equal(meta.width, 256);
+  assert.equal(meta.height, 256);
+});
 
 test("cdn stems are lowercase canonicals and the inventory is case-insensitive", () => {
   assert.equal(cdnSymbol("PEPE"), "pepe");

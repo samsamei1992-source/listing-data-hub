@@ -21,6 +21,7 @@ export type BundleContract = {
   liquidityUsd?: number | null;
   /** Confirmed Rango route for this exact contract/network. Empty or absent is unknown. */
   rangoRoute?: string;
+  identityError?: string;
 };
 
 export type BundleTokenInput = {
@@ -128,6 +129,10 @@ export function buildBatchFolder(source: BundleSource): { reasons: string[] } | 
     const exportRows = [...token.contracts].filter((row) => row.kind !== "native" && row.contractAddress.trim());
     for (const row of exportRows.sort((a, b) => a.chainId.localeCompare(b.chainId))) {
       const network = row.chainId;
+      if (row.identityError) {
+        reasons.push(`${where} on ${network}: ${row.identityError}`);
+        continue;
+      }
       if (row.rangoRoute !== "yes") {
         reasons.push(`${where} on ${network}: Rango route not confirmed on this network`);
         continue;

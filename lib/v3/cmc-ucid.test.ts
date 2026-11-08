@@ -63,7 +63,7 @@ describe("CoinMarketCap ucid fill", () => {
           });
         }
         if (url.includes("0xsecond")) {
-          return Response.json({ data: { "1": { id: 999 } } });
+          return Response.json({ data: { "1": { id: 999, contract_address: [{ contract_address: "0xsecond", platform: { coin: { slug: "binance-smart-chain" } } }] } } });
         }
         return Response.json({ data: {} });
       },
@@ -147,5 +147,40 @@ describe("CoinMarketCap ucid fill", () => {
     assert.equal(resumed.mapComplete, true);
     assert.ok(mapCalls.includes(5001));
     delete process.env.CMC_API_KEY;
+  });
+});
+
+describe("contract identity safeguards", () => {
+  it("does not fill a contract token from a unique ticker, an unrelated info result, or conflicting contracts", async () => {
+    const original = process.env.CMC_API_KEY;
+    process.env.CMC_API_KEY = "test-key";
+    try {
+      for (const mode of ["ticker-only", "conflict", "solana-case", "map-collision"]) {
+        let updates = 0;
+        const contracts = mode === "conflict"
+          ? [{ asset_id: 1, chain_id: "ethereum", address: "0xaaa" }, { asset_id: 1, chain_id: "bsc", address: "0xbbb" }]
+          : [{ asset_id: 1, chain_id: mode === "solana-case" ? "solana" : "ethereum", address: mode === "solana-case" ? "abcd" : "0xaaa" }];
+        const pool = { query: async (sql: string) => {
+          if (sql.includes("WHERE a.ucid IS NULL") && sql.includes("OFFSET")) return { rows: [{ asset_id: 1, symbol: "SAME" }] };
+          if (sql.includes("asset_id = ANY")) return { rows: contracts };
+          if (sql.includes("UPDATE v3.asset")) updates++;
+          return { rowCount: 0 };
+        } };
+        await fillMissingUcids({ pool: pool as never, fetchImpl: async url => {
+          if (url.includes("/map?")) return Response.json({ data: mode === "conflict" ? [
+            { id: 10, symbol: "SAME", platform: { slug: "ethereum", token_address: "0xaaa" } },
+            { id: 11, symbol: "SAME", platform: { slug: "binance-smart-chain", token_address: "0xbbb" } },
+          ] : mode === "map-collision" ? [
+            { id: 10, symbol: "SAME", platform: { slug: "ethereum", token_address: "0xaaa" } },
+            { id: 11, symbol: "SAME", platform: { slug: "ethereum", token_address: "0xaaa" } },
+          ] : [{ id: 10, symbol: "SAME", platform: { slug: mode === "solana-case" ? "solana" : "ethereum", token_address: mode === "solana-case" ? "AbCd" : "0xunrelated" } }] });
+          return Response.json({ data: { "10": { id: 10 } } });
+        } });
+        assert.equal(updates, 0, mode);
+      }
+    } finally {
+      if (original === undefined) delete process.env.CMC_API_KEY;
+      else process.env.CMC_API_KEY = original;
+    }
   });
 });

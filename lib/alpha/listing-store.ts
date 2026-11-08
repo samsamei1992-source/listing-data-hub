@@ -1,5 +1,8 @@
 import { getPool } from "../db";
-import type { ChecklistRow } from "./types";
+import { resolveFa } from "./fa-generate";
+import { verdicts } from "./text";
+import { resolveAssetIdentity, verifiedIdentityLogo, type AssetIdentity } from "./asset-identity";
+import type { Checklist, ChecklistRow } from "./types";
 import { loadChecklist } from "./store";
 import { assessBatchReadiness, type BatchReadiness } from "./batch-readiness";
 import type { BundleContract, BundleTokenInput } from "./bundle";
@@ -9,9 +12,10 @@ export type BatchContext = {
   name: string;
   inputs: BundleTokenInput[];
   readiness: BatchReadiness;
+  checklistRows: ChecklistRow[];
 };
 
-type ContractSql = {
+export type ContractSql = {
   canonical: string;
   chain_id: string;
   chain_name: string;
@@ -23,14 +27,8 @@ type ContractSql = {
   liquidity_usd: string | null;
 };
 
-type LogoSql = { canonical: string; variant: "png" | "svg"; content: Buffer };
-
 function pairKey(canonical: string, chain: string, address: string): string {
   return `${canonical}\n${chain}\n${address}`;
-}
-
-function asBuffer(content: Buffer | Uint8Array): Buffer {
-  return Buffer.isBuffer(content) ? content : Buffer.from(content);
 }
 
 function checklistIndex(rows: ChecklistRow[]): Map<string, ChecklistRow> {
@@ -43,8 +41,7 @@ export async function loadBatchContext(selectionId: string): Promise<BatchContex
   if (!checklist) return null;
   const canonicals = [...new Set(checklist.rows.map((row) => row.canonical))];
   const pool = getPool();
-  const [contracts, logos] = await Promise.all([
-    pool.query<ContractSql>(
+  const contracts = await pool.query<ContractSql>(
       `SELECT a.symbol AS canonical, a.ucid, c.id AS chain_id, c.name AS chain_name, ac.kind,
               COALESCE(ac.address, '') AS contract_address,
               (ac.status = 'ambiguous') AS ambiguous,
@@ -62,30 +59,44 @@ export async function loadBatchContext(selectionId: string): Promise<BatchContex
        ) dex ON TRUE
        WHERE a.symbol = ANY($1::text[])`,
       [canonicals],
-    ),
-    pool.query<LogoSql>(
-      `SELECT a.symbol AS canonical, l.variant, f.content
-       FROM v3.logo l
-       JOIN v3.logo_file f ON f.id = l.logo_file_id
-       JOIN v3.asset a ON a.id = l.asset_id
-       WHERE a.symbol = ANY($1::text[]) AND l.variant IN ('png', 'svg') AND f.content IS NOT NULL`,
-      [canonicals],
-    ),
-  ]);
+    );
+  return buildBatchContext(selectionId, checklist, contracts.rows);
+}
 
+/** Shared export/checklist assembly, with an injectable transport for regression tests. */
+export async function buildBatchContext(
+  selectionId: string, checklist: Checklist, records: ContractSql[], fetchImpl: typeof fetch = fetch,
+): Promise<BatchContext> {
+  const canonicals = [...new Set(checklist.rows.map(row => row.canonical))];
+  const contracts = { rows: records };
   const checks = checklistIndex(checklist.rows);
-  const png = new Map<string, Buffer>();
-  const svg = new Map<string, Buffer>();
-  for (const row of logos.rows) {
-    const body = asBuffer(row.content);
-    if (row.variant === "png" && !png.has(row.canonical)) png.set(row.canonical, body);
-    if (row.variant === "svg" && !svg.has(row.canonical)) svg.set(row.canonical, body);
+  const identities = new Map<string, AssetIdentity>();
+  const png = new Map<number, Buffer>();
+  const deadline = Date.now() + 20_000;
+  const queue = [...contracts.rows];
+  await Promise.all(Array.from({ length: Math.min(6, queue.length) }, async () => {
+    while (queue.length && Date.now() < deadline) {
+      const row = queue.shift()!;
+      if (row.kind === "native" || !row.contract_address) continue;
+      const identity = await resolveAssetIdentity({
+        symbol: row.canonical, chain: row.chain_id, address: row.contract_address, ucid: row.ucid,
+      }, fetchImpl, deadline);
+      if (!identity) continue;
+      identities.set(pairKey(row.canonical, row.chain_id, row.contract_address), identity);
+      try { png.set(identity.ucid, await verifiedIdentityLogo(identity, fetchImpl, deadline)); }
+      catch { /* Fail closed: don't export an old ticker-matched PNG or SVG. */ }
+    }
+  }));
+  const identitiesBySymbol = new Map<string, Map<number, AssetIdentity>>();
+  for (const identity of identities.values()) {
+    const byId = identitiesBySymbol.get(identity.symbol) ?? new Map<number, AssetIdentity>();
+    byId.set(identity.ucid, identity);
+    identitiesBySymbol.set(identity.symbol, byId);
   }
-
   const grouped = new Map<string, BundleContract[]>();
-  const ucidBySymbol = new Map<string, number | null>();
   for (const row of contracts.rows) {
-    ucidBySymbol.set(row.canonical, row.ucid === null || row.ucid === undefined ? null : Number(row.ucid));
+    const identity = identities.get(pairKey(row.canonical, row.chain_id, row.contract_address));
+    const conflicting = (identitiesBySymbol.get(row.canonical)?.size ?? 0) > 1;
     const check = checks.get(pairKey(row.canonical, row.chain_name, row.contract_address));
     const liquidityRaw = row.liquidity_usd?.trim();
     const liquidityParsed = liquidityRaw ? Number(liquidityRaw) : NaN;
@@ -98,6 +109,7 @@ export async function loadBatchContext(selectionId: string): Promise<BatchContex
       decimals: row.decimals === null || row.decimals === undefined ? null : Number(row.decimals),
       liquidityUsd: Number.isFinite(liquidityParsed) ? liquidityParsed : null,
       rangoRoute: check?.checkedAt ? check.rangoRoute : "",
+      identityError: conflicting ? "Conflicting contract identities for this ticker" : identity ? "" : "CoinMarketCap identity not verified for this contract/network",
     };
     const list = grouped.get(row.canonical) ?? [];
     list.push(contract);
@@ -113,18 +125,47 @@ export async function loadBatchContext(selectionId: string): Promise<BatchContex
 
   const inputs: BundleTokenInput[] = canonicals.map((canonical) => {
     const meta = fa.get(canonical);
+    const byId = identitiesBySymbol.get(canonical);
+    const identity = byId?.size === 1 ? [...byId.values()][0] : undefined;
+    const labels = resolveFa({
+      canonical, onchainName: "", liveName: meta?.faName ?? "", liveSymbol: meta?.faSymbol ?? "",
+      liveSource: "catalog", liveEn: meta?.exchangeName ?? "", verifiedName: identity?.name,
+    });
     return {
       canonical,
-      exchangeName: meta?.exchangeName || canonical,
-      faName: meta?.faName ?? "",
-      faSymbol: meta?.faSymbol ?? "",
-      ucid: ucidBySymbol.get(canonical) ?? null,
-      png: png.get(canonical) ?? null,
-      svg: svg.get(canonical) ?? null,
+      exchangeName: identity?.name || meta?.exchangeName || canonical,
+      faName: identity?.faName ?? labels.faName,
+      faSymbol: identity?.faSymbol ?? labels.faSymbol,
+      ucid: identity?.ucid ?? null,
+      png: identity ? png.get(identity.ucid) ?? null : null,
+      svg: null,
       contracts: grouped.get(canonical) ?? [],
     };
   });
 
   const readiness = assessBatchReadiness(inputs);
-  return { selectionId, name: checklist.name, inputs, readiness };
+  const checklistRows = checklist.rows.map(row => {
+    const identity = identities.get(pairKey(row.canonical, contracts.rows.find(c => c.chain_name === row.network)?.chain_id ?? row.network, row.contractAddress));
+    if (!identity) return row;
+    const token = inputs.find(input => input.canonical === row.canonical);
+    const generatedLabels = resolveFa({ canonical: row.canonical, onchainName: row.name ?? "",
+      liveName: row.faName ?? "", liveSymbol: row.faSymbol ?? "", liveSource: row.faSource ?? "",
+      liveEn: row.exchangeName ?? "", verifiedName: identity.name });
+    const hasLogo = png.has(identity.ucid);
+    const flagParts = (row.flags ?? "").split(";").filter(Boolean).filter(flag =>
+      !["logo_missing", "logo_unchecked", "logo_ambiguous", "fa_missing"].includes(flag));
+    if (!hasLogo) flagParts.push("logo_missing");
+    const updated = { ...row, exchangeName: identity.name,
+      faName: identity.faName ?? token?.faName ?? row.faName,
+      faSymbol: identity.faSymbol ?? token?.faSymbol ?? row.faSymbol,
+      faSource: identity.faName ? "reviewed" : generatedLabels.faSource,
+      faSymbolSource: identity.faSymbol ? "reviewed" : generatedLabels.faSymbolSource,
+      logoStatus: hasLogo ? "found" : "missing",
+      logoPath: hasLogo ? `crypto/${row.canonical.toLowerCase()}.png` : "",
+      flags: flagParts.join(";"),
+    };
+    if (!updated.faName) updated.flags = [...flagParts, "fa_missing"].join(";");
+    return { ...updated, ...verdicts(updated) };
+  });
+  return { selectionId, name: checklist.name, inputs, readiness, checklistRows };
 }

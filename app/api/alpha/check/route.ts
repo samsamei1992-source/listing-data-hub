@@ -16,7 +16,7 @@ export async function POST(request: Request) {
     if (!checklist) return NextResponse.json({ error: "Selection not found" }, { status: 404 });
     const batch = await loadBatchContext(id);
     if (!batch) return NextResponse.json({ error: "Selection not found" }, { status: 404 });
-    return NextResponse.json({ ...checklist, batchReadiness: batch.readiness });
+    return NextResponse.json({ ...checklist, rows: batch.checklistRows, batchReadiness: batch.readiness });
   } catch (error) {
     const message = error instanceof Error ? error.message : "Could not run the checklist";
     return NextResponse.json({ error: message }, { status: 500 });
