@@ -2,9 +2,12 @@ import { zipSync } from "fflate";
 import { NextResponse } from "next/server";
 
 import { buildBatchFolder } from "@/lib/alpha/bundle";
+import { prepareExportAssets } from "@/lib/alpha/export-assets";
 import { inputsForExport, readyTokens } from "@/lib/alpha/batch-readiness";
 import { loadBatchContext } from "@/lib/alpha/listing-store";
 import { ensureSchema } from "@/lib/collector/store";
+
+export const maxDuration = 60;
 
 /** The listing-cli batch folder (tokens.csv, settings.yaml, logos/) for ready tokens only. */
 export async function GET(request: Request) {
@@ -24,12 +27,12 @@ export async function GET(request: Request) {
         { status: 409 },
       );
     }
-    const tokens = inputsForExport(context.inputs, context.readiness);
+    const tokens = await prepareExportAssets(inputsForExport(context.inputs, context.readiness));
     const built = buildBatchFolder({ tokens });
     if (!("folder" in built)) {
       return NextResponse.json({ error: "Batch folder could not be built", reasons: built.reasons }, { status: 500 });
     }
-    const zip = zipSync(built.folder.files, { level: 6 });
+    const zip = zipSync(built.folder.files, { level: 9 });
     return new NextResponse(Buffer.from(zip), {
       headers: {
         "Content-Type": "application/zip",

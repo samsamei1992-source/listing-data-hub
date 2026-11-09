@@ -1,5 +1,5 @@
 import { canonicalBase } from "./aliases";
-import { useNobitexNames } from "../alpha/fa-generate";
+import { useNobitexNames as setNobitexNames } from "../alpha/fa-generate";
 import { getPool } from "../db";
 import { CollectError, getJson, num, obj, text } from "./http";
 import type { SourceResult } from "./types";
@@ -209,7 +209,7 @@ export async function saveNobitexContent(rows: NobitexContentRow[]): Promise<voi
 }
 
 export function rememberNobitexNames(rows: Array<{ symbol: string; name: string; faName: string }>): void {
-  useNobitexNames(rows.map((row) => ({ symbol: row.symbol, enName: row.name, faName: row.faName })));
+  setNobitexNames(rows.map((row) => ({ symbol: row.symbol, enName: row.name, faName: row.faName })));
 }
 
 /** Fetch, replace `v3.nobitex_content` and the Nobitex Persian names, and teach the generator. */

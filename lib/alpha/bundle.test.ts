@@ -143,7 +143,15 @@ describe("listing batch folder", () => {
     const built = buildBatchFolder({ tokens: inputsForExport([trump(), pepe()], readiness) });
     assert.ok("folder" in built, JSON.stringify(built.reasons));
     const files = built.folder.files;
-    assert.deepEqual(Object.keys(files).sort(), ["logos/pepe.png", "logos/pepe.svg", "logos/trump.png", "settings.yaml", "tokens.csv"]);
+    assert.deepEqual(Object.keys(files).sort(), ["DynamicTranslation.additions.json", "EXPORT-README.txt", "logos/pepe.png", "logos/pepe.svg", "logos/trump.png", "settings.yaml", "tokens.csv"]);
+
+    const translations = JSON.parse(strFromU8(files["DynamicTranslation.additions.json"]!));
+    assert.deepEqual(translations, { status: "ok", coinTranslations: [
+      { key: "pepe", fa: "پپه", en: "Pepe" },
+      { key: "trump", fa: "ترامپ", en: "Official Trump, Inc" },
+    ] });
+    assert.equal(files["DynamicTranslation.json"], undefined, "never export a replacement for the full CDN configuration");
+    assert.match(strFromU8(files["EXPORT-README.txt"]!), /Preserve unrelated entries, serverErrorTranslations and contentTranslations/);
 
     const csv = strFromU8(files["tokens.csv"]!);
     const lines = csv.trimEnd().split("\n");
@@ -176,6 +184,13 @@ describe("listing batch folder", () => {
     const second = buildBatchFolder({ tokens: inputsForExport(tokens, readiness) });
     assert.ok("folder" in first && "folder" in second);
     assert.deepEqual(first.folder.files, second.folder.files);
+  });
+
+  it("does not produce duplicate translation keys for repeated case-insensitive symbols", () => {
+    const repeated = { ...trump(), canonical: "trump" };
+    const built = buildBatchFolder({ tokens: [trump(), repeated] });
+    assert.equal("folder" in built, false);
+    assert.ok(built.reasons.some(reason => reason.includes("duplicate symbol")));
   });
 
   it("refuses a missing, wrong-size, or oversized PNG and an unsafe SVG", () => {

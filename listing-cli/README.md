@@ -194,6 +194,13 @@ PNGs and CSVs stay ignored by Git.
 
 Each folder contains `settings.yaml`, `tokens.csv`, and `logos/<lowercase-symbol>.png`. An optional static SVG uses the same stem. Check contract/UCID correctness against your own authoritative asset records.
 
+New Listing Desk exports include both 256×256 PNG/SVG badges with circular opaque
+backgrounds and compact palettes, plus `DynamicTranslation.additions.json` and
+`EXPORT-README.txt`. The extra files are ignored by both CLI scripts. Merge the
+translation additions into the existing CDN configuration; the additions file
+does not replace `appConfig/DynamicTranslation.json`. Exported SVGs may embed PNG
+artwork when no original vector is available.
+
 ```yaml
 currency:
   display_precision: -2

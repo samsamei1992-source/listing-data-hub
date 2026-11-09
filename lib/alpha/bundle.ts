@@ -96,12 +96,15 @@ export function buildBatchFolder(source: BundleSource): { reasons: string[] } | 
 
   const rows: CsvRow[] = [];
   const files: Record<string, Uint8Array> = {};
+  const symbols = new Set<string>();
 
   for (const token of [...source.tokens].sort((a, b) => a.canonical.localeCompare(b.canonical))) {
     const symbol = token.canonical.trim();
     const stem = symbol.toLowerCase();
     const where = symbol || "(blank symbol)";
     const tokenReasons: string[] = [];
+    if (symbols.has(stem)) tokenReasons.push(`${where}: duplicate symbol in export`);
+    symbols.add(stem);
     if (!SYMBOL_RE.test(stem)) tokenReasons.push(`${where}: symbol must match ^[a-z0-9_]+$ after lowercasing`);
     const name = token.exchangeName.trim() || symbol;
     if (!singleLine(name)) tokenReasons.push(`${where}: name must be one line of at most 255 characters`);
@@ -185,12 +188,17 @@ export function buildBatchFolder(source: BundleSource): { reasons: string[] } | 
   const yaml = stringify(settings, { defaultStringType: "QUOTE_DOUBLE", defaultKeyType: "PLAIN" });
   const lines = [TOKENS_CSV_COLUMNS.join(",")];
   for (const row of rows) lines.push(TOKENS_CSV_COLUMNS.map((column) => csvCell(row[column])).join(","));
+  const translations = [...new Map(rows.map(row => [row.symbol.toLowerCase(), {
+    key: row.symbol.toLowerCase(), fa: row.fa_name, en: row.name,
+  }])).values()];
   return {
     reasons: [],
     folder: {
       files: {
         "tokens.csv": strToU8(`${lines.join("\n")}\n`),
         "settings.yaml": strToU8(yaml),
+        "DynamicTranslation.additions.json": strToU8(`${JSON.stringify({ status: "ok", coinTranslations: translations }, null, 2)}\n`),
+        "EXPORT-README.txt": strToU8(`Listing Desk export\n\nRun listing-cli/listing.ts and listing-cli/content.ts with this folder.\nOptional content-panel fields remain unset unless you provide content.json overrides.\n\nlogos/: 256x256 PNG and SVG pairs for the selected tokens. Copy these files into the CDN repository's crypto/ folder.\nArtwork uses circular opaque backgrounds and transparent corners. PNGs use compact palettes, with higher quality for gradients. Original vectors are retained when available; other SVGs embed PNG artwork and are not true vector originals.\n\nDynamicTranslation.additions.json: merge coinTranslations by lowercase key into appConfig/DynamicTranslation.json in the CDN repository. This is an additions file, NOT a replacement for the existing configuration. Preserve unrelated entries, serverErrorTranslations and contentTranslations; review existing-key differences before changing them.\n`),
         ...files,
       },
     },
