@@ -58,7 +58,7 @@ This is **not a database transaction**. Concurrent admin changes, expired permis
 
 A lost POST response or HTTP 5xx produces `failed-unknown`. The request is never automatically retried. The table and summary retain earlier results and count unknown outcomes separately. Check the admin before rerunning. A failed preflight report has `phase: "preflight"`; an attempted apply has `phase: "apply"`. The report is redacted and uses owner-only permissions on systems that support them. It is written at completion, so process termination can prevent its creation.
 
-## Enable پیش‌عرضه on already-created batch markets
+## Switch existing batch markets between پیش‌عرضه and عمومی
 
 The regular listing command skips existing markets. Changing `market.is_prelaunch`
 only affects newly created markets. To enable it on existing markets in this batch:
@@ -71,12 +71,27 @@ npx tsx set-prelaunch.ts /path/to/exported-batch --exclude BLESS,SKR,LAVA,OBT,PE
 npx tsx set-prelaunch.ts /path/to/exported-batch --exclude BLESS,SKR,LAVA,OBT,PEAQ,POKT --apply
 ```
 
+To move existing batch markets to **عمومی**, add `--public`:
+
+```sh
+# Preview only; sends no POST requests.
+npx tsx set-prelaunch.ts /path/to/exported-batch --public
+
+# Apply the changes after successful batch-wide preflight.
+npx tsx set-prelaunch.ts /path/to/exported-batch --public --apply
+```
+
+Both directions support `--exclude SYMBOL,...`. Without `--public`, the target
+remains پیش‌عرضه. The requested target comes from the flag, independently of
+`settings.yaml`'s setting for newly created markets. Public mode clears only
+`is_prelaunch`; it does not change availability, trading side or other settings.
+
 This command only edits existing markets matching the batch's currency pair and
 exact alpha token (contract, network, native quote, and precision). It never creates
 currencies, markets, or logos. Every target must pass preflight before any POST.
 The current edit form supplies all other values, preserving status, side, slippage,
 and quote contract address. Missing or ambiguous forms block writes. Markets already
-in prelaunch are skipped. A later failure stops further edits; earlier successful
+in the requested mode are skipped. A later failure stops further edits; earlier successful
 edits remain applied. A lost POST response is never retried automatically.
 
 ## Add translations and content to the content panel

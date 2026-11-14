@@ -5,10 +5,10 @@ import path from "node:path";
 import { validateBatchFolder } from "./listing.js";
 import { NcClient, AdminClient, PATHS, parseListPage, readAdminEnv, redact, resolveCurrencyIdBySymbol, resolveToken } from "./http.js";
 
-const USAGE = "Usage: npx tsx set-prelaunch.ts <batch-folder> [--exclude SYMBOL,...] [--apply]\nEnables پیش‌عرضه on existing batch markets only. Default: read-only preview.";
+const USAGE = "Usage: npx tsx set-prelaunch.ts <batch-folder> [--public] [--exclude SYMBOL,...] [--apply]\nSets existing batch markets to پیش‌عرضه, or عمومی with --public. Default: read-only preview.";
 
 /** Read current successful form controls so editing the checkbox preserves other values. */
-export function prelaunchForm(html: string, base: string, id: number) {
+export function prelaunchForm(html: string, base: string, id: number, targetPrelaunch = true) {
   const endpoint = `/alpha/alpha-market/${id}/edit/`;
   const root = parse(html, { parseNoneClosedTags: true });
   const forms = root.querySelectorAll("form").filter(f => {
@@ -54,7 +54,8 @@ export function prelaunchForm(html: string, base: string, id: number) {
   if (checkboxes.length !== 1 || checkboxes[0]!.getAttribute("type")?.toLowerCase() !== "checkbox")
     throw new Error("missing or ambiguous prelaunch checkbox");
   const enabled = checkboxes[0]!.hasAttribute("checked");
-  body.set("is_prelaunch", checkboxes[0]!.getAttribute("value") ?? "on");
+  if (targetPrelaunch) body.set("is_prelaunch", checkboxes[0]!.getAttribute("value") ?? "on");
+  else body.delete("is_prelaunch"); // An unchecked HTML checkbox must be omitted, not posted as "false".
   return { endpoint, body, enabled };
 }
 
@@ -65,11 +66,13 @@ export async function runPrelaunch(argv: string[], env: NodeJS.ProcessEnv, io = 
   const error = (s: string) => io.err(redact(s, credentials.secrets));
   let folder: string | undefined;
   let apply = false;
+  let targetPrelaunch = true;
   const excluded = new Set<string>();
   try {
     for (let i = 0; i < argv.length; i++) {
       const arg = argv[i]!;
       if (arg === "--apply") apply = true;
+      else if (arg === "--public") targetPrelaunch = false;
       else if (arg === "--exclude") {
         const value = argv[++i];
         if (!value || value.startsWith("-")) throw new Error("--exclude requires symbols");
@@ -108,7 +111,7 @@ export async function runPrelaunch(argv: string[], env: NodeJS.ProcessEnv, io = 
       if (matches.length !== 1 || matches[0]!.base_token !== tokenId || (expectedId !== undefined && matches[0]!.id !== expectedId))
         throw new Error("existing market missing, ambiguous, or has a different identity");
       const id = matches[0]!.id;
-      const current = prelaunchForm(response.text, admin.base, id);
+      const current = prelaunchForm(response.text, admin.base, id, targetPrelaunch);
       for (const [name, expected] of [["base_currency", baseId], ["quote_currency", quoteId], ["base_token", tokenId]] as const)
         if (current.body.get(name) !== String(expected)) throw new Error(`edit form ${name} differs from market identity`);
       nc.addSecret(current.body.get("csrfmiddlewaretoken")!);
@@ -116,14 +119,15 @@ export async function runPrelaunch(argv: string[], env: NodeJS.ProcessEnv, io = 
     };
     const plans = [];
     let failures = 0;
-    log(`mode: ${apply ? "APPLY" : "preview"}; preflight: ${markets.length} batch markets; target: پیش‌عرضه`);
+    const target = targetPrelaunch ? "پیش‌عرضه" : "عمومی";
+    log(`mode: ${apply ? "APPLY" : "preview"}; preflight: ${markets.length} batch markets; target: ${target}`);
     for (const market of markets) {
       try {
         const baseId = await resolve(market.base_currency), quoteId = await resolve(market.quote_currency);
         const token = await resolveToken(client, market.contract_address, market.network, quoteId, market.decimals);
         const current = await inspect(baseId, quoteId, token.id);
         plans.push({ label: market.base_currency, baseId, quoteId, tokenId: token.id, id: current.id });
-        log(`${market.base_currency}: id=${current.id} ${current.enabled ? "already پیش‌عرضه" : "would enable پیش‌عرضه"}`);
+        log(`${market.base_currency}: id=${current.id} ${current.enabled === targetPrelaunch ? `already ${target}` : `would set ${target}`}`);
       } catch (e) { failures++; error(`${market.base_currency}: ${(e as Error).message}`); }
     }
     if (failures) throw new Error(`preflight failed for ${failures} market(s); no POSTs sent`);
@@ -131,7 +135,7 @@ export async function runPrelaunch(argv: string[], env: NodeJS.ProcessEnv, io = 
     let updated = 0, skipped = 0;
     for (const plan of plans) {
       const current = await inspect(plan.baseId, plan.quoteId, plan.tokenId, plan.id);
-      if (current.enabled) { skipped++; log(`${plan.label}: already پیش‌عرضه; skipped`); continue; }
+      if (current.enabled === targetPrelaunch) { skipped++; log(`${plan.label}: already ${target}; skipped`); continue; }
       const csrf = nc.getCookie("csrftoken");
       if (csrf) current.body.set("csrfmiddlewaretoken", csrf);
       let response;
@@ -141,9 +145,9 @@ export async function runPrelaunch(argv: string[], env: NodeJS.ProcessEnv, io = 
       if (response.status !== 302 || !response.location || new URL(response.location, admin.base).origin !== admin.base || new URL(response.location, admin.base).pathname !== PATHS.list)
         throw new Error(`${plan.label}: unexpected edit response HTTP ${response.status}; inspect admin`);
       const after = await inspect(plan.baseId, plan.quoteId, plan.tokenId, plan.id);
-      if (!after.enabled) throw new Error(`${plan.label}: edit did not enable پیش‌عرضه`);
+      if (after.enabled !== targetPrelaunch) throw new Error(`${plan.label}: edit did not set ${target}`);
       updated++;
-      log(`${plan.label}: id=${plan.id} updated to پیش‌عرضه`);
+      log(`${plan.label}: id=${plan.id} updated to ${target}`);
     }
     log(`complete: updated=${updated} skipped=${skipped}`);
     return 0;

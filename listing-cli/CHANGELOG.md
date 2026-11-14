@@ -1,5 +1,6 @@
 # Unreleased
 
+- Add `set-prelaunch.ts --public` to preview or apply عمومی mode to existing batch markets, preserving their other settings.
 - Add `content.ts` to preview/create content-panel translations from the same exported folder, with optional content overrides, duplicate checks and explicit updates.
 - Normalize content-panel symbols to lowercase and include redacted field validation details in HTTP errors.
 - Add a read-only authentication diagnostic with a safe token fingerprint and JWT expiry claim.
