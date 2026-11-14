@@ -59,7 +59,7 @@ export async function recordJob(job: "networks" | "announcements" | "logos" | "d
   return runId;
 }
 
-async function applyContractsOn(client: PoolClient, rows: ContractRow[]): Promise<number> {
+export async function applyContractsOn(client: PoolClient, rows: ContractRow[]): Promise<number> {
   const placeholders = new Map<string, number>();
   const fresh: Candidate[] = [];
   for (const row of rows) {

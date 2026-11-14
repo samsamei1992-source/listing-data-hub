@@ -34,6 +34,7 @@ export const COLUMNS: Column[] = [
   { exchange: "Wallex", market: "margin", tier: 3 },
   { exchange: "Wallex", market: "convert", tier: 3 },
   { exchange: "Nobitex", market: "spot", tier: 3 },
+  { exchange: "Nobitex", market: "alpha", tier: 3 },
   { exchange: "Nobitex", market: "margin", tier: 3 },
 ];
 

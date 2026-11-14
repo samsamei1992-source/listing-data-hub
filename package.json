@@ -14,6 +14,7 @@
     "db:drop-archive-public": "tsx scripts/drop-archive-public.ts",
     "db:seed": "tsx scripts/seed.ts",
     "collect": "tsx scripts/collect.ts",
+    "import:nobitex-alpha": "tsx scripts/import-nobitex-alpha.ts",
     "networks": "tsx scripts/networks.ts",
     "decimals": "tsx scripts/decimals.ts",
     "announcements": "tsx scripts/announcements.ts",

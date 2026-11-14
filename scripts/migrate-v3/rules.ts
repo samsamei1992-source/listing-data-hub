@@ -221,6 +221,7 @@ const LABEL_SOURCE: Record<string, string> = {
   "Nobitex margin": "nobitex",
   "Nobitex convert": "nobitex",
   "Nobitex content": "nobitex-content-api",
+  "Nobitex Alpha options": "nobitex-alpha-options",
   "Wallex spot": "wallex",
   "Wallex margin": "wallex",
   "Wallex convert": "wallex",
@@ -247,7 +248,7 @@ export function labelSource(label: string): string | null {
   return LABEL_SOURCE[label] ?? null;
 }
 
-export const KNOWN_CONTRACT_SOURCES = new Set(["binance-alpha", "gate", "bitget", "coingecko"]);
+export const KNOWN_CONTRACT_SOURCES = new Set(["binance-alpha", "gate", "bitget", "coingecko", "nobitex-alpha-options"]);
 
 /** Old ticker → current ticker. Used when source counts tie, and to keep a rebrand whose only CoinGecko row is flagged ambiguous (FXS → FRAX). */
 export const NEWER_TICKER: Record<string, string> = {

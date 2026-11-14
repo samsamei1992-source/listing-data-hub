@@ -8,6 +8,10 @@ import { getPool } from "../db";
 import { multiplierFor, NEWER_TICKER } from "../../scripts/migrate-v3/rules";
 import { preferDelistings } from "./delist";
 import { recordRun } from "./runs";
+import { applyContractsOn } from "./contracts";
+import type { ContractRow } from "../collector/networks";
+
+type AlphaSnapshot = { capturedAt: Date; payload: unknown; contracts: ContractRow[] };
 
 type Prepared = {
   exchange: string;
@@ -38,7 +42,7 @@ function numText(value: number | null): string | null {
 }
 
 /** Upsert one collect into schema v3. Idempotent for the same rows on the same day. */
-export async function storeListings(rows: Listing[], book: PriceBook, results: SourceResult[]): Promise<number> {
+export async function storeListings(rows: Listing[], book: PriceBook, results: SourceResult[], alphaSnapshot?: AlphaSnapshot): Promise<number> {
   const unique = dedupe(rows);
   const prepared = unique.map((row) => ({
     exchange: row.exchange,
@@ -58,15 +62,49 @@ export async function storeListings(rows: Listing[], book: PriceBook, results: S
   try {
     await client.query("BEGIN");
     await client.query("SET LOCAL statement_timeout = 0");
+    if (alphaSnapshot) {
+      if (!rows.length || rows.some((row) => row.exchange !== "Nobitex" || row.market !== "alpha")) {
+        throw new Error("Alpha import must contain only Nobitex Alpha markets");
+      }
+      await client.query("SELECT pg_advisory_xact_lock(hashtext('nobitex-alpha-options'))");
+      const previous = await client.query<{ captured_at: string }>(
+        "SELECT value->>'capturedAt' AS captured_at FROM v3.app_setting WHERE key = 'nobitex_alpha_snapshot'",
+      );
+      if (previous.rows[0] && new Date(previous.rows[0].captured_at) > alphaSnapshot.capturedAt) {
+        throw new Error("Older Alpha snapshot rejected; the current catalog is newer");
+      }
+    }
     const runId = await recordRun(client, "listings", results, started);
     await attachNewTickers(client, prepared);
-    await upsertListings(client, prepared);
-    await recomputeStatus(client, prepared);
-    await applyNobitexListingDates(client);
+    await upsertListings(client, prepared, !!alphaSnapshot);
+    if (alphaSnapshot) {
+      await client.query(
+        `UPDATE v3.listing l
+         SET status = CASE WHEN l.symbol = ANY($1::text[]) THEN 'active' ELSE 'delisted' END::v3.listing_status,
+             delisted_on = CASE WHEN l.symbol = ANY($1::text[]) THEN NULL ELSE COALESCE(l.delisted_on, $2::date) END,
+             delisted_origin = CASE WHEN l.symbol = ANY($1::text[]) THEN NULL ELSE 'disappeared'::v3.delist_origin END,
+             updated_at = NOW()
+         FROM v3.market m, v3.exchange e
+         WHERE l.market_id = m.id AND m.exchange_id = e.id AND e.code = 'nobitex' AND m.type = 'alpha'`,
+        [prepared.map((row) => row.symbol), alphaSnapshot.capturedAt.toISOString().slice(0, 10)],
+      );
+      await applyContractsOn(client, alphaSnapshot.contracts);
+      await client.query(
+        `INSERT INTO v3.app_setting (key, value, updated_at)
+         VALUES ('nobitex_alpha_snapshot', $1::jsonb, NOW())
+         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
+        [JSON.stringify({ capturedAt: alphaSnapshot.capturedAt.toISOString(), payload: alphaSnapshot.payload })],
+      );
+    } else {
+      await recomputeStatus(client, prepared);
+    }
+    if (!alphaSnapshot) await applyNobitexListingDates(client);
     await upsertDaily(client, prepared, runId);
     await insertListingReviews(client, prepared);
-    await syncFx(client, book, started);
-    await preferDelistings(client);
+    if (!alphaSnapshot) {
+      await syncFx(client, book, started);
+      await preferDelistings(client);
+    }
     await client.query("COMMIT");
     return prepared.length;
   } catch (error) {
@@ -235,7 +273,7 @@ async function insertPayloadReviews(client: PoolClient, rows: Prepared[], kinds:
   );
 }
 
-async function upsertListings(client: PoolClient, rows: Prepared[]): Promise<void> {
+async function upsertListings(client: PoolClient, rows: Prepared[], preserveListingDate = false): Promise<void> {
   const usable = rows.filter((row) => row.quote.trim());
   if (!usable.length) return;
   await client.query(
@@ -263,11 +301,13 @@ async function upsertListings(client: PoolClient, rows: Prepared[]): Promise<voi
        last_seen_on = GREATEST(l.last_seen_on, EXCLUDED.last_seen_on),
        max_leverage = EXCLUDED.max_leverage,
        listed_on = CASE
+         WHEN $9::boolean THEN l.listed_on
          WHEN l.listed_on_origin = 'exchange_api' AND l.listed_on IS NOT NULL
               AND (EXCLUDED.listed_on IS NULL OR l.listed_on <= EXCLUDED.listed_on) THEN l.listed_on
          ELSE COALESCE(EXCLUDED.listed_on, l.listed_on)
        END,
        listed_on_origin = CASE
+         WHEN $9::boolean THEN l.listed_on_origin
          WHEN l.listed_on_origin = 'exchange_api' AND l.listed_on IS NOT NULL
               AND (EXCLUDED.listed_on IS NULL OR l.listed_on <= EXCLUDED.listed_on) THEN l.listed_on_origin
          ELSE COALESCE(EXCLUDED.listed_on_origin, l.listed_on_origin)
@@ -280,6 +320,7 @@ async function upsertListings(client: PoolClient, rows: Prepared[]): Promise<voi
         OR l.max_leverage IS DISTINCT FROM EXCLUDED.max_leverage
         OR l.listed_on IS DISTINCT FROM (
           CASE
+            WHEN $9::boolean THEN l.listed_on
             WHEN l.listed_on_origin = 'exchange_api' AND l.listed_on IS NOT NULL
                  AND (EXCLUDED.listed_on IS NULL OR l.listed_on <= EXCLUDED.listed_on) THEN l.listed_on
             ELSE COALESCE(EXCLUDED.listed_on, l.listed_on)
@@ -287,6 +328,7 @@ async function upsertListings(client: PoolClient, rows: Prepared[]): Promise<voi
         )
         OR l.listed_on_origin IS DISTINCT FROM (
           CASE
+            WHEN $9::boolean THEN l.listed_on_origin
             WHEN l.listed_on_origin = 'exchange_api' AND l.listed_on IS NOT NULL
                  AND (EXCLUDED.listed_on IS NULL OR l.listed_on <= EXCLUDED.listed_on) THEN l.listed_on_origin
             ELSE COALESCE(EXCLUDED.listed_on_origin, l.listed_on_origin)
@@ -301,6 +343,7 @@ async function upsertListings(client: PoolClient, rows: Prepared[]): Promise<voi
       usable.map((row) => row.listingDate),
       usable.map((row) => row.seenOn),
       usable.map((row) => row.maxLeverage),
+      preserveListingDate,
     ],
   );
 }
@@ -391,6 +434,7 @@ async function applyNobitexListingDates(client: PoolClient): Promise<void> {
     FROM content, v3.exchange e, v3.exchange_ticker t
     WHERE e.code = 'nobitex'
       AND l.exchange_id = e.id
+      AND l.market_id NOT IN (SELECT id FROM v3.market WHERE type = 'alpha')
       AND t.id = l.exchange_ticker_id
       AND t.exchange_id = e.id
       AND content.ticker = upper(t.ticker)

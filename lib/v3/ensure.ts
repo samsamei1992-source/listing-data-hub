@@ -101,6 +101,7 @@ async function seedReference(client: PoolClient): Promise<void> {
     ...exchanges.map((row) => ({ code: row.code, kind: "exchange", exchange: row.code })),
     { code: "binance-alpha", kind: "exchange", exchange: "binance" },
     { code: "nobitex-content-api", kind: "exchange", exchange: "nobitex" },
+    { code: "nobitex-alpha-options", kind: "exchange", exchange: "nobitex" },
     { code: "gate", kind: "aggregator", exchange: null },
     { code: "bitget", kind: "aggregator", exchange: null },
     { code: "coingecko", kind: "reference", exchange: null },

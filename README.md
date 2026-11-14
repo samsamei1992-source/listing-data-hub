@@ -158,3 +158,23 @@ Named filters are stored in the browser. Export CSV downloads the rows that matc
 ```text
 /?q=listed:Binance:alpha,vol:LBank::100000,vol:Ourbit::100000,not:Nobitex:
 ```
+
+
+### Nobitex Alpha file updates
+
+Nobitex Alpha uses manually supplied responses from its private options API. It is a separate `alpha` market on the desk and overview (`listed:Nobitex:alpha`). Public collection does not call that API or advance the manual snapshot's last-seen date.
+
+Import a complete JSON response (or an RTF wrapper on macOS) with its capture time:
+
+```bash
+npm run import:nobitex-alpha -- /path/to/Alpha.rtf --captured-at 2026-11-14T06:30:41Z --dry-run
+npm run import:nobitex-alpha -- /path/to/Alpha.rtf --captured-at 2026-11-14T06:30:41Z
+```
+
+`--dry-run` validates without connecting to the database. The importer rejects failed, empty, paginated, malformed, duplicate-ID, unknown-network, and older snapshots. `marketId` identifies a market; base ticker, quote, network, and contract come from the response. Unavailable markets still present in the catalog remain listed. Markets missing from a later complete file are marked disappeared, including updates on the same day. Listing dates use first observation, never `priceUpdatedAt`; prices and order limits are not volume. Contracts pass through the existing identity review process. The source response and capture time are saved in `v3.app_setting` under `nobitex_alpha_snapshot`, in the same transaction as the listings and contracts. Regular collection preserves these manual Alpha listings. Future files should be full responses with `hasNext: false`.
+
+The initial supplied response is archived at `data/nobitex-alpha/2026-11-14.json` (119 tokens/markets: ETH 52, BASE 14, BSC 50, ROBINHOOD 3). Its source RTF was saved at `2026-11-14T06:30:41Z`; this file time is used as the observation time because the response does not supply a snapshot timestamp. To apply the archived response after configuring `DATABASE_URL`:
+
+```bash
+npm run import:nobitex-alpha -- data/nobitex-alpha/2026-11-14.json --captured-at 2026-11-14T06:30:41Z
+```
