@@ -157,3 +157,21 @@ Not-ready reasons: unverified or conflicting contract identity; Rango route not 
 CoinMarketCap backfill runs in the networks cron (`/api/cron/networks`) and when new assets are inserted. It uses `GET /v1/cryptocurrency/map` (active listings) plus `GET /v2/cryptocurrency/info?address=&platform=` when a contract address and mapped platform slug are known, then falls back to a unique symbol match on the map. Existing ucids are never overwritten. When `CMC_API_KEY` is unset the step is skipped with a single log line.
 
 Links from a row go to the chain explorer, DexScreener’s token page, the Kyber swap page for that chain, and the Rango app. Rango does not document a stable per-token URL that this desk verified, so that link is the app home.
+
+### Auditing every Binance Alpha token
+
+`npm run audit:binance-alpha` compares the current public Binance catalog with the desk and writes `readiness.csv`, `readiness.json`, and the source snapshot under `data/alpha-audits/<date>/`. The CSV lists every token and its remaining blockers; the JSON includes exact contracts and source-check details. Generated reports and images are not committed.
+
+`npm run audit:binance-alpha -- --apply --refresh-routes` saves verified contract identities and CMC logos, retries failed Rango checks with bounded rate-limit backoff, fills missing liquidity where a route is already confirmed, and creates a desk selection containing the full audited set. It does not add tokens or markets to Nobitex. Identity and logo repairs survive an interrupted route pass. Re-running reuses verified source evidence and skips already-correct stored PNGs. `--out <directory>` chooses the report folder; `--selection <id>` reuses that selection for retries and associates the report with it.
+
+CoinMarketCap's public contract directory can discover missing or stale IDs without a Pro key. A candidate ID is accepted only after its detail metadata matches both the exact network and address. Source reads are shared across a token's networks, and successful evidence is kept for 24 hours by `(symbol, network, contract)` in `alpha_verified_identity`; database reads remain fresh and selection-scoped. Failed verification is not cached as a missing identity. Reviewed labels retain priority over saved source metadata.
+
+Binance's reported contracts anchor project identity. An unresolved official identity blocks export; a verified unrelated project on another network cannot substitute. Other ticker-only contracts stay visible but do not create false same-chain ambiguity when exactly one project/network contract is verified. Multiple valid official identities, such as BOB, BROCCOLI, and UP, remain blocked. Their conflict is reported directly instead of incorrectly claiming CMC IDs and artwork do not exist.
+
+Logo discovery, status, previews, and batch export use the same contract-scoped evidence. The public catalog retries Binance's alternate host when the primary host is unavailable. Sui Network, Tron20, and Robinhood Chain labels are normalized; Solana addresses and Move type names retain case. Native quotes also cover the already-supported CLI networks Linea, Sonic, and HyperEVM. Unsupported networks continue to block export.
+
+Rango metadata is a discovery aid: a new verified contract can be quoted directly before the catalog includes it. A positive result still requires the exact same-chain route validation. Access-denied, rate-limit, and malformed responses stay unknown and appear in readiness reasons. A catalog/source outage never grants eligibility.
+
+Bulk route retries run one request at a time, skip tokens already ready, and preserve successful checks when resumed. HTTP `Retry-After` seconds or dates are honored through a cooldown shared across the batch; rate limits without that header use exponential backoff. An exhausted retry remains unknown and does not become a confirmed missing route.
+
+Add `--retry-access-errors-only` with `--apply --refresh-routes` to revisit access, rate-limit, timeout, and server errors while keeping definitive source responses. A confirmed route without a liquidity reading does not stop the scan from trying another eligible network.

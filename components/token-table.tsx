@@ -18,7 +18,7 @@ import {
 import { cellKey, marketLabel, tierLabel, type Column } from "@/lib/columns";
 import { cellHighlighted, type Condition } from "@/lib/filter";
 import { formatDate, formatFullUsd, formatLeverage, formatUsd } from "@/lib/format";
-import { competitorLag, isThinDex, momentumRatio, scoreBreakdown, scoreForRow } from "@/lib/listing-score";
+import { competitorLag, isThinDex, scoreBreakdown, scoreForRow } from "@/lib/listing-score";
 import { marketUrl, pickAlphaContract, tradeBase } from "@/lib/links";
 import type { TokenRow } from "@/lib/types";
 
@@ -91,7 +91,7 @@ function Identity({ row, onOpen }: { row: TokenRow; onOpen: (token: string) => v
 function DecisionCells({ row, volumes }: { row: TokenRow; volumes: Array<number | null> | undefined }) {
   const venues = venueCounts(row);
   const status = nobitexStatus(row);
-  const score = scoreForRow(row, momentumRatio(volumes));
+  const score = scoreForRow(row, row.momentum ?? null);
   const lag = competitorLag(row);
   const risks = [
     row.delistingAnnounced ? "Delisting" : null,

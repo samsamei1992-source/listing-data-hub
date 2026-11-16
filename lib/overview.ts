@@ -140,27 +140,24 @@ export async function loadOverview(): Promise<OverviewResponse> {
     const asOf = await client.query<{ as_of: string | null }>(
       `SELECT MAX(last_seen_on)::text AS as_of FROM v3.listing WHERE status = 'active'`,
     );
-    const runs = await client.query<{ finished_at: Date | null; detail: string | null }>(`
-      SELECT r.finished_at, rs.detail
+    // Select the latest success per label in Postgres instead of transferring
+    // the entire run history (including verbose failure details) on every visit.
+    // A data source can contain several labels, so deduplicate after splitting.
+    const runs = await client.query<{ source: string; finished_at: Date | null; row_count: number | null }>(`
+      SELECT DISTINCT ON (parts[1])
+             parts[1] AS source, r.finished_at, NULLIF(parts[2], 'null')::int AS row_count
       FROM v3.run r
       JOIN v3.run_source rs ON rs.run_id = r.id
-      WHERE r.job = 'listings'
-      ORDER BY r.finished_at DESC NULLS LAST, r.id DESC
+      CROSS JOIN LATERAL regexp_split_to_table(COALESCE(rs.detail, ''), chr(10)) AS lines(line)
+      CROSS JOIN LATERAL regexp_match(line, '^(.+) status=ok row_count=([0-9]+|null) detail=') AS parsed(parts)
+      WHERE r.job = 'listings' AND parts IS NOT NULL
+      ORDER BY parts[1], r.finished_at DESC NULLS LAST, r.id DESC
     `);
-    const seen = new Set<string>();
-    const sources: { source: string; collectedAt: string | null; rowCount: number | null }[] = [];
-    for (const row of runs.rows) {
-      for (const line of (row.detail ?? "").split("\n")) {
-        const match = /^(.*) status=(ok|failed) row_count=(\d+|null) detail=/.exec(line);
-        if (!match || match[2] !== "ok" || !match[1] || seen.has(match[1])) continue;
-        seen.add(match[1]);
-        sources.push({
-          source: match[1],
-          collectedAt: row.finished_at ? row.finished_at.toISOString() : null,
-          rowCount: match[3] === "null" ? null : Number(match[3]),
-        });
-      }
-    }
+    const sources = runs.rows.map((row) => ({
+      source: row.source,
+      collectedAt: row.finished_at ? row.finished_at.toISOString() : null,
+      rowCount: row.row_count,
+    }));
 
     const announcements = await client.query<{ exchange: string; count: string }>(`
       SELECT e.name AS exchange, COUNT(*)::text AS count

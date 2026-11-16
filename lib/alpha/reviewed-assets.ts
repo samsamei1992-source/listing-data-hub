@@ -58,10 +58,14 @@ export const REVIEWED_ASSETS: readonly ReviewedAsset[] = ROWS.map(
 );
 export function normalizedAssetChain(chain: string): string {
   const value = chain.trim().toLowerCase();
-  return ({ eth: "ethereum", "1": "ethereum", bep20: "bsc", "56": "bsc", "binance-smart-chain": "bsc", "bnb smart chain (bep20)": "bsc", "8453": "base", sol: "solana", "501": "solana" } as Record<string, string>)[value] ?? value;
+  return ({ eth: "ethereum", "1": "ethereum", bep20: "bsc", "56": "bsc", "binance-smart-chain": "bsc", "bnb smart chain (bep20)": "bsc", "8453": "base", sol: "solana", "501": "solana",
+    "sui network": "sui", tron20: "tron", trc20: "tron", "robinhood chain": "robinhood",
+    "arbitrum one": "arbitrum", "polygon pos": "polygon", "avalanche c-chain": "avalanche",
+  } as Record<string, string>)[value] ?? value;
 }
 export function assetAddressKey(address: string): string {
-  return /^0x/i.test(address) ? address.toLowerCase() : address;
+  // Move coin types also start with 0x; their module and type names are case-sensitive.
+  return /^0x[0-9a-f]+$/i.test(address) ? address.toLowerCase() : address;
 }
 export function reviewedAsset(symbol: string, chain: string, address: string): ReviewedAsset | null {
   return REVIEWED_ASSETS.find(row => row.symbol === symbol.trim().toUpperCase() &&

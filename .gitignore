@@ -19,6 +19,7 @@
 
 # production
 /build
+/data/alpha-audits/
 
 # misc
 .DS_Store

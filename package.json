@@ -15,6 +15,7 @@
     "db:seed": "tsx scripts/seed.ts",
     "collect": "tsx scripts/collect.ts",
     "import:nobitex-alpha": "tsx scripts/import-nobitex-alpha.ts",
+    "audit:binance-alpha": "tsx scripts/audit-binance-alpha.ts",
     "networks": "tsx scripts/networks.ts",
     "decimals": "tsx scripts/decimals.ts",
     "announcements": "tsx scripts/announcements.ts",

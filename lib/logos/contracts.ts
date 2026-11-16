@@ -2,6 +2,8 @@ export type LogoContract = {
   chain: string;
   contractAddress: string;
   ambiguous: boolean;
+  binanceAlpha?: boolean;
+  ucid?: number | null;
 };
 
 export type ContractChoice = {
@@ -34,7 +36,7 @@ export function chooseContracts(rows: LogoContract[]): ContractChoice {
   const byChain = new Map<string, Set<string>>();
   for (const row of usable) {
     const set = byChain.get(row.chain) ?? new Set<string>();
-    set.add(row.contractAddress.toLowerCase());
+    set.add(assetAddressKey(row.contractAddress));
     byChain.set(row.chain, set);
   }
   for (const addresses of byChain.values()) {
@@ -50,10 +52,11 @@ export function chooseContracts(rows: LogoContract[]): ContractChoice {
     return (ai === -1 ? 99 : ai) - (bi === -1 ? 99 : bi);
   });
   for (const row of ordered) {
-    const key = `${row.chain}|${row.contractAddress.toLowerCase()}`;
+    const key = `${row.chain}|${assetAddressKey(row.contractAddress)}`;
     if (seen.has(key)) continue;
     seen.add(key);
     contracts.push({ chain: row.chain, address: row.contractAddress });
   }
   return { ambiguous: false, contracts };
 }
+import { assetAddressKey } from "../alpha/reviewed-assets";

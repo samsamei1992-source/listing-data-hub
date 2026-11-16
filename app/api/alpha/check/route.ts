@@ -14,7 +14,7 @@ export async function POST(request: Request) {
     await ensureSchema();
     const checklist = await runChecklistBatch(id, body.reset === true);
     if (!checklist) return NextResponse.json({ error: "Selection not found" }, { status: 404 });
-    const batch = await loadBatchContext(id);
+    const batch = await loadBatchContext(id, checklist);
     if (!batch) return NextResponse.json({ error: "Selection not found" }, { status: 404 });
     return NextResponse.json({ ...checklist, rows: batch.checklistRows, batchReadiness: batch.readiness });
   } catch (error) {

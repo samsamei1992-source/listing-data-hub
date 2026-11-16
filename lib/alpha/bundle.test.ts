@@ -119,9 +119,9 @@ describe("batch readiness", () => {
         network: "ethereum",
       },
       {
-        patch: { contracts: [{ ...base.contracts[0]!, chainId: "linea", chainName: "linea" }] },
+        patch: { contracts: [{ ...base.contracts[0]!, chainId: "sui", chainName: "Sui" }] },
         reason: REASON.noNativeQuote,
-        network: "linea",
+        network: "sui",
       },
     ];
     for (const { patch, reason, network } of cases) {

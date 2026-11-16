@@ -93,14 +93,9 @@ async function binanceFutures(when: Date): Promise<Listing[]> {
 }
 
 async function binanceAlpha(when: Date): Promise<Listing[]> {
-  const payload = obj(
-    await getJson("https://www.binance.com/bapi/defi/v1/public/wallet-direct/buw/wallet/cex/alpha/all/token/list"),
-  );
-  const code = text(payload.code);
-  if (code !== "000000" && code !== "0") throw new CollectError(`Binance Alpha code ${code}`);
+  const catalog = await fetchBinanceAlphaCatalog();
   const rows: Listing[] = [];
-  for (const item of arr(payload.data)) {
-    const row = obj(item);
+  for (const row of catalog.rows) {
     if (row.fullyDelisted || row.offline) continue;
     rows.push(
       listing({
@@ -864,3 +859,4 @@ export async function buildPriceBook(): Promise<PriceBook> {
   }
   return book;
 }
+import { fetchBinanceAlphaCatalog } from "./binance-alpha";

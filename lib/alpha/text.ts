@@ -1,4 +1,5 @@
 import type { ChecklistRow, Tri } from "./types";
+import { assetAddressKey } from "./reviewed-assets";
 
 const PERSIAN = /[\u0600-\u06FF]/;
 
@@ -232,10 +233,7 @@ export type DexPair = {
 
 function sameAddress(left: string, right: string): boolean {
   if (!left || !right) return false;
-  if (left.startsWith("0x") || left.startsWith("0X") || right.startsWith("0x") || right.startsWith("0X")) {
-    return left.toLowerCase() === right.toLowerCase();
-  }
-  return left === right;
+  return assetAddressKey(left) === assetAddressKey(right);
 }
 
 export function pickDexPairs(pairs: DexPair[], chainId: string, address: string): {
@@ -344,7 +342,8 @@ export function verdicts(row: Pick<
     flagHas(row.flags, "name_unread") ||
     flagHas(row.flags, "no_contract") ||
     flagHas(row.flags, "logo_unchecked") ||
-    flagHas(row.flags, "logo_ambiguous")
+    flagHas(row.flags, "logo_ambiguous") ||
+    flagHas(row.flags, "identity_unverified")
   ) {
     info = "warn";
   }

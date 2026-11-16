@@ -9,6 +9,7 @@ import { LogoRetry, isPredictionMarket, isStockPerp, isTransientLogoError, planL
 import { normalizeSvg } from "./svg";
 import { identityLogoUrl, resolveAssetIdentity, verifiedIdentityLogo, type AssetIdentity } from "../alpha/asset-identity";
 import { reviewedAsset, normalizedAssetChain, assetAddressKey } from "../alpha/reviewed-assets";
+import { fetchBinanceAlphaCatalog } from "../collector/binance-alpha";
 
 export type ResolvedLogo = ManifestRow & {
   canonical: string;
@@ -164,12 +165,9 @@ function sleep(ms: number): Promise<void> {
 }
 
 async function loadAlpha(): Promise<AlphaIcon[]> {
-  const payload = obj(
-    await getJson("https://www.binance.com/bapi/defi/v1/public/wallet-direct/buw/wallet/cex/alpha/all/token/list"),
-  );
+  const catalog = await fetchBinanceAlphaCatalog();
   const icons: AlphaIcon[] = [];
-  for (const item of arr(payload.data)) {
-    const row = obj(item);
+  for (const row of catalog.rows) {
     if (row.fullyDelisted || row.offline || row.stockState === true || row.stockState === "True") continue;
     const url = text(row.iconUrl);
     const address = text(row.contractAddress);

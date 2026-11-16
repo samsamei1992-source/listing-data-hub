@@ -5,6 +5,7 @@ import { isNativeAsset, normalizeChain, normalizeContract } from "./chains";
 import { backfillDecimals, parseDecimalNumber, type DecimalHint } from "./decimals";
 import { CollectError, arr, getJson, messageOf, obj, text } from "./http";
 import type { SourceResult } from "./types";
+import { fetchBinanceAlphaCatalog } from "./binance-alpha";
 
 /** Leave the rest of the 60s Hobby limit for committing the run outcome. */
 const BUDGET_MS = 45_000;
@@ -132,16 +133,9 @@ function withDeadline<T>(work: Promise<T>, ms: number, label: string): Promise<T
 }
 
 async function fetchBinanceAlpha(): Promise<Observation[]> {
-  const payload = obj(
-    await getJson(
-      "https://www.binance.com/bapi/defi/v1/public/wallet-direct/buw/wallet/cex/alpha/all/token/list",
-    ),
-  );
-  const code = text(payload.code);
-  if (code !== "000000" && code !== "0") throw new CollectError(`Binance Alpha code ${code}`);
+  const catalog = await fetchBinanceAlphaCatalog();
   const rows: Observation[] = [];
-  for (const item of arr(payload.data)) {
-    const row = obj(item);
+  for (const row of catalog.rows) {
     if (row.fullyDelisted || row.offline) continue;
     const chain = text(row.chainName || row.chainId);
     if (!chain) continue;

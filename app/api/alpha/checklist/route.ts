@@ -9,8 +9,10 @@ export async function GET(request: Request) {
   if (!id) return NextResponse.json({ error: "Missing selection" }, { status: 400 });
   try {
     await ensureSchema();
-    const [checklist, batch] = await Promise.all([loadChecklist(id), loadBatchContext(id)]);
-    if (!checklist || !batch) return NextResponse.json({ error: "Selection not found" }, { status: 404 });
+    const checklist = await loadChecklist(id);
+    if (!checklist) return NextResponse.json({ error: "Selection not found" }, { status: 404 });
+    const batch = await loadBatchContext(id, checklist);
+    if (!batch) return NextResponse.json({ error: "Selection not found" }, { status: 404 });
     return NextResponse.json({ ...checklist, rows: batch.checklistRows, batchReadiness: batch.readiness });
   } catch (error) {
     const message = error instanceof Error ? error.message : "Could not read the checklist";

@@ -1,10 +1,26 @@
 import { getJson, messageOf } from "../collector/http";
 import { chainProfile, RANGO_API_BASE, rangoApiKey } from "./chains";
 import { kyberDexes, pickDexPairs, priceImpactPct, scaleAmount, type DexPair } from "./text";
+import { assetAddressKey } from "./reviewed-assets";
 
 export type RangoToken = { blockchain: string; address: string; symbol: string };
 
 export type RangoBook = { tokens: RangoToken[]; error: string };
+export type RangoQuote = { route: string; error: string; retryAfterMs?: number };
+
+export function rangoRetryAfter(value: string | null, now = Date.now()): number | undefined {
+  if (!value?.trim()) return undefined;
+  const seconds = Number(value);
+  if (Number.isFinite(seconds)) return seconds >= 0 ? Math.ceil(seconds * 1000) : undefined;
+  const date = Date.parse(value);
+  return Number.isFinite(date) ? Math.max(0, date - now) : undefined;
+}
+
+class RangoHttpError extends Error {
+  constructor(public status: number, public retryAfterMs?: number) {
+    super(`HTTP ${status} from Rango`);
+  }
+}
 
 export function tidySourceError(value: string): string {
   const key = rangoApiKey();
@@ -43,7 +59,7 @@ async function rangoRequest(endpoint: string, body?: unknown): Promise<Record<st
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     signal: AbortSignal.timeout(body === undefined ? 20_000 : 15_000),
   });
-  if (!response.ok) throw new Error(`HTTP ${response.status} from Rango`);
+  if (!response.ok) throw new RangoHttpError(response.status, rangoRetryAfter(response.headers.get("retry-after")));
   const payload: unknown = await response.json();
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) throw new Error("Rango returned invalid JSON structure");
   return payload as Record<string, unknown>;
@@ -74,8 +90,7 @@ export async function fetchRangoBook(): Promise<RangoBook> {
 function sameAddress(left: string, right: string): boolean {
   if (!left && !right) return true;
   if (!left || !right) return false;
-  if (left.startsWith("0x") || right.startsWith("0x")) return left.toLowerCase() === right.toLowerCase();
-  return left === right;
+  return assetAddressKey(left) === assetAddressKey(right);
 }
 
 export function findRangoToken(tokens: RangoToken[], blockchain: string, address: string): RangoToken | null {
@@ -93,7 +108,7 @@ function matchesRangoAsset(value: unknown, expected: RangoToken): boolean {
     (!!expected.address || asset.symbol === expected.symbol);
 }
 
-export async function quoteRango(from: RangoToken, to: RangoToken): Promise<{ route: string; error: string }> {
+export async function quoteRango(from: RangoToken, to: RangoToken): Promise<RangoQuote> {
   if (from.blockchain !== to.blockchain)
     return { route: "", error: "rango eligibility requires a same-chain quote" };
   try {
@@ -126,8 +141,26 @@ export async function quoteRango(from: RangoToken, to: RangoToken): Promise<{ ro
       return { route: "", error: "rango returned no confirmed same-chain route" };
     return { route: "no", error: "" };
   } catch (error) {
-    return { route: "", error: rangoError(error) };
+    return { route: "", error: rangoError(error),
+      ...(error instanceof RangoHttpError && error.status === 429 && error.retryAfterMs !== undefined
+        ? { retryAfterMs: error.retryAfterMs } : {}) };
   }
+}
+
+/** Metadata is a discovery aid; new exact contracts may quote successfully before appearing in the catalog. */
+export async function checkRangoContract(chain: string, address: string, symbol: string, book: RangoBook): Promise<RangoQuote & { supported: string }> {
+  const profile = chainProfile(chain);
+  if (!profile?.rango) return { supported: "", route: "", error: "no rango blockchain id for this chain" };
+  if (!book.tokens.length) return { supported: "", route: "", error: book.error || "rango meta has no tokens" };
+  const listed = findRangoToken(book.tokens, profile.rango, address);
+  const from = listed ?? { blockchain: profile.rango, address, symbol };
+  const quote = profile.usdt ? findRangoToken(book.tokens, profile.rango, profile.usdt) : null;
+  const native = book.tokens.find(token => token.blockchain === profile.rango && !token.address);
+  const different = (token: RangoToken | null | undefined) => token && !sameAddress(token.address, from.address);
+  const destination = different(quote) ? quote : different(native) ? native : null;
+  if (!destination) return { supported: listed ? "yes" : "", route: "", error: "rango meta has no configured quote or native on this chain" };
+  const result = await quoteRango(from, destination);
+  return { ...result, supported: result.route === "yes" || listed ? "yes" : result.route === "no" ? "no" : "" };
 }
 
 export type KyberQuote = { route: string; impact: string; dexes: string; error: string };

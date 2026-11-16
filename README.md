@@ -75,10 +75,38 @@ curl -H "Authorization: Bearer $CRON_SECRET" http://127.0.0.1:43123/api/cron
 Tests:
 
 ```bash
-npx tsx --test lib/collector/normalize.test.ts lib/collector/networks.test.ts lib/collector/decimals.test.ts lib/collector/local-markets.test.ts lib/filter.test.ts lib/links.test.ts lib/db.test.ts lib/announcements/classify.test.ts lib/logos/logos.test.ts lib/alpha/text.test.ts lib/alpha/bundle.test.ts lib/v3/cmc-ucid.test.ts
+npx tsx --test lib/collector/normalize.test.ts lib/collector/networks.test.ts lib/collector/decimals.test.ts lib/collector/local-markets.test.ts lib/filter.test.ts lib/links.test.ts lib/db.test.ts lib/announcements/classify.test.ts lib/logos/logos.test.ts lib/alpha/text.test.ts lib/alpha/bundle.test.ts lib/v3/cmc-ucid.test.ts lib/data-transfer.test.ts
 ```
 
 ## Vercel
+
+### Keeping Neon transfer low
+
+Data APIs use fresh, targeted database reads (`Cache-Control: no-store`), without
+application caches or shared CDN caches. The board keeps a complete lightweight
+index so search, filters, score sorting, selection and CSV export still cover all
+tokens. Its contract query returns chain flags and the selected Binance Alpha
+trade link instead of every contract/source/decimal/review-note row. Full network
+details are fetched only for the requested token on its detail page.
+
+Scores use two weekly volume totals per token calculated in Postgres. Sparklines
+fetch fourteen-day arrays only for the virtual table's visible tokens, with at
+most 100 tokens per request. Postgres returns one array per token rather than
+fourteen rows repeating the token and date. Missing days and unknown volumes stay
+null, and score sorting covers all tokens even before charts have loaded.
+
+Board queries fetch only the three displayed rate settings and metadata for
+listed tokens. The overview selects the latest successful run per source label
+inside Postgres instead of downloading all run logs. Checklist reads share
+results within each request; after a batch, only the affected contracts are
+reloaded. Setting maps are restricted to the selection's keys. Rango reads only
+the batch contracts and quote destinations, not its entire catalog. Image bytes
+retain ordinary private browser caching for one hour.
+
+After deploying and restoring database access, compare daily network transfer in
+Neon's **Review usage** over several normal days, including scheduled jobs. These
+query changes reduce fresh-read transfer but cannot restore an exhausted quota
+or guarantee a fixed monthly total independently of traffic.
 
 Production deploys from `main`. On the Vercel project, set `DATABASE_URL` and `CRON_SECRET`. `BYBIT_API_KEY` and `BYBIT_API_SECRET` are optional and only needed for Bybit Alpha. Import the repo, leave the root directory as `.`, and set these environment variables:
 
@@ -152,6 +180,8 @@ Two saved examples:
 The token cell has a checkbox. Select-all applies to the current filter, across pages, with no package cap. The selection is stored in `v3.alpha_batch` and the desk URL keeps `sel=<id>`, which a later database-script export can read with `GET /api/selections/<id>`. Find logos checks Trust Wallet, the Binance asset catalog, OKX’s icon URL, and CoinGecko, eight tokens at a time, and keeps going until the selection is done. It also reads `decimals()` (or the chain’s equivalent) for those contracts when the value is not cached. Symbols already in `data/cdn_logos.csv` show On CDN. Rasters are not traced into SVGs. Decimals come from the chain and stay blank, with a reason on the token page, when the chain cannot be read. Details are in `docs/features/logo-export.md`.
 
 The same selection opens an Alpha checklist at `/alpha?sel=<id>`. Each network and contract is one row: on-chain name, symbol, and decimals, a Persian name and Persian symbol, the logo status, a Rango and Kyber route check, and DexScreener liquidity for that chain. The Persian name is the one Nobitex, Wallex, Bitpin, or Tabdeal publish for that ticker, and a generated reading in the same style when they do not. The Persian symbol is the letter-by-letter reading of the Latin ticker. Run checks walks the rows a few at a time. The page shows how many tokens are ready for listing and why the rest are not. Download batch folder (`GET /api/alpha/batch?sel=<id>`) exports only ready tokens as a ZIP with `tokens.csv`, `settings.yaml`, compact circular 256×256 PNG/SVG pairs in `logos/`, `DynamicTranslation.additions.json`, and export instructions. BILL's reviewed artwork rotates 90° clockwise. The translation additions merge into the CDN configuration without replacing existing sections. The same folder works with the market-listing and content-panel CLI scripts. It returns 409 when none are ready. Details are in `docs/features/alpha-checklist.md`.
+
+To audit the entire current Binance Alpha set, run `npm run audit:binance-alpha`. Add `-- --apply --refresh-routes` to save verified identities/logos and retry route failures. Reports list readiness and blockers for every token under `data/alpha-audits/`; the apply run also prints the full-selection id. This updates desk metadata and checks. It does not create Nobitex currencies or markets. See the audit section in `docs/features/alpha-checklist.md`.
 
 Named filters are stored in the browser. Export CSV downloads the rows that match the current filter and sort, not only the visible page. A link with `?q=` restores the same conditions, for example:
 

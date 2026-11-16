@@ -26,6 +26,8 @@ export type TokenRow = {
   bases: string[];
   newest: string | null;
   totalVolumeUsd: number;
+  /** Recent week versus prior week, calculated from daily volumes in Postgres. */
+  momentum?: number | null;
   cells: Record<string, Cell>;
   networks?: TokenNetwork[];
   /**

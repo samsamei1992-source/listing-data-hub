@@ -1,7 +1,9 @@
 import { getPool } from "../db";
 import { resolveFa } from "./fa-generate";
 import { verdicts } from "./text";
-import { resolveAssetIdentity, verifiedIdentityLogo, type AssetIdentity } from "./asset-identity";
+import { createAssetIdentityResolver, verifiedIdentityLogo, type AssetIdentity } from "./asset-identity";
+import { assetAddressKey, reviewedAsset } from "./reviewed-assets";
+import { identityKey, loadIdentityEvidence, saveIdentityEvidence, validIdentityEvidence, type IdentityEvidence } from "./identity-store";
 import type { Checklist, ChecklistRow } from "./types";
 import { loadChecklist } from "./store";
 import { assessBatchReadiness, type BatchReadiness } from "./batch-readiness";
@@ -13,9 +15,11 @@ export type BatchContext = {
   inputs: BundleTokenInput[];
   readiness: BatchReadiness;
   checklistRows: ChecklistRow[];
+  verifiedIdentities: IdentityEvidence[];
 };
 
 export type ContractSql = {
+  contract_id?: string;
   canonical: string;
   chain_id: string;
   chain_name: string;
@@ -25,6 +29,7 @@ export type ContractSql = {
   decimals: number | null;
   ucid: number | null;
   liquidity_usd: string | null;
+  binance_alpha?: boolean;
 };
 
 function pairKey(canonical: string, chain: string, address: string): string {
@@ -36,17 +41,28 @@ function checklistIndex(rows: ChecklistRow[]): Map<string, ChecklistRow> {
 }
 
 /** Reads the selection and assembles batch inputs plus a shared readiness summary. */
-export async function loadBatchContext(selectionId: string): Promise<BatchContext | null> {
-  const checklist = await loadChecklist(selectionId);
+export async function loadBatchContext(selectionId: string, providedChecklist?: Checklist): Promise<BatchContext | null> {
+  const checklist = providedChecklist ?? await loadChecklist(selectionId);
   if (!checklist) return null;
   const canonicals = [...new Set(checklist.rows.map((row) => row.canonical))];
+  const records = await loadBatchRecords(canonicals);
+  const evidence = await loadIdentityEvidence(records.map(row => ({ symbol: row.canonical, chain: row.chain_id, address: row.contract_address })));
+  const context = await buildBatchContext(selectionId, checklist, records, fetch, { evidence });
+  await saveIdentityEvidence(context.verifiedIdentities.filter(identity => !evidence.some(saved => identityKey(saved) === identityKey(identity))));
+  return context;
+}
+
+export async function loadBatchRecords(canonicals: string[]): Promise<ContractSql[]> {
   const pool = getPool();
   const contracts = await pool.query<ContractSql>(
-      `SELECT a.symbol AS canonical, a.ucid, c.id AS chain_id, c.name AS chain_name, ac.kind,
+      `SELECT ac.id::text AS contract_id, a.symbol AS canonical, a.ucid, c.id AS chain_id, c.name AS chain_name, ac.kind,
               COALESCE(ac.address, '') AS contract_address,
               (ac.status = 'ambiguous') AS ambiguous,
               CASE WHEN ac.verified_at IS NOT NULL THEN ac.decimals ELSE NULL END AS decimals,
-              dex.liquidity_usd::text AS liquidity_usd
+              dex.liquidity_usd::text AS liquidity_usd,
+              EXISTS (SELECT 1 FROM v3.asset_contract_source cs
+                      JOIN v3.data_source ds ON ds.id = cs.data_source_id
+                      WHERE cs.asset_contract_id = ac.id AND ds.code = 'binance-alpha') AS binance_alpha
        FROM v3.asset a
        JOIN v3.asset_contract ac ON ac.asset_id = a.id
        JOIN v3.chain c ON c.id = ac.chain_id
@@ -60,31 +76,65 @@ export async function loadBatchContext(selectionId: string): Promise<BatchContex
        WHERE a.symbol = ANY($1::text[])`,
       [canonicals],
     );
-  return buildBatchContext(selectionId, checklist, contracts.rows);
+  return contracts.rows;
 }
 
 /** Shared export/checklist assembly, with an injectable transport for regression tests. */
 export async function buildBatchContext(
   selectionId: string, checklist: Checklist, records: ContractSql[], fetchImpl: typeof fetch = fetch,
+  options: { evidence?: IdentityEvidence[]; budgetMs?: number } = {},
 ): Promise<BatchContext> {
   const canonicals = [...new Set(checklist.rows.map(row => row.canonical))];
   const contracts = { rows: records };
   const checks = checklistIndex(checklist.rows);
   const identities = new Map<string, AssetIdentity>();
+  const verifiedIdentities: IdentityEvidence[] = [];
+  const saved = new Map((options.evidence ?? []).map(row => [identityKey(row), row]));
   const png = new Map<number, Buffer>();
-  const deadline = Date.now() + 20_000;
-  const queue = [...contracts.rows];
-  await Promise.all(Array.from({ length: Math.min(6, queue.length) }, async () => {
+  const deadline = Date.now() + (options.budgetMs ?? 20_000);
+  const resolveIdentity = createAssetIdentityResolver(fetchImpl, deadline);
+  const bySymbol = new Map<string, ContractSql[]>();
+  for (const row of records) {
+    const group = bySymbol.get(row.canonical) ?? [];
+    group.push(row);
+    bySymbol.set(row.canonical, group);
+  }
+  const queue = [...bySymbol.values()];
+  const artwork = new Map<number, Promise<Buffer>>();
+  await Promise.all(Array.from({ length: Math.min(12, queue.length) }, async () => {
     while (queue.length && Date.now() < deadline) {
-      const row = queue.shift()!;
-      if (row.kind === "native" || !row.contract_address) continue;
-      const identity = await resolveAssetIdentity({
-        symbol: row.canonical, chain: row.chain_id, address: row.contract_address, ucid: row.ucid,
-      }, fetchImpl, deadline);
-      if (!identity) continue;
-      identities.set(pairKey(row.canonical, row.chain_id, row.contract_address), identity);
-      try { png.set(identity.ucid, await verifiedIdentityLogo(identity, fetchImpl, deadline)); }
-      catch { /* Fail closed: don't export an old ticker-matched PNG or SVG. */ }
+      const group = queue.shift()!;
+      const anchors = group.filter(row => row.binance_alpha || reviewedAsset(row.canonical, row.chain_id, row.contract_address));
+      const verify = async (row: ContractSql, expected?: number) => {
+        if (row.kind === "native" || !row.contract_address) return;
+        const input = { symbol: row.canonical, chain: row.chain_id, address: row.contract_address,
+          ucid: expected ?? row.ucid, discover: expected === undefined };
+        const cached = saved.get(identityKey(input));
+        const identity = !reviewedAsset(input.symbol, input.chain, input.address) && cached && validIdentityEvidence(cached, input) && (expected === undefined || expected === cached.ucid)
+          ? cached : await resolveIdentity(input);
+        if (identity) {
+          identities.set(pairKey(row.canonical, row.chain_id, row.contract_address), identity);
+          verifiedIdentities.push({ ...identity, verifiedAt: identity === cached ? cached.verifiedAt : new Date().toISOString() });
+        }
+      };
+      await Promise.all(anchors.map(row => verify(row)));
+      const anchorIds = new Set(anchors.map(row => identities.get(pairKey(row.canonical, row.chain_id, row.contract_address))?.ucid).filter((id): id is number => id != null));
+      const expected = anchorIds.size === 1 ? [...anchorIds][0] : undefined;
+      await Promise.all(group.filter(row => !anchors.includes(row)).map(row => verify(row, expected)));
+      // Unrelated ticker matches must not override a Binance/reviewed contract identity.
+      if (anchorIds.size) {
+        for (const row of group) {
+          const key = pairKey(row.canonical, row.chain_id, row.contract_address), identity = identities.get(key);
+          if (identity && !anchorIds.has(identity.ucid)) identities.delete(key);
+        }
+      }
+      const verified = group.map(row => identities.get(pairKey(row.canonical, row.chain_id, row.contract_address))).filter((value): value is AssetIdentity => !!value);
+      for (const identity of verified) {
+        let pending = artwork.get(identity.ucid);
+        if (!pending) { pending = verifiedIdentityLogo(identity, fetchImpl, deadline); artwork.set(identity.ucid, pending); }
+        try { png.set(identity.ucid, await pending); }
+        catch { /* Fail closed: don't export an old ticker-matched PNG or SVG. */ }
+      }
     }
   }));
   const identitiesBySymbol = new Map<string, Map<number, AssetIdentity>>();
@@ -94,6 +144,17 @@ export async function buildBatchContext(
     identitiesBySymbol.set(identity.symbol, byId);
   }
   const grouped = new Map<string, BundleContract[]>();
+  const unresolvedOfficial = new Set([...bySymbol].filter(([, rows]) => {
+    const official = rows.filter(row => row.binance_alpha);
+    return official.length > 0 && official.some(row => !identities.has(pairKey(row.canonical, row.chain_id, row.contract_address)));
+  }).map(([symbol]) => symbol));
+  const verifiedOnChain = new Map<string, Set<string>>();
+  for (const row of contracts.rows) {
+    if (!identities.has(pairKey(row.canonical, row.chain_id, row.contract_address))) continue;
+    const key = pairKey(row.canonical, row.chain_id, ""), addresses = verifiedOnChain.get(key) ?? new Set<string>();
+    addresses.add(assetAddressKey(row.contract_address));
+    verifiedOnChain.set(key, addresses);
+  }
   for (const row of contracts.rows) {
     const identity = identities.get(pairKey(row.canonical, row.chain_id, row.contract_address));
     const conflicting = (identitiesBySymbol.get(row.canonical)?.size ?? 0) > 1;
@@ -105,11 +166,14 @@ export async function buildBatchContext(
       chainName: row.chain_name,
       kind: row.kind,
       contractAddress: row.contract_address,
-      ambiguous: Boolean(row.ambiguous) || Boolean(check?.ambiguous),
+      ambiguous: identity && !conflicting && verifiedOnChain.get(pairKey(row.canonical, row.chain_id, ""))?.size === 1
+        ? false : Boolean(row.ambiguous) || Boolean(check?.ambiguous),
       decimals: row.decimals === null || row.decimals === undefined ? null : Number(row.decimals),
       liquidityUsd: Number.isFinite(liquidityParsed) ? liquidityParsed : null,
       rangoRoute: check?.checkedAt ? check.rangoRoute : "",
-      identityError: conflicting ? "Conflicting contract identities for this ticker" : identity ? "" : "CoinMarketCap identity not verified for this contract/network",
+      rangoError: check?.flags.split(";").find(flag => flag.startsWith("rango:"))?.slice(6),
+      identityError: unresolvedOfficial.has(row.canonical) ? "Binance Alpha contract identity is not fully verified"
+        : conflicting ? "Conflicting contract identities for this ticker" : identity ? "" : "CoinMarketCap identity not verified for this contract/network",
     };
     const list = grouped.get(row.canonical) ?? [];
     list.push(contract);
@@ -145,17 +209,23 @@ export async function buildBatchContext(
 
   const readiness = assessBatchReadiness(inputs);
   const checklistRows = checklist.rows.map(row => {
-    const identity = identities.get(pairKey(row.canonical, contracts.rows.find(c => c.chain_name === row.network)?.chain_id ?? row.network, row.contractAddress));
-    if (!identity) return row;
+    const record = contracts.rows.find(c => c.canonical === row.canonical && c.chain_name === row.network && assetAddressKey(c.contract_address) === assetAddressKey(row.contractAddress));
+    const identity = record ? identities.get(pairKey(row.canonical, record.chain_id, record.contract_address)) : undefined;
+    if (!identity) {
+      const updated = { ...row, flags: [...(row.flags ?? "").split(";").filter(Boolean), "identity_unverified"].join(";") };
+      return { ...updated, ...verdicts(updated) };
+    }
     const token = inputs.find(input => input.canonical === row.canonical);
     const generatedLabels = resolveFa({ canonical: row.canonical, onchainName: row.name ?? "",
       liveName: row.faName ?? "", liveSymbol: row.faSymbol ?? "", liveSource: row.faSource ?? "",
       liveEn: row.exchangeName ?? "", verifiedName: identity.name });
     const hasLogo = png.has(identity.ucid);
+    const resolvedContract = grouped.get(row.canonical)?.find(c => c.chainId === record?.chain_id && assetAddressKey(c.contractAddress) === assetAddressKey(row.contractAddress));
     const flagParts = (row.flags ?? "").split(";").filter(Boolean).filter(flag =>
-      !["logo_missing", "logo_unchecked", "logo_ambiguous", "fa_missing"].includes(flag));
+      !["logo_missing", "logo_unchecked", "logo_ambiguous", "fa_missing"].includes(flag) &&
+      !(flag === "ambiguous_contract" && resolvedContract?.ambiguous === false));
     if (!hasLogo) flagParts.push("logo_missing");
-    const updated = { ...row, exchangeName: identity.name,
+    const updated = { ...row, ambiguous: resolvedContract?.ambiguous ?? row.ambiguous, exchangeName: identity.name,
       faName: identity.faName ?? token?.faName ?? row.faName,
       faSymbol: identity.faSymbol ?? token?.faSymbol ?? row.faSymbol,
       faSource: identity.faName ? "reviewed" : generatedLabels.faSource,
@@ -167,5 +237,5 @@ export async function buildBatchContext(
     if (!updated.faName) updated.flags = [...flagParts, "fa_missing"].join(";");
     return { ...updated, ...verdicts(updated) };
   });
-  return { selectionId, name: checklist.name, inputs, readiness, checklistRows };
+  return { selectionId, name: checklist.name, inputs, readiness, checklistRows, verifiedIdentities };
 }

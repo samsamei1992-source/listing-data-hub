@@ -230,7 +230,7 @@ function BatchReadinessPanel({ readiness }: { readiness: BatchReadiness | null }
         <span className="text-muted-foreground">, {readiness.notReadyCount.toLocaleString("en-US")} not ready</span>
       </p>
       <p className="text-sm text-muted-foreground">
-        Export requires a confirmed Rango route on the selected network. Each token uses its most liquid eligible network. ucid comes from CoinMarketCap backfill; quote is the native coin per chain.
+        Export requires a confirmed Rango route on the selected network. Each token uses its most liquid eligible network. Identity and artwork are verified for the exact contract; quote is the native coin per chain.
       </p>
       {readiness.tokens.some((token) => token.ready && token.picked) ? (
         <ul className="grid gap-2 text-sm" data-testid="batch-ready">

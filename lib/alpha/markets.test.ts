@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test, { beforeEach, afterEach } from "node:test";
-import { fetchRangoBook, quoteRango, type RangoToken } from "./markets";
+import { checkRangoContract, fetchRangoBook, quoteRango, rangoRetryAfter, type RangoToken } from "./markets";
 
 const from: RangoToken = { blockchain: "ETH", symbol: "TOKEN", address: "0x123" };
 const to: RangoToken = { blockchain: "ETH", symbol: "USDT", address: "0x456" };
@@ -13,6 +13,20 @@ afterEach(() => {
 function routeResponse() {
   return { from, to, results: [{ resultType: "OK", outputAmount: "0.5", swaps: [{ from, to }] }], error: null };
 }
+
+test("a newly listed exact contract can confirm a route before Rango's catalog includes it", async t => {
+  t.mock.method(globalThis, "fetch", async (_input: unknown, init: RequestInit) => {
+    const body = JSON.parse(String(init.body));
+    assert.equal(body.from.address, "0xnew");
+    assert.equal(body.to.address, "0xdac17f958d2ee523a2206206994597c13d831ec7");
+    return Response.json({ from: body.from, to: body.to, results: [{ resultType: "OK", outputAmount: "1", swaps: [{ from: body.from, to: body.to }] }] });
+  });
+  const reading = await checkRangoContract("Ethereum", "0xnew", "NEW", { error: "", tokens: [
+    { blockchain: "ETH", address: "0xdac17f958d2ee523a2206206994597c13d831ec7", symbol: "USDT" },
+  ] });
+  assert.equal(reading.route, "yes");
+  assert.equal(reading.supported, "yes");
+});
 
 test("compact metadata decodes chain, symbol and native/contract addresses", async (t) => {
   t.mock.method(globalThis, "fetch", async (input: string | URL) => {
@@ -66,6 +80,24 @@ test("Rango distinguishes confirmed no-route from API errors and rate limits", a
   assert.equal((await quoteRango(from, to)).route, "");
   response = Response.json({ from, to, results: [], processingLimitReached: true });
   assert.equal((await quoteRango(from, to)).route, "");
+});
+
+test("Rango preserves Retry-After without treating throttling as a missing route", async t => {
+  t.mock.method(globalThis, "fetch", async () => new Response("slow down", { status: 429, headers: { "Retry-After": "7" } }));
+  const result = await quoteRango(from, to);
+  assert.equal(result.route, "");
+  assert.match(result.error, /429/);
+  assert.equal(result.retryAfterMs, 7000);
+});
+
+test("Rango retry timing accepts seconds and HTTP dates", () => {
+  const now = Date.parse("2026-11-16T01:00:00Z");
+  assert.equal(rangoRetryAfter("2.5", now), 2500);
+  assert.equal(rangoRetryAfter("Mon, 16 Nov 2026 01:01:00 GMT", now), 60000);
+  assert.equal(rangoRetryAfter("Mon, 16 Nov 2026 00:59:00 GMT", now), 0);
+  assert.equal(rangoRetryAfter(null, now), undefined);
+  assert.equal(rangoRetryAfter("-1", now), undefined);
+  assert.equal(rangoRetryAfter("invalid", now), undefined);
 });
 
 test("malformed, wrong-token and chain-hopping responses never confirm eligibility", async (t) => {

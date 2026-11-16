@@ -8,10 +8,9 @@ import { chainProfile, CHECK_BATCH, CHECK_BUDGET_MS, CATALOG_MS, STALE_MS } from
 import { nameKey, readNames } from "./identity";
 import {
   fetchRangoBook,
-  findRangoToken,
+  checkRangoContract,
   pause,
   quoteKyber,
-  quoteRango,
   readDexscreener,
   tidySourceError,
   type RangoToken,
@@ -175,7 +174,7 @@ function orphanToCheck(row: ContractRow, saved: SavedCheck): StoredCheck {
 
 async function loadSide(rows: ContractRow[]) {
   const side = await loadSideFromV3(rows);
-  const [recheck, orphans] = await Promise.all([readJsonMap("alpha_recheck_after"), readJsonMap("alpha_orphan_check")]);
+  const [recheck, orphans] = await Promise.all([readJsonMap("alpha_recheck_after", rows.map((row) => row.canonical)), readJsonMap("alpha_orphan_check", rows.map((row) => pairKey(row.canonical, row.chain, row.contractAddress)))]);
   const checks = new Map(side.checks.rows.map((row) => [pairKey(row.canonical, row.chain, row.contract_address), row]));
   for (const row of rows) {
     const key = pairKey(row.canonical, row.chain, row.contractAddress);
@@ -295,6 +294,15 @@ export async function loadChecklist(selectionId: string): Promise<Checklist | nu
   const selection = await getSelection(selectionId);
   if (!selection) return null;
   const contracts = await contractRows(selection.canonicals);
+  return checklistForContracts(selection, contracts);
+}
+
+/** Read-only audit entry point; selections need not be created just to inspect tokens. */
+export async function loadChecklistForTokens(canonicals: string[], name = "Binance Alpha audit"): Promise<Checklist> {
+  return checklistForContracts({ id: "", name, canonicals }, await contractRows(canonicals));
+}
+
+async function checklistForContracts(selection: NonNullable<Awaited<ReturnType<typeof getSelection>>>, contracts: ContractRow[]): Promise<Checklist> {
   const side = await loadSide(contracts);
   const rows = assemble(contracts, side);
   const catalogError = await metaValue("fa_catalog_error");
@@ -333,8 +341,15 @@ async function setMeta(key: string, value: string): Promise<void> {
   );
 }
 
-async function readJsonMap(key: string): Promise<Record<string, unknown>> {
-  const result = await getPool().query<{ value: unknown }>("SELECT value FROM v3.app_setting WHERE key = $1", [key]);
+async function readJsonMap(key: string, requestedKeys: string[]): Promise<Record<string, unknown>> {
+  if (!requestedKeys.length) return {};
+  const result = await getPool().query<{ value: unknown }>(
+    `SELECT COALESCE(jsonb_object_agg(wanted.key, setting.value -> wanted.key)
+              FILTER (WHERE setting.value ? wanted.key), '{}'::jsonb) AS value
+     FROM v3.app_setting setting CROSS JOIN unnest($2::text[]) AS wanted(key)
+     WHERE setting.key = $1 AND jsonb_typeof(setting.value) = 'object'`,
+    [key, [...new Set(requestedKeys)]],
+  );
   const value = result.rows[0]?.value;
   if (!value || typeof value !== "object" || Array.isArray(value)) return {};
   return value as Record<string, unknown>;
@@ -475,9 +490,16 @@ async function refreshCatalogs(deadline: number): Promise<void> {
   await setMeta("fa_catalog_error", errors.join(" | ").slice(0, 400));
 }
 
-async function loadRango(): Promise<RangoToken[]> {
+export async function loadRangoForContracts(rows: Pick<ContractRow, "chain" | "contractAddress">[]): Promise<RangoToken[]> {
+  const blockchains = [...new Set(rows.map((row) => chainProfile(row.chain)?.rango).filter((chain): chain is string => !!chain))];
+  if (!blockchains.length) return [];
+  const addresses = [...new Set([...rows.map((row) => row.contractAddress), ...rows.map(row => chainProfile(row.chain)?.usdt).filter((address): address is string => !!address)])];
   const result = await getPool().query<{ blockchain: string; address: string; symbol: string }>(
-    "SELECT blockchain, address, symbol FROM v3.rango_token",
+    `SELECT blockchain, address, symbol FROM v3.rango_token
+     WHERE blockchain = ANY($1::text[])
+       AND (address = ANY($2::text[]) OR address = '' OR upper(symbol) = 'USDT'
+            OR (left(address, 2) = '0x' AND lower(address) = ANY($3::text[])))`,
+    [blockchains, addresses, addresses.filter((address) => address.startsWith("0x")).map((address) => address.toLowerCase())],
   );
   return result.rows;
 }
@@ -506,23 +528,24 @@ async function saveRango(tokens: RangoToken[]): Promise<void> {
   }
 }
 
-async function refreshRango(deadline: number, force = false): Promise<{ tokens: RangoToken[]; error: string }> {
-  const age = await getPool().query<{ at: Date | null }>("SELECT MAX(fetched_at) AS at FROM v3.rango_token");
+async function refreshRango(rows: ContractRow[], deadline: number, force = false): Promise<{ tokens: RangoToken[]; available: boolean; error: string }> {
+  const age = await getPool().query<{ at: Date | null; available: boolean }>("SELECT MAX(fetched_at) AS at, COUNT(*) > 0 AS available FROM v3.rango_token");
+  const available = age.rows[0]?.available ?? false;
   const at = age.rows[0]?.at?.getTime() ?? 0;
-  if (!force && at && Date.now() - at < STALE_MS) return { tokens: await loadRango(), error: "" };
+  if (!force && at && Date.now() - at < STALE_MS) return { tokens: await loadRangoForContracts(rows), available, error: "" };
   const recent = await metaValue("rango_meta_error");
   if (!force && recent?.value && Date.now() - recent.at < 10 * 60 * 1000) {
-    return { tokens: await loadRango(), error: recent.value };
+    return { tokens: await loadRangoForContracts(rows), available, error: recent.value };
   }
-  if (Date.now() > deadline - 8_000) return { tokens: await loadRango(), error: "skipped rango meta to stay inside the batch" };
+  if (Date.now() > deadline - 8_000) return { tokens: await loadRangoForContracts(rows), available, error: "skipped rango meta to stay inside the batch" };
   const book = await fetchRangoBook();
   if (book.tokens.length) {
     await saveRango(book.tokens);
     await setMeta("rango_meta_error", "");
-    return { tokens: book.tokens, error: "" };
+    return { tokens: await loadRangoForContracts(rows), available: true, error: "" };
   }
   await setMeta("rango_meta_error", book.error || "rango meta was empty");
-  return { tokens: await loadRango(), error: book.error || "rango meta was empty" };
+  return { tokens: await loadRangoForContracts(rows), available, error: book.error || "rango meta was empty" };
 }
 
 function finite(value: string): number | null {
@@ -625,6 +648,36 @@ async function insertDex(
       code,
     ],
   );
+}
+
+async function saveProviderReading(contractId: string, code: string, reading: Parameters<typeof insertDex>[4]): Promise<void> {
+  const client = await getPool().connect();
+  try {
+    await client.query("BEGIN");
+    const run = await client.query<{ id: string }>(
+      `INSERT INTO v3.run (job, status, started_at, finished_at) VALUES ('dex_checks', $1::v3.run_status, NOW(), NOW()) RETURNING id::text`,
+      [reading.error ? "partial" : "ok"],
+    );
+    await insertDex(client, contractId, run.rows[0]!.id, code, reading);
+    await client.query("COMMIT");
+  } catch (error) { await client.query("ROLLBACK"); throw error; }
+  finally { client.release(); }
+}
+
+const EMPTY_READING = { hasMarket: null, routeFound: null, impact: null, pairCount: null, liquidity: null,
+  volume: null, topUrl: null, topDex: null, dexNames: null, createdAt: null, capped: false, error: null };
+
+export async function saveRangoReading(contractId: string, reading: { supported: string; route: string; error: string }): Promise<void> {
+  await saveProviderReading(contractId, "rango", { ...EMPTY_READING,
+    hasMarket: yesNoFlag(reading.supported), routeFound: yesNoFlag(reading.route), error: reading.error || null });
+}
+
+export async function saveDexscreenerReading(contractId: string, reading: Awaited<ReturnType<typeof readDexscreener>>): Promise<void> {
+  const pairs = finite(reading.pairs);
+  await saveProviderReading(contractId, "dexscreener", { ...EMPTY_READING,
+    hasMarket: pairs == null ? null : pairs > 0, pairCount: pairs, liquidity: nonNegative(reading.liquidity),
+    volume: nonNegative(reading.volume), topUrl: reading.topUrl || null, topDex: reading.topDex || null,
+    createdAt: createdAt(reading.created), capped: reading.capped, error: reading.error || null });
 }
 
 async function saveCheck(row: ContractRow, saved: SavedCheck): Promise<void> {
@@ -750,15 +803,15 @@ export async function runChecklistBatch(selectionId: string, reset: boolean): Pr
     await mergeJsonMap("alpha_recheck_after", patch);
   }
   await refreshCatalogs(deadline);
-  const rango = await refreshRango(deadline, reset);
-  const current = await loadChecklist(selectionId);
-  if (!current) return null;
   const contracts = await contractRows(selection.canonicals);
+  const current = await checklistForContracts(selection, contracts);
   const byKey = new Map(current.rows.map((row) => [pairKey(row.canonical, row.network, row.contractAddress), row]));
   const todo = contracts.filter((row) => stale(byKey.get(pairKey(row.canonical, row.chain, row.contractAddress))?.checkedAt ?? "")).slice(0, CHECK_BATCH);
   if (!todo.length || Date.now() > deadline - 5_000) {
     return { ...current, checkedNow: 0 };
   }
+  // Skip Rango catalog reads and refreshes when there are no pending contracts.
+  const rango = await refreshRango(todo, deadline, reset);
   try {
     await ensureDecimals(
       todo.map((row) => ({ chain: row.chain, contractAddress: row.contractAddress })),
@@ -792,40 +845,21 @@ export async function runChecklistBatch(selectionId: string, reset: boolean): Pr
        LIMIT 1`,
       [row.chain, row.contractAddress],
     );
-    const profile = chainProfile(row.chain);
     let rangoSupported = "";
     let rangoRoute = "";
     let rangoError = "";
     if (!row.contractAddress && !row.chain) {
       rangoError = "no contract";
-    } else if (!profile?.rango) {
-      rangoError = "no rango blockchain id for this chain";
-    } else if (!rango.tokens.length) {
+    } else if (!rango.available) {
       rangoError = tidySourceError(rango.error || "rango meta has no tokens");
     } else {
-      const token = findRangoToken(rango.tokens, profile.rango, row.contractAddress);
-      if (!token) {
-        rangoSupported = rango.error ? "" : "no";
-        rangoRoute = "";
-        rangoError = rango.error;
-      } else {
-        rangoSupported = "yes";
-        const usdt = rango.tokens.find((item) => item.blockchain === profile.rango && item.symbol.toUpperCase() === "USDT" && item.address);
-        const native = rango.tokens.find((item) => item.blockchain === profile.rango && !item.address);
-        const destination =
-          usdt && !sameToken(token, usdt) ? usdt : native && !sameToken(token, native) ? native : null;
-        if (!destination) {
-          rangoRoute = "";
-          rangoError = "rango meta has no USDT or native on this chain";
-        } else if (Date.now() < deadline - 4_000) {
-          const quoted = await quoteRango(token, destination);
-          rangoRoute = quoted.route;
-          rangoError = quoted.error;
-          await pause(200);
-        } else {
-          rangoError = "skipped rango quote to stay inside the batch";
-        }
-      }
+      if (Date.now() < deadline - 4_000) {
+        const quoted = await checkRangoContract(row.chain, row.contractAddress, row.canonical, rango);
+        rangoSupported = quoted.supported;
+        rangoRoute = quoted.route;
+        rangoError = quoted.error;
+        await pause(200);
+      } else rangoError = "skipped rango quote to stay inside the batch";
     }
     const kyber = await quoteKyber(row.chain, row.contractAddress, decimal.rows[0]?.decimals ?? null, deadline);
     const screen = dex.get(pairKey(row.canonical, row.chain, row.contractAddress));
@@ -853,13 +887,10 @@ export async function runChecklistBatch(selectionId: string, reset: boolean): Pr
     });
     checkedNow += 1;
   }
-  const done = await loadChecklist(selectionId);
-  return done ? { ...done, checkedNow } : null;
-}
-
-function sameToken(left: RangoToken, right: RangoToken): boolean {
-  if (left.address || right.address) {
-    return left.address.toLowerCase() === right.address.toLowerCase();
-  }
-  return left.symbol.toUpperCase() === right.symbol.toUpperCase();
+  // Only this small batch can have changed. Keep the other checklist rows
+  // from this request instead of downloading the full selection again.
+  const refreshed = assemble(todo, await loadSide(todo));
+  const refreshedByKey = new Map(refreshed.map((row) => [pairKey(row.canonical, row.network, row.contractAddress), row]));
+  const rows = current.rows.map((row) => refreshedByKey.get(pairKey(row.canonical, row.network, row.contractAddress)) ?? row);
+  return { ...current, rows, pending: pendingCount(rows), checkedNow };
 }

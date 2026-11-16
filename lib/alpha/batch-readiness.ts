@@ -18,7 +18,7 @@ export const REASON = {
   rangoRouteRequired: "Rango route not confirmed on this network",
 } as const;
 
-export type RowReason = { chainId: string; network: string; reasons: string[] };
+export type RowReason = { chainId: string; network: string; contractAddress?: string; reasons: string[] };
 
 export type PickedNetwork = {
   chainId: string;
@@ -62,11 +62,12 @@ function tokenLevelReasons(token: BundleTokenInput): string[] {
   const symbol = token.canonical.trim();
   const stem = symbol.toLowerCase();
   const reasons: string[] = [];
+  const conflictingIdentity = token.contracts.some(row => row.identityError === "Conflicting contract identities for this ticker");
   if (!SYMBOL_RE.test(stem)) reasons.push(REASON.invalidSymbol);
   if (!token.faName.trim()) reasons.push(REASON.missingPersian);
   if (!token.faSymbol.trim()) reasons.push(REASON.missingPersianSymbol);
-  if (token.ucid === null || !Number.isInteger(token.ucid) || token.ucid <= 0) reasons.push(REASON.missingUcid);
-  if (!token.png) reasons.push(REASON.missingLogo);
+  if (!conflictingIdentity && (token.ucid === null || !Number.isInteger(token.ucid) || token.ucid <= 0)) reasons.push(REASON.missingUcid);
+  if (!conflictingIdentity && !token.png) reasons.push(REASON.missingLogo);
   return reasons;
 }
 
@@ -84,7 +85,7 @@ function chainRowReasons(tokenReasons: string[], row: BundleContract, chainAmbig
   }
   if (row.ambiguous) placeReasons.push(REASON.ambiguousChain);
   if (!nativeQuoteForChain(row.chainId)) placeReasons.push(REASON.noNativeQuote);
-  if (row.rangoRoute !== "yes") placeReasons.push(REASON.rangoRouteRequired);
+  if (row.rangoRoute !== "yes") placeReasons.push(row.rangoError ? `${REASON.rangoRouteRequired}: ${row.rangoError}` : REASON.rangoRouteRequired);
   return placeReasons;
 }
 
@@ -118,7 +119,10 @@ function assessToken(token: BundleTokenInput): TokenReadiness {
     return { canonical: symbol, ready: false, rows };
   }
 
-  const byChain = contractsOnChain(contractRows);
+  // A rejected same-ticker contract is evidence to display, not an eligible competitor.
+  const rejected = contractRows.filter(row => row.identityError);
+  for (const row of rejected) rows.push({ chainId: row.chainId, network: row.chainId, contractAddress: row.contractAddress, reasons: chainRowReasons(tokenReasons, row, false) });
+  const byChain = contractsOnChain(contractRows.filter(row => !row.identityError));
   const liquidCandidates: Array<{ row: BundleContract; liquidityUsd: number }> = [];
   let structuralCount = 0;
 
@@ -126,14 +130,14 @@ function assessToken(token: BundleTokenInput): TokenReadiness {
     const chainAmbiguous = group.length > 1;
     if (chainAmbiguous) {
       for (const row of group) {
-        rows.push({ chainId, network: row.chainId, reasons: chainRowReasons(tokenReasons, row, true) });
+        rows.push({ chainId, network: row.chainId, contractAddress: row.contractAddress, reasons: chainRowReasons(tokenReasons, row, true) });
       }
       continue;
     }
     const row = group[0]!;
     const placeReasons = chainRowReasons(tokenReasons, row, false);
     if (!isStructuralCandidate(tokenReasons, row, false)) {
-      rows.push({ chainId, network: row.chainId, reasons: placeReasons });
+      rows.push({ chainId, network: row.chainId, contractAddress: row.contractAddress, reasons: placeReasons });
       continue;
     }
     structuralCount += 1;

@@ -21,6 +21,7 @@ export type BundleContract = {
   liquidityUsd?: number | null;
   /** Confirmed Rango route for this exact contract/network. Empty or absent is unknown. */
   rangoRoute?: string;
+  rangoError?: string;
   identityError?: string;
 };
 

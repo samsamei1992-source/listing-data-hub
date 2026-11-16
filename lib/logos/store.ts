@@ -8,8 +8,9 @@ import type { ManifestRow } from "./manifest";
 import { resolveLogo, type ResolvedLogo } from "./sources";
 
 import { FETCH_BATCH, PAYLOAD_LIMIT } from "./limits";
-import { reviewedAsset } from "../alpha/reviewed-assets";
-import { identityLogoUrl, resolveAssetIdentity, verifiedIdentityLogo } from "../alpha/asset-identity";
+import { assetAddressKey, normalizedAssetChain, reviewedAsset } from "../alpha/reviewed-assets";
+import { createAssetIdentityResolver, identityLogoUrl, resolveAssetIdentity, verifiedIdentityLogo, type AssetIdentity } from "../alpha/asset-identity";
+import { identityKey, loadIdentityEvidence, saveIdentityEvidence, type IdentityEvidence } from "../alpha/identity-store";
 
 export type Selection = {
   id: string;
@@ -133,9 +134,13 @@ async function contractsFor(canonicals: string[]): Promise<Map<string, LogoContr
     chain: string;
     contract_address: string;
     ambiguous: boolean;
+    ucid: number | null;
+    binance_alpha: boolean;
   }>(
     `SELECT a.symbol AS canonical, c.name AS chain, COALESCE(ac.address, '') AS contract_address,
-            (ac.status = 'ambiguous') AS ambiguous
+            (ac.status = 'ambiguous') AS ambiguous, a.ucid,
+            EXISTS (SELECT 1 FROM v3.asset_contract_source cs JOIN v3.data_source ds ON ds.id = cs.data_source_id
+                    WHERE cs.asset_contract_id = ac.id AND ds.code = 'binance-alpha') AS binance_alpha
      FROM v3.asset_contract ac
      JOIN v3.asset a ON a.id = ac.asset_id
      JOIN v3.chain c ON c.id = ac.chain_id
@@ -148,6 +153,8 @@ async function contractsFor(canonicals: string[]): Promise<Map<string, LogoContr
       chain: row.chain,
       contractAddress: row.contract_address,
       ambiguous: row.ambiguous,
+      ucid: row.ucid,
+      binanceAlpha: row.binance_alpha,
     });
     map.set(row.canonical, list);
   }
@@ -158,6 +165,40 @@ export type LogoStatus = Omit<ManifestRow, "status"> & {
   canonical: string;
   status: ManifestRow["status"] | "unchecked";
 };
+
+export function verifiedLogoIdentity(canonical: string, contracts: LogoContract[], evidence: IdentityEvidence[]): AssetIdentity | null {
+  const saved = new Map(evidence.map(row => [identityKey(row), row]));
+  const preferred = contracts.filter(row => row.binanceAlpha || reviewedAsset(canonical, row.chain, row.contractAddress));
+  const rows = preferred.length ? preferred : contracts;
+  const identities: Array<AssetIdentity | undefined> = rows.map(row => {
+    const reviewed = reviewedAsset(canonical, row.chain, row.contractAddress);
+    return reviewed ? { ...reviewed, sourceUrl: `https://api.coinmarketcap.com/data-api/v3/cryptocurrency/detail?id=${reviewed.ucid}` }
+      : saved.get(identityKey({ symbol: canonical, chain: row.chain, address: row.contractAddress }));
+  });
+  if (preferred.length && identities.some(row => !row)) return null;
+  const unique = new Map(identities.filter((row): row is AssetIdentity => !!row).map(row => [row.ucid, row]));
+  if (unique.size !== 1) return null;
+  const identity = [...unique.values()][0]!;
+  const contract = contracts.find(row => normalizedAssetChain(row.chain) === normalizedAssetChain(identity.chain) && assetAddressKey(row.contractAddress) === assetAddressKey(identity.address));
+  return { ...identity, chain: contract?.chain ?? identity.chain };
+}
+
+async function resolveLogoIdentity(canonical: string, contracts: LogoContract[], deadline: number): Promise<AssetIdentity | null> {
+  const inputs = contracts.map(row => ({ symbol: canonical, chain: row.chain, address: row.contractAddress }));
+  const evidence = await loadIdentityEvidence(inputs);
+  const existing = verifiedLogoIdentity(canonical, contracts, evidence);
+  if (existing) return existing;
+  const preferred = contracts.filter(row => row.binanceAlpha || reviewedAsset(canonical, row.chain, row.contractAddress));
+  const resolve = createAssetIdentityResolver(fetch, deadline);
+  const fresh: IdentityEvidence[] = [];
+  for (const row of preferred.length ? preferred : contracts) {
+    if (!row.contractAddress || Date.now() >= deadline) continue;
+    const identity = await resolve({ symbol: canonical, chain: row.chain, address: row.contractAddress, ucid: row.ucid ?? null });
+    if (identity) fresh.push({ ...identity, verifiedAt: new Date().toISOString() });
+  }
+  await saveIdentityEvidence(fresh);
+  return verifiedLogoIdentity(canonical, contracts, [...evidence, ...fresh]);
+}
 
 function statusFromResolved(row: ResolvedLogo): LogoStatus {
   return {
@@ -208,7 +249,15 @@ export async function logoStatus(canonicals: string[]): Promise<LogoStatus[]> {
   const contracts = await contractsFor(tokens);
   const cached = await storedLogoRows(tokens);
   const byCanonical = new Map(cached.rows.map((row) => [row.canonical, row]));
+  const evidence = await loadIdentityEvidence([...contracts].flatMap(([symbol, rows]) => rows.map(row => ({ symbol, chain: row.chain, address: row.contractAddress }))));
   const rows: LogoStatus[] = tokens.map((canonical): LogoStatus => {
+    const identity = verifiedLogoIdentity(canonical, contracts.get(canonical) ?? [], evidence);
+    if (identity) {
+      const current = byCanonical.get(canonical);
+      const found = current?.has_png && current.source_url === identityLogoUrl(identity);
+      return { canonical, symbol: canonical.toLowerCase(), name: identity.name, pngPath: found ? `crypto/${canonical.toLowerCase()}.png` : "",
+        svgPath: "", sourceUrl: identityLogoUrl(identity), status: found ? "found" : "unchecked", contractAddress: identity.address, chain: identity.chain, decimals: "" };
+    }
     const choice = chooseContracts(contracts.get(canonical) ?? []);
     const cdn = lookupCdn(canonical);
     if (choice.ambiguous) {
@@ -312,7 +361,13 @@ export async function fetchLogos(canonicals: string[]): Promise<{ results: LogoS
       if (!canonical) return;
       let resolved: Awaited<ReturnType<typeof resolveLogo>>;
       try {
-        resolved = await resolveLogo(canonical, contracts.get(canonical) ?? [], deadline, undefined, ucids.get(canonical) ?? null);
+        const identity = await resolveLogoIdentity(canonical, contracts.get(canonical) ?? [], deadline);
+        if (!identity && contracts.get(canonical)?.some(row => row.binanceAlpha)) { pending.push(canonical); continue; }
+        resolved = identity ? { canonical, symbol: canonical.toLowerCase(), name: identity.name,
+          status: "found", png: await verifiedIdentityLogo(identity, fetch, deadline), svg: null,
+          sourceUrl: identityLogoUrl(identity), chain: identity.chain, contractAddress: identity.address,
+          pngPath: `crypto/${canonical.toLowerCase()}.png`, svgPath: "", decimals: "" }
+          : await resolveLogo(canonical, contracts.get(canonical) ?? [], deadline, undefined, ucids.get(canonical) ?? null);
       } catch {
         pending.push(canonical);
         continue;
@@ -370,7 +425,7 @@ async function storedLogoRows(tokens: string[]): Promise<{ rows: StoredLogo[] }>
   );
 }
 
-async function saveResolvedLogo(resolved: {
+export async function saveResolvedLogo(resolved: {
   canonical: string;
   status: string;
   png: Buffer | null;
@@ -450,7 +505,14 @@ async function saveResolvedLogo(resolved: {
 export async function logoAsset(canonical: string, part: "png" | "svg"): Promise<{ body: Buffer; type: string } | null> {
   const token = cleanCanonicals([canonical])[0];
   if (!token) return null;
-  const contracts = chooseContracts((await contractsFor([token])).get(token) ?? []);
+  const candidates = (await contractsFor([token])).get(token) ?? [];
+  const identity = await resolveLogoIdentity(token, candidates, Date.now() + 15_000);
+  if (identity) {
+    if (part === "svg") return null;
+    return { body: await verifiedIdentityLogo(identity), type: "image/png" };
+  }
+  if (candidates.some(row => row.binanceAlpha)) return null;
+  const contracts = chooseContracts(candidates);
   if (contracts.ambiguous) return null;
   const reviewed = contracts.contracts.map(row => reviewedAsset(token, row.chain, row.address)).find(Boolean);
   if (reviewed && !contracts.ambiguous) {

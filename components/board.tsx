@@ -47,7 +47,7 @@ import {
   type SortKey,
 } from "@/lib/filter";
 import { formatDate, formatRate } from "@/lib/format";
-import { momentumRatio, scoreForRow } from "@/lib/listing-score";
+import { scoreForRow } from "@/lib/listing-score";
 import type { BoardSeries } from "@/lib/board-series";
 import type { BoardResponse } from "@/lib/types";
 
@@ -172,21 +172,29 @@ export function Board() {
     return () => controller.abort();
   }, [attempt]);
 
+  const chartTokensKey = [...visibleTokens].sort().join(",");
   useEffect(() => {
+    if (!chartTokensKey) return;
     const controller = new AbortController();
-    fetch("/api/board/series", { signal: controller.signal })
-      .then(async (response) => {
-        const body = await response.json();
-        if (!response.ok) throw new Error(body.error || "History did not load");
-        return body as BoardSeries;
-      })
-      .then((body) => setSeries(body))
+    const tokens = chartTokensKey.split(",");
+    const chunks = Array.from({ length: Math.ceil(tokens.length / 100) }, (_, index) => tokens.slice(index * 100, (index + 1) * 100));
+    Promise.all(chunks.map(async (chunk) => {
+      const params = new URLSearchParams({ tokens: chunk.join(",") });
+      const response = await fetch(`/api/board/series?${params}`, { signal: controller.signal });
+      const body = await response.json();
+      if (!response.ok) throw new Error(body.error || "History did not load");
+      return body as BoardSeries;
+    }))
+      .then((results) => setSeries({
+        days: results.find((result) => result.days.length)?.days ?? [],
+        volumes: Object.assign({}, ...results.map((result) => result.volumes)),
+      }))
       .catch(() => {
         if (controller.signal.aborted) return;
         setSeries({ days: [], volumes: {} });
       });
     return () => controller.abort();
-  }, [attempt]);
+  }, [attempt, chartTokensKey]);
 
   useEffect(() => {
     const params = new URLSearchParams();
@@ -312,16 +320,15 @@ export function Board() {
   const filtered = useMemo(() => {
     const rows = matched.filter((token) => !junkHidden(junkKinds(token), shownJunk));
     if (sort === "score") {
-      const volumes = series?.volumes ?? {};
       return rows.sort((left, right) => {
         const delta =
-          scoreForRow(right, momentumRatio(volumes[right.token])).total -
-          scoreForRow(left, momentumRatio(volumes[left.token])).total;
+          scoreForRow(right, right.momentum ?? null).total -
+          scoreForRow(left, left.momentum ?? null).total;
         return delta || left.token.localeCompare(right.token);
       });
     }
     return rows.sort(compareTokens(sort, conditions));
-  }, [matched, shownJunk, sort, conditions, series]);
+  }, [matched, shownJunk, sort, conditions]);
 
   const chains = useMemo(() => {
     const names = new Set<string>();

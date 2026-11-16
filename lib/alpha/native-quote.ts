@@ -9,6 +9,9 @@ export const NATIVE_QUOTE_BY_CHAIN: Record<string, string> = {
   tron: "TRX",
   polygon: "POL",
   avalanche: "AVAX",
+  linea: "ETH",
+  sonic: "S",
+  hyperevm: "HYPE",
 };
 
 export function nativeQuoteForChain(chainId: string): string | null {

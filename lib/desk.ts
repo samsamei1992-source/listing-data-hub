@@ -1,3 +1,5 @@
+import { boardNetworksSql } from "./board-networks";
+import { loadBoardMomentum } from "./board-series";
 import { persianName } from "./board-view";
 import { cellKey } from "./columns";
 import { getPool } from "./db";
@@ -62,6 +64,7 @@ type Grouped = {
 };
 
 export async function loadBoard(canonical?: string): Promise<BoardResponse> {
+  const summary = !canonical;
   const pool = getPool();
   const client = await pool.connect();
   try {
@@ -84,11 +87,10 @@ export async function loadBoard(canonical?: string): Promise<BoardResponse> {
           JOIN v3.exchange e ON e.id = l.exchange_id
           JOIN v3.exchange_ticker t ON t.id = l.exchange_ticker_id
           JOIN v3.asset a ON a.id = t.asset_id
-          LEFT JOIN (
-            SELECT DISTINCT ON (listing_id) listing_id, volume_usd
-            FROM v3.listing_daily
-            ORDER BY listing_id, day DESC
-          ) d ON d.listing_id = l.id
+          LEFT JOIN LATERAL (
+            SELECT volume_usd FROM v3.listing_daily
+            WHERE listing_id = l.id ORDER BY day DESC LIMIT 1
+          ) d ON true
           WHERE l.status = 'active'
             ${canonical ? "AND a.symbol = $1" : ""}
           GROUP BY a.symbol, e.name, m.type
@@ -96,13 +98,18 @@ export async function loadBoard(canonical?: string): Promise<BoardResponse> {
       params,
     );
 
+    const symbols = [...new Set(grouped.rows.map((row) => row.token))];
     const asOfResult = await client.query<{ as_of: Date | string | null; instruments: string }>(`
       SELECT MAX(last_seen_on)::text AS as_of,
              COUNT(*) FILTER (WHERE status = 'active')::text AS instruments
       FROM v3.listing
     `);
-    const meta = await client.query<{ key: string; value: unknown }>(`SELECT key, value FROM v3.app_setting`);
-    const runResult = await client.query<{
+    // Other settings contain large checklist maps; the board only uses these rates.
+    const meta = canonical ? { rows: [] } : await client.query<{ key: string; value: unknown }>(
+      `SELECT key, value FROM v3.app_setting WHERE key = ANY($1::text[])`,
+      [["rial_per_usdt", "toman_per_usdt", "price_notes"]],
+    );
+    const runResult = canonical ? { rows: [] } : await client.query<{
       id: string;
       kind: string;
       finished_at: Date | null;
@@ -116,27 +123,17 @@ export async function loadBoard(canonical?: string): Promise<BoardResponse> {
       decimals: number | null;
       decimals_note: string;
     }>(
-      canonical
-        ? `SELECT a.symbol AS canonical, c.name AS chain, COALESCE(ac.address, '') AS contract_address,
-                  COALESCE(ds.code, '') AS source, (ac.status = 'ambiguous') AS ambiguous,
-                  ac.decimals, COALESCE(ac.status_note, '') AS decimals_note
-           FROM v3.asset_contract ac
-           JOIN v3.asset a ON a.id = ac.asset_id
-           JOIN v3.chain c ON c.id = ac.chain_id
-           LEFT JOIN v3.asset_contract_source acs ON acs.asset_contract_id = ac.id
-           LEFT JOIN v3.data_source ds ON ds.id = acs.data_source_id
-           WHERE a.symbol = $1
-           ORDER BY c.name, ds.code`
-        : `SELECT a.symbol AS canonical, c.name AS chain, COALESCE(ac.address, '') AS contract_address,
-                  COALESCE(ds.code, '') AS source, (ac.status = 'ambiguous') AS ambiguous,
-                  ac.decimals, COALESCE(ac.status_note, '') AS decimals_note
-           FROM v3.asset_contract ac
-           JOIN v3.asset a ON a.id = ac.asset_id
-           JOIN v3.chain c ON c.id = ac.chain_id
-           LEFT JOIN v3.asset_contract_source acs ON acs.asset_contract_id = ac.id
-           LEFT JOIN v3.data_source ds ON ds.id = acs.data_source_id
-           ORDER BY a.symbol, c.name, ds.code`,
-      params,
+      summary ? boardNetworksSql : `SELECT a.symbol AS canonical, c.name AS chain, COALESCE(ac.address, '') AS contract_address,
+              COALESCE(ds.code, '') AS source, (ac.status = 'ambiguous') AS ambiguous,
+              ac.decimals, COALESCE(ac.status_note, '') AS decimals_note
+       FROM v3.asset_contract ac
+       JOIN v3.asset a ON a.id = ac.asset_id
+       JOIN v3.chain c ON c.id = ac.chain_id
+       LEFT JOIN v3.asset_contract_source acs ON acs.asset_contract_id = ac.id
+       LEFT JOIN v3.data_source ds ON ds.id = acs.data_source_id
+       WHERE a.symbol = ANY($1::text[])
+       ORDER BY a.symbol, c.name, ds.code`,
+      summary ? [symbols, grouped.rows.filter((row) => row.exchange === "Binance" && row.market === "alpha").map((row) => row.token)] : [symbols],
     );
 
     const networks = new Map<string, TokenNetwork[]>();
@@ -154,8 +151,11 @@ export async function loadBoard(canonical?: string): Promise<BoardResponse> {
     }
 
     const metaMap = new Map(meta.rows.map((row) => [row.key, settingText(row.value)]));
-    const catalogRows = await client.query<{ canonical: string }>(
-      "SELECT canonical FROM v3.nobitex_content WHERE symbol <> 'rls'",
+    const catalogRows = await client.query<{ canonical: string | null }>(
+      `SELECT canonical FROM v3.nobitex_content WHERE symbol <> 'rls' AND canonical = ANY($1::text[])
+       UNION ALL
+       SELECT NULL::text WHERE EXISTS (SELECT 1 FROM v3.nobitex_content WHERE symbol <> 'rls')`,
+      [symbols],
     );
     const nobitexCatalog = catalogRows.rows.length ? new Set(catalogRows.rows.map((row) => row.canonical)) : null;
     const identity = await client.query<{
@@ -177,22 +177,24 @@ export async function loadBoard(canonical?: string): Promise<BoardResponse> {
         ORDER BY CASE origin WHEN 'manual' THEN 0 WHEN 'exchange' THEN 1 ELSE 2 END, exchange_id
         LIMIT 1
       ) fa ON true
-    `);
+      WHERE a.symbol = ANY($1::text[])
+    `, [symbols]);
     const logos = await client.query<{ symbol: string; png: boolean; svg: boolean }>(`
       SELECT a.symbol,
              bool_or(l.variant = 'png' AND l.logo_file_id IS NOT NULL) AS png,
              bool_or(l.variant = 'svg' AND l.logo_file_id IS NOT NULL) AS svg
       FROM v3.logo l
       JOIN v3.asset a ON a.id = l.asset_id
+      WHERE a.symbol = ANY($1::text[])
       GROUP BY a.symbol
-    `);
+    `, [symbols]);
     const convertOnly = await client.query<{ symbol: string }>(`
       SELECT DISTINCT upper(payload->>'canonical') AS symbol
       FROM v3.review_item
       WHERE status = 'open'
         AND kind = 'convert_only'
-        AND COALESCE(payload->>'canonical', '') <> ''
-    `);
+        AND upper(payload->>'canonical') = ANY($1::text[])
+    `, [symbols]);
     const identityBySymbol = new Map(identity.rows.map((row) => [row.symbol, row]));
     const logoBySymbol = new Map(logos.rows.map((row) => [row.symbol, row]));
     const convertOnlySymbols = new Set(convertOnly.rows.map((row) => row.symbol));
@@ -202,13 +204,14 @@ export async function loadBoard(canonical?: string): Promise<BoardResponse> {
       JOIN v3.exchange_ticker t ON t.id = l.exchange_ticker_id
       JOIN v3.asset a ON a.id = t.asset_id
       WHERE l.status = 'active' AND l.delist_announcement_id IS NOT NULL
+        AND a.symbol = ANY($1::text[])
       UNION
       SELECT DISTINCT a.symbol
       FROM v3.announcement an
       JOIN v3.announcement_asset aa ON aa.announcement_id = an.id
       JOIN v3.asset a ON a.id = aa.asset_id
-      WHERE an.category = 'delisting'
-    `);
+      WHERE an.category = 'delisting' AND a.symbol = ANY($1::text[])
+    `, [symbols]);
     const delistedSymbols = new Set(delistings.rows.map((row) => row.symbol));
     const liquidity = await client.query<{ symbol: string; liquidity: string | null }>(`
       SELECT a.symbol, MAX(latest.liquidity_usd)::text AS liquidity
@@ -221,19 +224,21 @@ export async function loadBoard(canonical?: string): Promise<BoardResponse> {
       ) latest
       JOIN v3.asset_contract ac ON ac.id = latest.asset_contract_id
       JOIN v3.asset a ON a.id = ac.asset_id
+      WHERE a.symbol = ANY($1::text[])
       GROUP BY a.symbol
-    `);
+    `, [symbols]);
     const reviews = await client.query<{ symbol: string }>(`
       SELECT DISTINCT upper(COALESCE(payload->>'canonical', payload->>'symbol')) AS symbol
       FROM v3.review_item
       WHERE status = 'open'
-        AND COALESCE(payload->>'canonical', payload->>'symbol', '') <> ''
-    `);
+        AND upper(COALESCE(payload->>'canonical', payload->>'symbol')) = ANY($1::text[])
+    `, [symbols]);
     const liquidityBySymbol = new Map(
       liquidity.rows.map((row) => [row.symbol, row.liquidity == null ? null : Number(row.liquidity)]),
     );
     const reviewSymbols = new Set(reviews.rows.map((row) => row.symbol));
 
+    const momentum = summary ? await loadBoardMomentum(symbols, client) : {};
     const tokens = new Map<string, TokenRow>();
     for (const row of grouped.rows) {
       let token = tokens.get(row.token);
@@ -248,7 +253,8 @@ export async function loadBoard(canonical?: string): Promise<BoardResponse> {
           totalVolumeUsd: 0,
           volumeKnown: false,
           cells: {},
-          networks: presentNetworks(networks.get(row.token) ?? []),
+          networks: summary ? (networks.get(row.token) ?? []) : presentNetworks(networks.get(row.token) ?? []),
+          ...(summary ? { momentum: momentum[row.token] ?? null } : {}),
           nobitexListed: nobitexCatalog ? nobitexCatalog.has(row.token) : null,
           name: about?.name ?? null,
           faName: persianName(about?.catalog_fa) ?? persianName(about?.fa_name),
