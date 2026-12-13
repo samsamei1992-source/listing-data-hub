@@ -1,5 +1,7 @@
 import { nativeQuoteForChain } from "./native-quote";
 import type { BundleContract, BundleTokenInput } from "./bundle";
+import { alphaNetworkSupported, rangoAssessmentReasons, worstImpact, totalQuoteFees, type RangoAssessment } from "./policy";
+import { compare, decimalText } from "./quote-math";
 
 export const REASON = {
   missingContract: "missing contract address",
@@ -16,6 +18,7 @@ export const REASON = {
   noLiquidityData: "no liquidity data, run checks",
   liquidityTie: "liquidity tie",
   rangoRouteRequired: "Rango route not confirmed on this network",
+  unsupportedAlphaNetwork: "network is not supported by Nobitex Alpha",
 } as const;
 
 export type RowReason = { chainId: string; network: string; contractAddress?: string; reasons: string[] };
@@ -26,6 +29,20 @@ export type PickedNetwork = {
   contractAddress: string;
   decimals: number;
   liquidityUsd: number;
+  volume24hUsd: number | null;
+  worstImpactPct: string;
+  rangoQuote: RangoAssessment;
+};
+
+export type NetworkOption = {
+  chainId: string;
+  chainName: string;
+  contractAddress: string;
+  liquidityUsd: number | null;
+  volume24hUsd: number | null;
+  rangoQuote: RangoAssessment | null;
+  eligible: boolean;
+  reasons: string[];
 };
 
 export type TokenReadiness = {
@@ -33,6 +50,7 @@ export type TokenReadiness = {
   ready: boolean;
   rows: RowReason[];
   picked?: PickedNetwork;
+  alternatives: NetworkOption[];
 };
 
 export type BatchReadiness = {
@@ -73,6 +91,7 @@ function tokenLevelReasons(token: BundleTokenInput): string[] {
 
 function chainRowReasons(tokenReasons: string[], row: BundleContract, chainAmbiguous: boolean): string[] {
   const placeReasons = [...tokenReasons];
+  if (!alphaNetworkSupported(row.chainId)) placeReasons.push(REASON.unsupportedAlphaNetwork);
   if (row.identityError) placeReasons.push(row.identityError);
   if (chainAmbiguous) {
     placeReasons.push(REASON.ambiguousChain);
@@ -86,11 +105,9 @@ function chainRowReasons(tokenReasons: string[], row: BundleContract, chainAmbig
   if (row.ambiguous) placeReasons.push(REASON.ambiguousChain);
   if (!nativeQuoteForChain(row.chainId)) placeReasons.push(REASON.noNativeQuote);
   if (row.rangoRoute !== "yes") placeReasons.push(row.rangoError ? `${REASON.rangoRouteRequired}: ${row.rangoError}` : REASON.rangoRouteRequired);
+  placeReasons.push(...rangoAssessmentReasons(row.chainId, row.contractAddress, row.rangoQuote));
+  if (row.liquidityUsd == null || !Number.isFinite(row.liquidityUsd) || row.liquidityUsd <= 0) placeReasons.push(REASON.noLiquidityData);
   return placeReasons;
-}
-
-function isStructuralCandidate(tokenReasons: string[], row: BundleContract, chainAmbiguous: boolean): boolean {
-  return chainRowReasons(tokenReasons, row, chainAmbiguous).length === tokenReasons.length;
 }
 
 /** Shared gate for the checklist summary and the batch ZIP export. */
@@ -112,35 +129,39 @@ function assessToken(token: BundleTokenInput): TokenReadiness {
   const symbol = token.canonical.trim();
   const tokenReasons = tokenLevelReasons(token);
   const rows: RowReason[] = [];
+  const alternatives: NetworkOption[] = [];
   const contractRows = token.contracts.filter((row) => !isNativeRow(row));
 
   if (!contractRows.length) {
     rows.push({ chainId: "", network: "", reasons: [...tokenReasons, REASON.missingContracts] });
-    return { canonical: symbol, ready: false, rows };
+    return { canonical: symbol, ready: false, rows, alternatives };
   }
 
   // A rejected same-ticker contract is evidence to display, not an eligible competitor.
   const rejected = contractRows.filter(row => row.identityError);
-  for (const row of rejected) rows.push({ chainId: row.chainId, network: row.chainId, contractAddress: row.contractAddress, reasons: chainRowReasons(tokenReasons, row, false) });
+  const recordOption = (row: BundleContract, reasons: string[]) => {
+    rows.push({ chainId: row.chainId, network: row.chainId, contractAddress: row.contractAddress, reasons });
+    alternatives.push({ chainId: row.chainId, chainName: row.chainName, contractAddress: row.contractAddress,
+      liquidityUsd: row.liquidityUsd != null && Number.isFinite(row.liquidityUsd) ? row.liquidityUsd : null,
+      volume24hUsd: row.volume24hUsd != null && Number.isFinite(row.volume24hUsd) ? row.volume24hUsd : null,
+      rangoQuote: row.rangoQuote ?? null, eligible: reasons.length === 0, reasons });
+  };
+  for (const row of rejected) recordOption(row, chainRowReasons(tokenReasons, row, false));
   const byChain = contractsOnChain(contractRows.filter(row => !row.identityError));
   const liquidCandidates: Array<{ row: BundleContract; liquidityUsd: number }> = [];
-  let structuralCount = 0;
 
-  for (const [chainId, group] of byChain) {
+  for (const group of byChain.values()) {
     const chainAmbiguous = group.length > 1;
     if (chainAmbiguous) {
       for (const row of group) {
-        rows.push({ chainId, network: row.chainId, contractAddress: row.contractAddress, reasons: chainRowReasons(tokenReasons, row, true) });
+        recordOption(row, chainRowReasons(tokenReasons, row, true));
       }
       continue;
     }
     const row = group[0]!;
     const placeReasons = chainRowReasons(tokenReasons, row, false);
-    if (!isStructuralCandidate(tokenReasons, row, false)) {
-      rows.push({ chainId, network: row.chainId, contractAddress: row.contractAddress, reasons: placeReasons });
-      continue;
-    }
-    structuralCount += 1;
+    recordOption(row, placeReasons);
+    if (placeReasons.length) continue;
     const liquidity = row.liquidityUsd;
     if (liquidity != null && Number.isFinite(liquidity)) {
       liquidCandidates.push({ row, liquidityUsd: liquidity });
@@ -149,35 +170,37 @@ function assessToken(token: BundleTokenInput): TokenReadiness {
 
   if (tokenReasons.length) {
     if (!rows.length) rows.push({ chainId: "", network: "", reasons: tokenReasons });
-    return { canonical: symbol, ready: false, rows };
+    return { canonical: symbol, ready: false, rows, alternatives };
   }
 
   if (liquidCandidates.length === 0) {
-    if (structuralCount > 0) {
-      rows.push({ chainId: "", network: "", reasons: [REASON.noLiquidityData] });
-      return { canonical: symbol, ready: false, rows };
-    }
-    return { canonical: symbol, ready: false, rows };
+    return { canonical: symbol, ready: false, rows, alternatives };
   }
 
-  const topLiquidity = Math.max(...liquidCandidates.map((row) => row.liquidityUsd));
-  const winners = liquidCandidates.filter((row) => row.liquidityUsd === topLiquidity);
-  if (winners.length > 1) {
-    rows.push({ chainId: "", network: "", reasons: [REASON.liquidityTie] });
-    return { canonical: symbol, ready: false, rows };
-  }
-
-  const pickedRow = winners[0]!.row;
+  liquidCandidates.sort((a, b) => {
+    const impact = compare(worstImpact(a.row.rangoQuote)!, worstImpact(b.row.rangoQuote)!);
+    if (impact) return impact;
+    if (a.liquidityUsd !== b.liquidityUsd) return b.liquidityUsd - a.liquidityUsd;
+    const aFees = totalQuoteFees(a.row.rangoQuote), bFees = totalQuoteFees(b.row.rangoQuote);
+    if (aFees !== null && bFees !== null && aFees !== bFees) return aFees - bFees;
+    const volume = (b.row.volume24hUsd ?? 0) - (a.row.volume24hUsd ?? 0);
+    return volume || a.row.chainId.localeCompare(b.row.chainId) || a.row.contractAddress.localeCompare(b.row.contractAddress);
+  });
+  const winner = liquidCandidates[0]!, pickedRow = winner.row;
   return {
     canonical: symbol,
     ready: true,
-    rows: [],
+    rows,
+    alternatives,
     picked: {
       chainId: pickedRow.chainId,
       chainName: pickedRow.chainName,
       contractAddress: pickedRow.contractAddress.trim(),
       decimals: pickedRow.decimals!,
-      liquidityUsd: winners[0]!.liquidityUsd,
+      liquidityUsd: winner.liquidityUsd,
+      volume24hUsd: pickedRow.volume24hUsd ?? null,
+      worstImpactPct: decimalText(worstImpact(pickedRow.rangoQuote)!),
+      rangoQuote: pickedRow.rangoQuote!,
     },
   };
 }
@@ -195,19 +218,16 @@ export function inputsForExport(inputs: BundleTokenInput[], readiness: BatchRead
     .filter((token) => pickedBySymbol.has(token.canonical))
     .map((token) => {
       const picked = pickedBySymbol.get(token.canonical)!;
+      const contract = token.contracts.find(row => row.chainId === picked.chainId && row.contractAddress.trim() === picked.contractAddress)!;
       return {
         ...token,
         contracts: [
           {
-            chainId: picked.chainId,
-            chainName: picked.chainName,
-            kind: "token" as const,
+            ...contract,
             contractAddress: picked.contractAddress,
             ambiguous: false,
             decimals: picked.decimals,
             liquidityUsd: picked.liquidityUsd,
-            rangoRoute: token.contracts.find((row) => row.chainId === picked.chainId && row.contractAddress.trim() === picked.contractAddress)?.rangoRoute,
-            identityError: token.contracts.find((row) => row.chainId === picked.chainId && row.contractAddress.trim() === picked.contractAddress)?.identityError,
           },
         ],
       };

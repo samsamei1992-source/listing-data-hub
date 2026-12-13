@@ -17,10 +17,12 @@ export type ChecklistRow = {
   logoStatus: string;
   rangoSupported: string;
   rangoRoute: string;
+  rangoQuote?: import("./policy").RangoAssessment | null;
   kyberRoute: string;
   kyberImpact1k: string;
   kyberDexes: string;
   dexscreenerPairs: string;
+  liquiditySource?: string;
   dexscreenerTopPairUrl: string;
   dexscreenerLiquidityUsd: string;
   dexscreenerVolume24hUsd: string;
@@ -45,5 +47,7 @@ export type Checklist = {
   total: number;
   catalogLoaded: boolean;
   catalogError: string;
+  retryAfterMs?: number;
+  retryReason?: string;
   batchReadiness?: import("./batch-readiness").BatchReadiness;
 };

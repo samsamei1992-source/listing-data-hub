@@ -11,6 +11,7 @@ import {
   checkRangoContract,
   pause,
   quoteKyber,
+  readLiquidity,
   readDexscreener,
   tidySourceError,
   type RangoToken,
@@ -28,6 +29,9 @@ import { ingestNobitexContent } from "../collector/nobitex-content";
 import { resolveFa, withReference } from "./fa-generate";
 import type { Checklist, ChecklistRow } from "./types";
 import { reviewedAsset } from "./reviewed-assets";
+import { needsChecklistCheck, retryableRangoError } from "./check-retry";
+import { acquireRangoLease, releaseRangoLease } from "./rango-retry";
+import { alphaNetworkSupported, readRangoAssessment, type RangoAssessment } from "./policy";
 
 const CHAIN_ORDER = [
   "Ethereum",
@@ -61,11 +65,14 @@ type SavedCheck = {
   rangoSupported: string;
   rangoRoute: string;
   rangoError: string;
+  rangoQuote?: RangoAssessment | null;
   kyberRoute: string;
   kyberImpact: string;
   kyberDexes: string;
   kyberError: string;
   dexPairs: string;
+  dexSource?: string;
+  dexPrimary?: Awaited<ReturnType<typeof readLiquidity>>;
   dexTopUrl: string;
   dexTopDex: string;
   dexLiquidity: string;
@@ -130,11 +137,13 @@ type StoredCheck = {
   rango_supported: string;
   rango_route: string;
   rango_error: string;
+  rango_quote: RangoAssessment | null;
   kyber_route: string;
   kyber_impact: string;
   kyber_dexes: string;
   kyber_error: string;
   dex_pairs: string;
+  dex_source: string;
   dex_top_url: string;
   dex_top_dex: string;
   dex_liquidity: string;
@@ -156,11 +165,13 @@ function orphanToCheck(row: ContractRow, saved: SavedCheck): StoredCheck {
     rango_supported: saved.rangoSupported,
     rango_route: saved.rangoRoute,
     rango_error: saved.rangoError,
+    rango_quote: saved.rangoQuote ?? null,
     kyber_route: saved.kyberRoute,
     kyber_impact: saved.kyberImpact,
     kyber_dexes: saved.kyberDexes,
     kyber_error: saved.kyberError,
     dex_pairs: saved.dexPairs,
+    dex_source: saved.dexSource ?? "dexscreener",
     dex_top_url: saved.dexTopUrl,
     dex_top_dex: saved.dexTopDex,
     dex_liquidity: saved.dexLiquidity,
@@ -181,7 +192,9 @@ async function loadSide(rows: ContractRow[]) {
     const stamp = recheck[row.canonical];
     const floor = Date.parse(typeof stamp === "string" ? stamp : "") || 0;
     const current = checks.get(key);
-    if (current?.checked_at && current.checked_at.getTime() <= floor) checks.delete(key);
+    const quoteBeforeRecheck = floor > 0 && [current?.rango_quote?.prices?.checkedAt, current?.rango_quote?.buy?.checkedAt, current?.rango_quote?.sell?.checkedAt]
+      .some(at => at && Date.parse(at) <= floor);
+    if (quoteBeforeRecheck || (current?.checked_at && current.checked_at.getTime() <= floor)) checks.delete(key);
     const orphan = asSavedCheck(orphans[key]);
     if (!orphan) continue;
     const checked = Date.parse(orphan.checkedAt);
@@ -264,10 +277,12 @@ function assemble(
       logoStatus: logo.status,
       rangoSupported: saved?.rango_supported ?? "",
       rangoRoute: saved?.rango_route ?? "",
+      rangoQuote: saved?.rango_quote ?? null,
       kyberRoute: saved?.kyber_route ?? "",
       kyberImpact1k: saved?.kyber_impact ?? "",
       kyberDexes: saved?.kyber_dexes ?? "",
       dexscreenerPairs: saved?.dex_pairs ?? "",
+      liquiditySource: saved?.dex_source ?? "dexscreener",
       dexscreenerTopPairUrl: saved?.dex_top_url ?? "",
       dexscreenerLiquidityUsd: saved?.dex_liquidity ?? "",
       dexscreenerVolume24hUsd: saved?.dex_volume ?? "",
@@ -285,9 +300,9 @@ function assemble(
   });
 }
 
-function pendingCount(rows: ChecklistRow[]): number {
-  const cutoff = Date.now() - STALE_MS;
-  return rows.filter((row) => !row.checkedAt || Date.parse(row.checkedAt) < cutoff).length;
+function pendingCount(rows: ChecklistRow[], cycleStartedAt?: number): number {
+  const now = Date.now();
+  return rows.filter(row => needsChecklistCheck(row, now, cycleStartedAt)).length;
 }
 
 export async function loadChecklist(selectionId: string): Promise<Checklist | null> {
@@ -380,11 +395,14 @@ function asSavedCheck(value: unknown): SavedCheck | null {
     rangoSupported: row.rangoSupported ?? "",
     rangoRoute: row.rangoRoute ?? "",
     rangoError: row.rangoError ?? "",
+    rangoQuote: readRangoAssessment(row.rangoQuote),
     kyberRoute: row.kyberRoute ?? "",
     kyberImpact: row.kyberImpact ?? "",
     kyberDexes: row.kyberDexes ?? "",
     kyberError: row.kyberError ?? "",
     dexPairs: row.dexPairs ?? "",
+    dexSource: row.dexSource === "geckoterminal" ? "geckoterminal" : "dexscreener",
+    dexPrimary: row.dexPrimary,
     dexTopUrl: row.dexTopUrl ?? "",
     dexTopDex: row.dexTopDex ?? "",
     dexLiquidity: row.dexLiquidity ?? "",
@@ -528,24 +546,24 @@ async function saveRango(tokens: RangoToken[]): Promise<void> {
   }
 }
 
-async function refreshRango(rows: ContractRow[], deadline: number, force = false): Promise<{ tokens: RangoToken[]; available: boolean; error: string }> {
+async function refreshRango(rows: ContractRow[], deadline: number, force = false): Promise<{ tokens: RangoToken[]; available: boolean; error: string; retryAfterMs?: number }> {
   const age = await getPool().query<{ at: Date | null; available: boolean }>("SELECT MAX(fetched_at) AS at, COUNT(*) > 0 AS available FROM v3.rango_token");
   const available = age.rows[0]?.available ?? false;
   const at = age.rows[0]?.at?.getTime() ?? 0;
   if (!force && at && Date.now() - at < STALE_MS) return { tokens: await loadRangoForContracts(rows), available, error: "" };
   const recent = await metaValue("rango_meta_error");
-  if (!force && recent?.value && Date.now() - recent.at < 10 * 60 * 1000) {
+  if (!force && recent?.value && !retryableRangoError(recent.value) && Date.now() - recent.at < 10 * 60 * 1000) {
     return { tokens: await loadRangoForContracts(rows), available, error: recent.value };
   }
   if (Date.now() > deadline - 8_000) return { tokens: await loadRangoForContracts(rows), available, error: "skipped rango meta to stay inside the batch" };
-  const book = await fetchRangoBook();
+  const book = await fetchRangoBook(deadline - 3000);
   if (book.tokens.length) {
     await saveRango(book.tokens);
     await setMeta("rango_meta_error", "");
     return { tokens: await loadRangoForContracts(rows), available: true, error: "" };
   }
   await setMeta("rango_meta_error", book.error || "rango meta was empty");
-  return { tokens: await loadRangoForContracts(rows), available, error: book.error || "rango meta was empty" };
+  return { tokens: await loadRangoForContracts(rows), available, error: book.error || "rango meta was empty", retryAfterMs: book.retryAfterMs };
 }
 
 function finite(value: string): number | null {
@@ -576,12 +594,12 @@ export const insertDexCheckSql = `
   INSERT INTO v3.dex_check (
      asset_contract_id, data_source_id, checked_at, has_market, route_found, price_impact_1k_pct,
      pair_count, liquidity_usd, volume_24h_usd, top_pair_url, top_dex, dex_names, pair_created_at,
-     results_capped, error, run_id
+     results_capped, error, run_id, quote_details
    )
    SELECT $1::bigint, s.id, NOW(), $3::boolean, $4::boolean, $5::numeric, $6::int, $7::numeric, $8::numeric,
           $9::text, $10::text,
           CASE WHEN $11::text = '' THEN NULL ELSE string_to_array($11::text, '|') END,
-          $12::timestamptz, $13::boolean, NULLIF($14::text, ''), $2::bigint
+          $12::timestamptz, $13::boolean, NULLIF($14::text, ''), $2::bigint, $16::jsonb
    FROM v3.data_source s
    WHERE s.code = $15::text
 `;
@@ -626,6 +644,7 @@ async function insertDex(
     createdAt: Date | null;
     capped: boolean;
     error: string | null;
+    quoteDetails?: RangoAssessment | null;
   },
 ): Promise<void> {
   await client.query(
@@ -646,6 +665,7 @@ async function insertDex(
       row.capped,
       row.error ?? "",
       code,
+      row.quoteDetails ? JSON.stringify(row.quoteDetails) : null,
     ],
   );
 }
@@ -667,14 +687,16 @@ async function saveProviderReading(contractId: string, code: string, reading: Pa
 const EMPTY_READING = { hasMarket: null, routeFound: null, impact: null, pairCount: null, liquidity: null,
   volume: null, topUrl: null, topDex: null, dexNames: null, createdAt: null, capped: false, error: null };
 
-export async function saveRangoReading(contractId: string, reading: { supported: string; route: string; error: string }): Promise<void> {
+export async function saveRangoReading(contractId: string, reading: { supported: string; route: string; error: string; quote?: RangoAssessment | null }): Promise<void> {
   await saveProviderReading(contractId, "rango", { ...EMPTY_READING,
-    hasMarket: yesNoFlag(reading.supported), routeFound: yesNoFlag(reading.route), error: reading.error || null });
+    hasMarket: yesNoFlag(reading.supported), routeFound: yesNoFlag(reading.route), error: reading.error || null,
+    quoteDetails: reading.quote ?? null });
 }
 
-export async function saveDexscreenerReading(contractId: string, reading: Awaited<ReturnType<typeof readDexscreener>>): Promise<void> {
+export async function saveDexscreenerReading(contractId: string, reading: Awaited<ReturnType<typeof readLiquidity>>): Promise<void> {
+  if (reading.primary) await saveDexscreenerReading(contractId, reading.primary);
   const pairs = finite(reading.pairs);
-  await saveProviderReading(contractId, "dexscreener", { ...EMPTY_READING,
+  await saveProviderReading(contractId, reading.source ?? "dexscreener", { ...EMPTY_READING,
     hasMarket: pairs == null ? null : pairs > 0, pairCount: pairs, liquidity: nonNegative(reading.liquidity),
     volume: nonNegative(reading.volume), topUrl: reading.topUrl || null, topDex: reading.topDex || null,
     createdAt: createdAt(reading.created), capped: reading.capped, error: reading.error || null });
@@ -739,6 +761,7 @@ async function saveCheck(row: ContractRow, saved: SavedCheck): Promise<void> {
       createdAt: null,
       capped: false,
       error: saved.rangoError || null,
+      quoteDetails: saved.rangoQuote ?? null,
     });
     await insertDex(client, contractId, runId, "kyberswap", {
       hasMarket: null,
@@ -754,7 +777,15 @@ async function saveCheck(row: ContractRow, saved: SavedCheck): Promise<void> {
       capped: false,
       error: saved.kyberError || null,
     });
-    await insertDex(client, contractId, runId, "dexscreener", {
+    if (saved.dexPrimary) {
+      const primary = saved.dexPrimary;
+      const count = finite(primary.pairs);
+      await insertDex(client, contractId, runId, "dexscreener", { ...EMPTY_READING,
+        hasMarket: count == null ? null : count > 0, pairCount: count, liquidity: nonNegative(primary.liquidity),
+        volume: nonNegative(primary.volume), topUrl: primary.topUrl || null, topDex: primary.topDex || null,
+        createdAt: createdAt(primary.created), capped: primary.capped, error: primary.error || null });
+    }
+    await insertDex(client, contractId, runId, saved.dexSource === "geckoterminal" ? "geckoterminal" : "dexscreener", {
       hasMarket: pairCount == null ? null : pairCount > 0,
       routeFound: null,
       impact: null,
@@ -787,12 +818,7 @@ async function saveCheck(row: ContractRow, saved: SavedCheck): Promise<void> {
   }
 }
 
-function stale(checkedAt: string): boolean {
-  if (!checkedAt) return true;
-  return Date.parse(checkedAt) < Date.now() - STALE_MS;
-}
-
-export async function runChecklistBatch(selectionId: string, reset: boolean): Promise<(Checklist & { checkedNow: number }) | null> {
+export async function runChecklistBatch(selectionId: string, reset: boolean, cycleStartedAt?: number): Promise<(Checklist & { checkedNow: number }) | null> {
   const selection = await getSelection(selectionId);
   if (!selection) return null;
   const deadline = Date.now() + CHECK_BUDGET_MS;
@@ -802,95 +828,125 @@ export async function runChecklistBatch(selectionId: string, reset: boolean): Pr
     for (const canonical of selection.canonicals) patch[canonical] = stamp;
     await mergeJsonMap("alpha_recheck_after", patch);
   }
-  await refreshCatalogs(deadline);
   const contracts = await contractRows(selection.canonicals);
   const current = await checklistForContracts(selection, contracts);
   const byKey = new Map(current.rows.map((row) => [pairKey(row.canonical, row.network, row.contractAddress), row]));
-  const todo = contracts.filter((row) => stale(byKey.get(pairKey(row.canonical, row.chain, row.contractAddress))?.checkedAt ?? "")).slice(0, CHECK_BATCH);
+  // Fresh failed attempts remain pending; rate limits must not count as completed checks.
+  const todo = contracts.filter(row => {
+    if (!alphaNetworkSupported(row.chain)) return false;
+    const checked = byKey.get(pairKey(row.canonical, row.chain, row.contractAddress));
+    return !checked || needsChecklistCheck(checked, Date.now(), cycleStartedAt);
+  }).slice(0, CHECK_BATCH);
   if (!todo.length || Date.now() > deadline - 5_000) {
-    return { ...current, checkedNow: 0 };
+    return { ...current, pending: pendingCount(current.rows, cycleStartedAt), checkedNow: 0 };
   }
-  // Skip Rango catalog reads and refreshes when there are no pending contracts.
-  const rango = await refreshRango(todo, deadline, reset);
-  try {
-    await ensureDecimals(
-      todo.map((row) => ({ chain: row.chain, contractAddress: row.contractAddress })),
-      Math.min(deadline - 20_000, Date.now() + 8_000),
-    );
-  } catch {
-    // A decimals miss does not block the other checks.
-  }
-  const names = await readNames(todo.map((row) => ({ chain: row.chain, address: row.contractAddress })));
-  const dex = new Map<string, Awaited<ReturnType<typeof readDexscreener>>>();
-  await Promise.all(
-    todo.map(async (row) => {
-      dex.set(pairKey(row.canonical, row.chain, row.contractAddress), await readDexscreener(row.chain, row.contractAddress));
-    }),
-  );
+  const reserved = await acquireRangoLease();
+  if (!reserved.lease) return { ...current, checkedNow: 0, retryAfterMs: reserved.retryAfterMs,
+    retryReason: "Waiting for Rango's shared request allowance" };
+  const lease = reserved.lease;
+  let retryError = "", retryAfterMs: number | undefined;
   let checkedNow = 0;
-  for (const row of todo) {
-    if (Date.now() > deadline - 3_000) break;
-    const decimal = await getPool().query<{ decimals: number | null }>(
-      `SELECT ac.decimals
-       FROM v3.asset_contract ac
-       JOIN v3.chain c ON c.id = ac.chain_id
-       WHERE c.name = $1::text
-         AND ac.verified_at IS NOT NULL
-         AND (
-           ($2::text = '' AND ac.address IS NULL)
-           OR ac.address = $2::text
-           OR (left(ac.address, 2) = '0x' AND lower(ac.address) = lower($2::text))
-         )
-       ORDER BY ac.id
-       LIMIT 1`,
-      [row.chain, row.contractAddress],
-    );
-    let rangoSupported = "";
-    let rangoRoute = "";
-    let rangoError = "";
-    if (!row.contractAddress && !row.chain) {
-      rangoError = "no contract";
-    } else if (!rango.available) {
-      rangoError = tidySourceError(rango.error || "rango meta has no tokens");
-    } else {
-      if (Date.now() < deadline - 4_000) {
-        const quoted = await checkRangoContract(row.chain, row.contractAddress, row.canonical, rango);
-        rangoSupported = quoted.supported;
-        rangoRoute = quoted.route;
-        rangoError = quoted.error;
-        await pause(200);
-      } else rangoError = "skipped rango quote to stay inside the batch";
+  try {
+    await refreshCatalogs(deadline);
+    // Skip Rango catalog reads and refreshes when there are no pending contracts.
+    const rango = await refreshRango(todo, deadline, reset);
+    try {
+      await ensureDecimals(
+        todo.map((row) => ({ chain: row.chain, contractAddress: row.contractAddress })),
+        Math.min(deadline - 20_000, Date.now() + 8_000),
+      );
+    } catch {
+      // A decimals miss does not block the other checks.
     }
-    const kyber = await quoteKyber(row.chain, row.contractAddress, decimal.rows[0]?.decimals ?? null, deadline);
-    const screen = dex.get(pairKey(row.canonical, row.chain, row.contractAddress));
-    const named = names.get(nameKey(row.chain, row.contractAddress)) ?? { name: "", symbol: "", note: "" };
-    await saveCheck(row, {
-      onchainName: named.name,
-      onchainSymbol: named.symbol,
-      nameNote: named.note,
-      rangoSupported,
-      rangoRoute,
-      rangoError,
-      kyberRoute: kyber.route,
-      kyberImpact: kyber.impact,
-      kyberDexes: kyber.dexes,
-      kyberError: kyber.error,
-      dexPairs: screen?.pairs ?? "",
-      dexTopUrl: screen?.topUrl ?? "",
-      dexTopDex: screen?.topDex ?? "",
-      dexLiquidity: screen?.liquidity ?? "",
-      dexVolume: screen?.volume ?? "",
-      dexCreated: screen?.created ?? "",
-      dexError: screen?.error ?? "",
-      dexCapped: screen?.capped ?? false,
-      checkedAt: new Date().toISOString(),
-    });
-    checkedNow += 1;
+    const [names, readings] = await Promise.all([
+      readNames(todo.map(row => ({ chain: row.chain, address: row.contractAddress }))),
+      Promise.all(todo.map(async row => [pairKey(row.canonical, row.chain, row.contractAddress), await readDexscreener(row.chain, row.contractAddress)] as const)),
+    ]);
+    const dex = new Map(readings);
+    for (const row of todo) {
+      if (Date.now() > deadline - 3_000) break;
+      const decimal = await getPool().query<{ decimals: number | null }>(
+        `SELECT ac.decimals
+         FROM v3.asset_contract ac
+         JOIN v3.chain c ON c.id = ac.chain_id
+         WHERE c.name = $1::text
+           AND ac.verified_at IS NOT NULL
+           AND (
+             ($2::text = '' AND ac.address IS NULL)
+             OR ac.address = $2::text
+             OR (left(ac.address, 2) = '0x' AND lower(ac.address) = lower($2::text))
+           )
+         ORDER BY ac.id
+         LIMIT 1`,
+        [row.chain, row.contractAddress],
+      );
+      let rangoSupported = "";
+      let rangoRoute = "";
+      let rangoError = "";
+      let rangoQuote: RangoAssessment | null = null;
+      if (!row.contractAddress && !row.chain) {
+        rangoError = "no contract";
+      } else if (!rango.available || retryableRangoError(rango.error)) {
+        rangoError = tidySourceError(rango.error || "rango meta has no tokens");
+        retryAfterMs = rango.retryAfterMs;
+      } else {
+        if (Date.now() < deadline - 4_000) {
+          const previous = byKey.get(pairKey(row.canonical, row.chain, row.contractAddress))?.rangoQuote;
+          const quoted = await checkRangoContract(row.chain, row.contractAddress, row.canonical, rango, deadline - 3000, decimal.rows[0]?.decimals ?? null, previous);
+          rangoSupported = quoted.supported;
+          rangoRoute = quoted.route;
+          rangoError = quoted.error;
+          rangoQuote = quoted.quote ?? null;
+          if (retryableRangoError(quoted.error)) {
+            retryError = quoted.error;
+            retryAfterMs = quoted.retryAfterMs;
+          } else await pause(1500);
+        } else rangoError = "skipped rango quote to stay inside the batch";
+      }
+      if (retryableRangoError(rangoError)) retryError = rangoError;
+      const kyber = await quoteKyber(row.chain, row.contractAddress, decimal.rows[0]?.decimals ?? null, deadline);
+      let screen = dex.get(pairKey(row.canonical, row.chain, row.contractAddress));
+      if (rangoRoute === "yes" && !screen?.liquidity && Date.now() < deadline - 8000) {
+        screen = await readLiquidity(row.chain, row.contractAddress, screen);
+      }
+      const named = names.get(nameKey(row.chain, row.contractAddress)) ?? { name: "", symbol: "", note: "" };
+      await saveCheck(row, {
+        onchainName: named.name,
+        onchainSymbol: named.symbol,
+        nameNote: named.note,
+        rangoSupported,
+        rangoRoute,
+        rangoError,
+        rangoQuote,
+        kyberRoute: kyber.route,
+        kyberImpact: kyber.impact,
+        kyberDexes: kyber.dexes,
+        kyberError: kyber.error,
+        dexPairs: screen?.pairs ?? "",
+        dexSource: screen?.source ?? "dexscreener",
+        dexPrimary: screen?.primary,
+        dexTopUrl: screen?.topUrl ?? "",
+        dexTopDex: screen?.topDex ?? "",
+        dexLiquidity: screen?.liquidity ?? "",
+        dexVolume: screen?.volume ?? "",
+        dexCreated: screen?.created ?? "",
+        dexError: screen?.error ?? "",
+        dexCapped: screen?.capped ?? false,
+        checkedAt: new Date().toISOString(),
+      });
+      checkedNow += 1;
+      // Do not overwrite the remaining rows with the same provider outage.
+      if (retryError) break;
+    }
+  } finally {
+    const cooldown = await releaseRangoLease(lease, retryError, retryAfterMs);
+    retryAfterMs = cooldown || undefined;
   }
   // Only this small batch can have changed. Keep the other checklist rows
   // from this request instead of downloading the full selection again.
   const refreshed = assemble(todo, await loadSide(todo));
   const refreshedByKey = new Map(refreshed.map((row) => [pairKey(row.canonical, row.network, row.contractAddress), row]));
   const rows = current.rows.map((row) => refreshedByKey.get(pairKey(row.canonical, row.network, row.contractAddress)) ?? row);
-  return { ...current, rows, pending: pendingCount(rows), checkedNow };
+  return { ...current, rows, pending: pendingCount(rows, cycleStartedAt), checkedNow,
+    ...(retryAfterMs ? { retryAfterMs, retryReason: "Rango is temporarily unavailable; checks will retry" } : {}) };
 }

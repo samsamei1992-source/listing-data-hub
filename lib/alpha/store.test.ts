@@ -28,7 +28,7 @@ test("dex_check insert keeps run_id and data_source code typed in WHERE", () => 
 });
 
 test("dex_check insert bind count matches insertDex parameters", () => {
-  assert.equal(sqlBindCount(insertDexCheckSql), 15);
+  assert.equal(sqlBindCount(insertDexCheckSql), 16);
 });
 
 test("orphan check key removal uses a single typed bind", () => {

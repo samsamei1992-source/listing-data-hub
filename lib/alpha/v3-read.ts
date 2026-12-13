@@ -1,5 +1,6 @@
 import { getPool } from "../db";
 import { primeNobitexLexicon } from "../collector/nobitex-content";
+import { readRangoAssessment, type RangoAssessment } from "./policy";
 
 export type V3ContractRow = {
   canonical: string;
@@ -18,11 +19,13 @@ type CheckShape = {
   rango_supported: string;
   rango_route: string;
   rango_error: string;
+  rango_quote: RangoAssessment | null;
   kyber_route: string;
   kyber_impact: string;
   kyber_dexes: string;
   kyber_error: string;
   dex_pairs: string;
+  dex_source: string;
   dex_top_url: string;
   dex_top_dex: string;
   dex_liquidity: string;
@@ -97,11 +100,13 @@ function blankCheck(canonical: string, chain: string, address: string): Fold {
     rango_supported: "",
     rango_route: "",
     rango_error: "",
+    rango_quote: null,
     kyber_route: "",
     kyber_impact: "",
     kyber_dexes: "",
     kyber_error: "",
     dex_pairs: "",
+    dex_source: "",
     dex_top_url: "",
     dex_top_dex: "",
     dex_liquidity: "",
@@ -149,12 +154,14 @@ export async function loadSideFromV3(rows: V3ContractRow[]) {
       pair_created_at: Date | null;
       results_capped: boolean;
       error: string | null;
+      quote_details: unknown;
     }>(
       `SELECT a.symbol AS canonical, c.name AS chain, COALESCE(ac.address, '') AS address,
               ds.code AS source, d.checked_at, d.has_market, d.route_found, d.price_impact_1k_pct,
               d.pair_count, d.liquidity_usd, d.volume_24h_usd, d.top_pair_url, d.top_dex, d.dex_names,
-              d.pair_created_at, d.results_capped, d.error
+              d.pair_created_at, d.results_capped, d.error, detail.quote_details
        FROM v3.dex_check_latest d
+       JOIN v3.dex_check detail ON detail.id = d.id
        JOIN v3.asset_contract ac ON ac.id = d.asset_contract_id
        JOIN v3.asset a ON a.id = ac.asset_id
        JOIN v3.chain c ON c.id = ac.chain_id
@@ -222,7 +229,8 @@ export async function loadSideFromV3(rows: V3ContractRow[]) {
     hit.onchain_symbol = row.onchain_symbol ?? "";
     hit.name_note = row.status_note ?? "";
   }
-  for (const row of dex.rows) {
+  // Prefer an available DexScreener reading; use explicitly attributed fallback data otherwise.
+  for (const row of [...dex.rows].sort((a, b) => Number(a.source !== "dexscreener") - Number(b.source !== "dexscreener"))) {
     const hit = [...byKey.values()].find(
       (item) => item.canonical === row.canonical && item.chain === row.chain && sameAddress(item.contract_address, row.address),
     );
@@ -232,12 +240,15 @@ export async function loadSideFromV3(rows: V3ContractRow[]) {
       hit.rango_supported = yesNo(row.has_market);
       hit.rango_route = yesNo(row.route_found);
       hit.rango_error = row.error ?? "";
+      hit.rango_quote = readRangoAssessment(row.quote_details);
     } else if (row.source === "kyberswap") {
       hit.kyber_route = yesNo(row.route_found);
       hit.kyber_impact = text(row.price_impact_1k_pct);
       hit.kyber_dexes = (row.dex_names ?? []).join("|");
       hit.kyber_error = row.error ?? "";
-    } else if (row.source === "dexscreener") {
+    } else if (row.source === "dexscreener" || row.source === "geckoterminal") {
+      if (row.source === "geckoterminal" && hit.dex_liquidity !== "") continue;
+      hit.dex_source = row.source;
       hit.dex_pairs = row.pair_count == null ? "" : String(row.pair_count);
       hit.dex_top_url = row.top_pair_url ?? "";
       hit.dex_top_dex = row.top_dex ?? "";

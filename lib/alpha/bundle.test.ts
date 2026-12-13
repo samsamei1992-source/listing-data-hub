@@ -5,7 +5,8 @@ import { parse as parseYaml } from "yaml";
 
 import { makePng } from "../../listing-cli/scripts/pnggen";
 import { assessBatchReadiness, inputsForExport, REASON, readyTokens } from "./batch-readiness";
-import { buildBatchFolder, type BundleSource, type BundleTokenInput } from "./bundle";
+import { buildBatchFolder, type BundleTokenInput } from "./bundle";
+import { quotedMarket } from "./test-helpers";
 
 const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256"><circle cx="128" cy="128" r="40"/></svg>`;
 
@@ -24,6 +25,7 @@ function trump(ucid = 35336): BundleTokenInput {
         chainName: "Ethereum",
         kind: "token",
         contractAddress: "0x0000000000000000000000000000000000000001",
+        rangoQuote: quotedMarket("ethereum", "0x0000000000000000000000000000000000000001"),
         ambiguous: false,
         decimals: 18,
         rangoRoute: "yes",
@@ -58,6 +60,7 @@ function pepe(ucid = 24478): BundleTokenInput {
         chainName: "Ethereum",
         kind: "token",
         contractAddress: "0x6982508145454Ce325dDbE47a25d4ec3d2311933",
+        rangoQuote: quotedMarket("ethereum", "0x6982508145454Ce325dDbE47a25d4ec3d2311933"),
         ambiguous: false,
         decimals: 18,
         rangoRoute: "yes",
@@ -78,10 +81,6 @@ function broken(): BundleTokenInput {
     svg: null,
     contracts: [],
   };
-}
-
-function source(tokens: BundleTokenInput[]): BundleSource {
-  return { tokens };
 }
 
 describe("batch readiness", () => {
@@ -173,8 +172,8 @@ describe("listing batch folder", () => {
     assert.match(yamlText, /side: "both"/, "listing-cli reads market.side from settings.yaml");
     assert.match(lines[1]!, /^PEPE,Pepe,ethereum,0x6982.*,18,24478,/, "PEPE row uses desk chain id and ETH quote");
     assert.match(lines[1]!, /,ETH$/);
-    assert.match(lines[2]!, /,SOL$/);
-    assert.match(lines[2]!, /^TRUMP,"Official Trump, Inc",solana,/);
+    assert.match(lines[2]!, /,ETH$/);
+    assert.match(lines[2]!, /^TRUMP,"Official Trump, Inc",ethereum,/, "unsupported Solana cannot win on liquidity");
   });
 
   it("produces identical zip bytes on repeat export", () => {
