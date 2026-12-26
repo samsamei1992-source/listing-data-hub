@@ -9,8 +9,9 @@ import { buildBatchContext, loadBatchRecords, type BatchContext } from "../lib/a
 import { loadChecklistForTokens, loadRangoForContracts, saveDexscreenerReading, saveRangoReading } from "../lib/alpha/store";
 import { loadIdentityEvidence, saveIdentityEvidence } from "../lib/alpha/identity-store";
 import { assetAddressKey, normalizedAssetChain } from "../lib/alpha/reviewed-assets";
-import { checkRangoContract, fetchRangoBook, pause, readDexscreener } from "../lib/alpha/markets";
+import { checkRangoContract, fetchRangoBook, pause, readLiquidity } from "../lib/alpha/markets";
 import { nativeQuoteForChain } from "../lib/alpha/native-quote";
+import { alphaNetworkSupported, rangoAssessmentReasons } from "../lib/alpha/policy";
 import { REASON } from "../lib/alpha/batch-readiness";
 import { createSelection, getSelection, saveResolvedLogo, updateSelection } from "../lib/logos/store";
 import { identityLogoUrl } from "../lib/alpha/asset-identity";
@@ -150,20 +151,19 @@ async function main() {
     await Promise.all(Array.from({ length: 1 }, async () => {
       while (queue.length) {
         const token = queue.shift()!;
-        if (context.readiness.tokens.some(row => row.canonical === token.canonical && row.ready)) {
-          processed++;
-          continue;
-        }
-        const candidates = token.contracts.filter(row => !row.identityError && !row.ambiguous && row.decimals !== null && nativeQuoteForChain(row.chainId))
+        const candidates = token.contracts.filter(row => !row.identityError && !row.ambiguous && row.decimals !== null && nativeQuoteForChain(row.chainId) && alphaNetworkSupported(row.chainId))
           .filter(row => !accessErrorsOnly || /403|429|timeout|timed out|fetch failed|HTTP 5\d\d/i.test(row.rangoError ?? ""))
           .sort((a, b) => (b.liquidityUsd ?? -1) - (a.liquidityUsd ?? -1));
         for (const contract of candidates) {
           const record = selectedRecords.find(row => row.canonical === token.canonical && row.chain_id === contract.chainId && row.contract_address === contract.contractAddress);
           if (!record?.contract_id) continue;
           let route = contract.rangoRoute ?? "";
-          if (route !== "yes") {
+          const assessment = contract.rangoQuote;
+          const needsQuote = rangoAssessmentReasons(contract.chainId, contract.contractAddress, assessment)
+            .some(reason => !reason.includes("exceeds 3%"));
+          if (route !== "yes" || needsQuote) {
             await awaitRangoSlot();
-            let reading = await checkRangoContract(contract.chainName, contract.contractAddress, token.canonical, book);
+            let reading = await checkRangoContract(contract.chainName, contract.contractAddress, token.canonical, book, undefined, contract.decimals, assessment);
             for (let retry = 0; retry < 3 && /429|timeout|timed out|fetch failed/i.test(reading.error); retry++) {
               const rateLimited = /429/.test(reading.error);
               const delay = rateLimited ? Math.max(reading.retryAfterMs ?? 0, 15_000 * 2 ** retry) : 2000 * (retry + 1);
@@ -171,22 +171,19 @@ async function main() {
               console.log(JSON.stringify({ retrying: token.canonical, network: contract.chainId,
                 reason: rateLimited ? "Rango rate limit" : "Rango connection error", retryInSeconds: Math.ceil(delay / 1000) }));
               await awaitRangoSlot();
-              reading = await checkRangoContract(contract.chainName, contract.contractAddress, token.canonical, book);
+              reading = await checkRangoContract(contract.chainName, contract.contractAddress, token.canonical, book, undefined, contract.decimals, reading.quote);
             }
             await saveRangoReading(record.contract_id, reading);
+            if (reading.route === "yes" && route !== "yes") recovered++;
             route = reading.route;
-            if (route === "yes") recovered++;
             nextRangoAt = Date.now() + (/429/.test(reading.error) ? Math.max(reading.retryAfterMs ?? 0, 60_000) : 1500);
           }
           if (route === "yes") {
-            let liquidity = contract.liquidityUsd;
-            if (liquidity == null) {
-              const screen = await readDexscreener(contract.chainName, contract.contractAddress);
+            if (contract.liquidityUsd == null) {
+              const screen = await readLiquidity(contract.chainName, contract.contractAddress);
               await saveDexscreenerReading(record.contract_id, screen);
-              const parsed = Number(screen.liquidity);
-              liquidity = screen.liquidity.trim() && Number.isFinite(parsed) ? parsed : null;
             }
-            if (liquidity != null && Number.isFinite(liquidity)) break;
+            // Continue through every verified supported chain so the desk can compare execution quality.
           }
         }
         processed++;

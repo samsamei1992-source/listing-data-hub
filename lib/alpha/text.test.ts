@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { quotedMarket } from "./test-helpers";
 
 import { chainProfile } from "./chains";
 import {
@@ -120,6 +121,9 @@ test("badges fail a symbol mismatch and pass a found route", () => {
     checkedAt: "2026-10-26T00:00:00.000Z",
     flags,
     rangoRoute: "yes",
+    network: "Ethereum",
+    contractAddress: "0xabc",
+    rangoQuote: quotedMarket("ethereum", "0xabc"),
     kyberRoute: "",
     dexscreenerPairs: "4",
   };

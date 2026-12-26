@@ -82,13 +82,23 @@ The logo is the canonical’s logo, repeated on every network row. `on_cdn` uses
 
 ### Rango
 
-The checklist uses the website's Main API at `https://api-edge.rango.exchange`: `GET /meta/compact` and `POST /routing/bests`. The website's public client key is the default in `lib/alpha/chains.ts`, so no environment configuration is required. `RANGO_API_KEY` and `RANGO_API_BASE` are optional overrides. The documented public test key does not work on this host.
+The checklist uses the website's Main API at `https://api-edge.rango.exchange`: `GET /meta/compact` and `POST /routing/bests`. The website's public client key is the default in `lib/alpha/chains.ts`. `RANGO_API_KEY` and `RANGO_API_BASE` override it when provider access requires a private key or another compatible Main API host. The documented public test key does not work on the website host. Access-denied responses never grant eligibility.
 
 Compact token metadata (`b` blockchain, `s` symbol, `a` address) is normalized and cached in `v3.rango_token` for 12 hours. Native addresses are stored as an empty string. Contract matching is case-insensitive only for EVM addresses; tokens are never matched across chains. Recheck forces a metadata refresh and bypasses the recent error backoff.
 
-The Main API receives JSON asset objects and the human-readable amount `"1"` (one whole token). The destination is USDT on the same chain, or its native token when quoting USDT or when USDT is absent. Routing is restricted to that chain and centralized swappers are disabled. A positive route must have `OK` or `HIGH_IMPACT`, a positive output, matching requested assets, and a continuous sequence of swaps staying on that chain. An empty results list with no API error is `no`; an API error, malformed payload, rate limit, timeout, or unfinished routing is unknown. Unknown and `no` both block eligibility. A supported token without a confirmed route is insufficient.
+The Main API receives JSON asset objects and human-readable token amounts. A one-token discovery quote obtains contract-scoped USD prices; it cannot establish Alpha eligibility. Separate buy and sell requests are sized to $1,000 against the exported market's native quote (ETH on Ethereum/Base; BNB on BSC). Input amounts are floored to token precision, and each response must prove a notional between $999 and $1,001. Request amount, swap amounts, assets, and every intermediate chain must match. Only same-chain DEX/aggregator steps qualify; centralized and bridge routes are excluded. The best confirmed output is used when multiple routes answer.
 
-The DEX badge and the shared checklist/export readiness gate require `rango_route = yes` for the exact contract and network. Kyber is supplemental and cannot substitute for Rango. Among structurally valid networks with confirmed Rango routes, the most liquid network is exported. The ZIP builder also enforces the route requirement. No database migration is needed; run Recheck to replace the old Basic API results.
+Price impact is `(input USD - output USD) / input USD * 100`, matching the sign-reversed loss shown by Rango's [`getUsdInputFrom`, `getUsdOutputFrom`, and `getPercentageChange`](https://github.com/rango-exchange/rango-client/blob/next/widget/embedded/src/utils/swap.ts). Output-deducted fees are already included in the output; fee totals are shown separately. Both directions must be at most 3%, compared with exact decimal arithmetic before display rounding. A `HIGH_IMPACT` result blocks eligibility even when a route exists. The `slippage: 1.0` routing tolerance and exported market's `default_slippage_pct: 2.5` remain independent settings.
+
+Versioned buy/sell evidence, actual notionals, USD values, fees, and individual provider timestamps are stored in `v3.dex_check.quote_details`. The additive migration runs through `ensureSchema`. Old one-token results require new checks. A newer DexScreener result cannot refresh Rango quote timestamps. Quotes expire after 15 minutes; both the shared readiness gate and direct ZIP construction reject missing, malformed, mismatched, expired, or high-impact evidence. Partial successful directions survive a timeout/rate limit and resume rather than restarting. Kyber stays supplemental and cannot substitute for Rango.
+
+### Alpha networks and recommendation
+
+`lib/alpha/policy.ts` maintains operational Alpha support: Ethereum, BSC, and Base. Solana, Avalanche, Arbitrum, and unconfigured networks remain visible with an unsupported reason, issue no new quote requests, and cannot win selection or export. Generic collector/router/CLI network support does not imply Alpha support.
+
+Among verified supported contracts passing both quote checks and having positive observed liquidity, compare the higher of buy/sell price impact first, then pool liquidity, known total fees, 24-hour volume, and finally chain/address for a deterministic tie. The panel shows each alternative, buy/sell impact, liquidity, volume, fees, and rejection reasons. The audit script checks all supported candidates rather than stopping at the first liquid route.
+
+An existing currency does not block Alpha readiness. The listing script reuses a matching existing currency and creates its missing market; a conflicting UCID remains an explicit error. Existing matching markets are skipped on reruns.
 
 ### KyberSwap
 
@@ -109,12 +119,14 @@ Chain ids used when DexScreener documents them: `ethereum`, `bsc`, `base`, `arbi
 Unchecked until `checked_at` is set.
 
 - Token info fails on `symbol_mismatch` or `logo_missing`. It warns on an ambiguous contract, a Persian name that is still empty, unread decimals, an unread name, a missing contract, a logo that is still unchecked, or a logo status of `ambiguous`. A generated Persian name does not warn. Otherwise it passes.
-- DEX passes only when Rango confirmed a route. It fails when Rango answered `no` and warns when the Rango result is unknown, even if Kyber found a route.
+- DEX passes only for supported Alpha markets with confirmed, fresh $1,000 Rango buy/sell quotes within the 3% limit. Unsupported networks, excessive impact, or a confirmed missing route fail; missing or expired evidence warns, even if Kyber found a route.
 - DexScreener passes when the pair count is greater than zero. It fails on zero. It warns when the count is blank.
 
 ### Cache and the 60 second limit
 
-`alpha_checks` stores one row per `(canonical, chain, contract_address)` with the three checks and `checked_at`. `POST /api/alpha/check` handles up to 4 rows and stops around 45 seconds, leaving the rest pending. The page loops until `pending` is zero. `reset: true` clears `checked_at` for the selection and then checks a batch, which is the recheck control.
+`v3.dex_check` stores append-only provider readings per contract. `POST /api/alpha/check` handles up to 4 supported rows within a 30-second checking budget, leaving time for readiness assembly within the 60-second route limit. The page loops until `pending` is zero. `reset: true` records a recheck floor for the selection. Quote evidence has its own 15-minute freshness window; ordinary metadata and definitive source results retain their longer caches.
+
+The browser sends one `cycleStartedAt` across its batches. Completed rows are not requeued within that pass merely because a large selection takes longer than the quote window. Temporary failures still resume; expired quotes still block export, and a new pass refreshes them.
 
 `GET /api/alpha/checklist?sel=` reads the database and the CDN inventory and includes `batchReadiness` (ready/not-ready counts and reasons). `GET /api/alpha/batch?sel=` returns the batch folder ZIP for ready tokens only. Both call `ensureSchema` so schema changes apply on the first request after a deploy.
 
@@ -142,7 +154,7 @@ Root causes addressed: the UCID backfill no longer falls back to a unique ticker
 
 `GET /api/alpha/batch?sel=` returns `listing-batch-<id>.zip`, the input `listing-cli/listing.ts` loads:
 
-- `tokens.csv`, UTF-8, one row per `(token, network)`. Columns: `symbol,name,network,contract_address,decimals,ucid,fa_name,fa_symbol,quote`. `network` is the desk chain id (for example `ethereum`, `base`, `solana`). `quote` is the native coin for that chain (for example `ETH` on Ethereum and Base, `BNB` on BSC, `SOL` on Solana). `decimals` is the verified chain reading. `ucid` is stored on `v3.asset` and filled from CoinMarketCap when `CMC_API_KEY` is set.
+- `tokens.csv`, UTF-8, one chosen network per ready token. Columns: `symbol,name,network,contract_address,decimals,ucid,fa_name,fa_symbol,quote`. `network` is `ethereum`, `base`, or `bsc`. `quote` is `ETH` on Ethereum/Base or `BNB` on BSC. `decimals` is the verified chain reading. `ucid` is the contract-verified asset identity.
 - `settings.yaml`: `currency` (`display_precision` −2, `scale` 0) and `market` (`status` available, `side` both, `is_prelaunch` true / پیش‌عرضه, `default_slippage_pct` 2.5). There is no global `quote` and no `network_link` withdraw fields (those are set later in admin).
 - `logos/<lowercase symbol>.png` and `.svg`, both 256×256, with opaque circular backgrounds and transparent corners. PNGs stay below 150 KiB and use compact palette compression with bounded visual error; gradient artwork gets higher-quality palettes and dithering. Safe original vectors are retained when supplied. Otherwise the SVG embeds the same optimized PNG badge; it is not a traced vector. Logos are normalized after readiness filtering, with at most four assets processed concurrently.
 - `DynamicTranslation.additions.json`: `{ "status": "ok", "coinTranslations": [{ "key": "lowercase-symbol", "fa": "Persian name", "en": "English name" }] }`. It contains only the exported tokens, using the exact names in `tokens.csv`. Merge its entries by lowercase key into the CDN's existing `appConfig/DynamicTranslation.json`; do not replace the full file or remove other translation sections.
@@ -152,7 +164,9 @@ Export layout corrections are tied to reviewed contract/network/UCID identity: B
 
 The checklist and the export share one readiness summary, refreshed after every check batch. The page shows how many tokens are ready, lists each not-ready token with per-network reasons, and the download includes only ready tokens. HTTP 409 is returned only when zero tokens are ready.
 
-Not-ready reasons: unverified or conflicting contract identity; Rango route not confirmed on the network; missing contract address; decimals not verified; missing ucid; more than one contract on the same chain; missing logo; missing Persian name or symbol; no native quote for the chain.
+Not-ready reasons also include unsupported Alpha networks, missing/mismatched/expired or incorrectly sized Rango buy/sell evidence, impact above 3% in either direction, and missing positive liquidity.
+
+Reference initialization is serialized and inserts only missing exchange, market, and data-source rows. Repeated `ensureSchema` calls do not consume identity values through `ON CONFLICT`. Exhausted reference sequences are repaired under table locks to the greatest stored ID, without changing rows or foreign keys; genuinely full ID ranges are not rewound.
 
 CoinMarketCap backfill runs in the networks cron (`/api/cron/networks`) and when new assets are inserted. It uses `GET /v1/cryptocurrency/map` (active listings) plus `GET /v2/cryptocurrency/info?address=&platform=` when a contract address and mapped platform slug are known, then falls back to a unique symbol match on the map. Existing ucids are never overwritten. When `CMC_API_KEY` is unset the step is skipped with a single log line.
 
@@ -175,3 +189,7 @@ Rango metadata is a discovery aid: a new verified contract can be quoted directl
 Bulk route retries run one request at a time, skip tokens already ready, and preserve successful checks when resumed. HTTP `Retry-After` seconds or dates are honored through a cooldown shared across the batch; rate limits without that header use exponential backoff. An exhausted retry remains unknown and does not become a confirmed missing route.
 
 Add `--retry-access-errors-only` with `--apply --refresh-routes` to revisit access, rate-limit, timeout, and server errors while keeping definitive source responses. A confirmed route without a liquidity reading does not stop the scan from trying another eligible network.
+
+Website checks also retry temporary Rango failures. A database lease serializes batches across tabs and Vercel instances. Requests are spaced apart; a temporary failure stops that batch and saves a shared cooldown, honoring `Retry-After` with bounded exponential backoff. Failed attempts remain pending. The browser waits before resuming and pauses after three consecutive cooldowns so a provider outage cannot cause an endless loop. No access error is treated as proof that a route exists or does not exist.
+
+Liquidity uses DexScreener's chain-specific token-pairs endpoint. For Ethereum, BSC, and Base contracts with a confirmed Rango route but no liquidity reading, GeckoTerminal provides a fallback. Each pool must include the exact network and contract in its token relationships and a finite nonnegative USD reserve. Fallback readings are stored under the `geckoterminal` source and labeled on the checklist. An available DexScreener value, including a genuine zero, retains priority. Missing or malformed responses never become synthetic liquidity.

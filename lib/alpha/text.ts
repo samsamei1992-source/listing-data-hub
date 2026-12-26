@@ -1,5 +1,6 @@
 import type { ChecklistRow, Tri } from "./types";
 import { assetAddressKey } from "./reviewed-assets";
+import { alphaNetworkSupported, rangoAssessmentReasons } from "./policy";
 
 const PERSIAN = /[\u0600-\u06FF]/;
 
@@ -331,7 +332,7 @@ export function verdicts(row: Pick<
   | "rangoRoute"
   | "kyberRoute"
   | "dexscreenerPairs"
->): { info: Tri; dex: Tri; screen: Tri } {
+> & Partial<Pick<ChecklistRow, "network" | "contractAddress" | "rangoQuote">>): { info: Tri; dex: Tri; screen: Tri } {
   if (!row.checkedAt) return { info: "unchecked", dex: "unchecked", screen: "unchecked" };
   let info: Tri = "pass";
   if (flagHas(row.flags, "symbol_mismatch") || flagHas(row.flags, "logo_missing")) info = "fail";
@@ -348,7 +349,11 @@ export function verdicts(row: Pick<
     info = "warn";
   }
   let dex: Tri = "warn";
-  if (row.rangoRoute === "yes") dex = "pass";
+  if (row.rangoRoute === "yes") {
+    const reasons = rangoAssessmentReasons(row.network ?? "", row.contractAddress ?? "", row.rangoQuote);
+    if (!alphaNetworkSupported(row.network ?? "") || reasons.some(reason => reason.includes("exceeds 3%"))) dex = "fail";
+    else if (!reasons.length) dex = "pass";
+  }
   else if (row.rangoRoute === "no") dex = "fail";
   let screen: Tri = "warn";
   if (row.dexscreenerPairs === "") screen = "warn";

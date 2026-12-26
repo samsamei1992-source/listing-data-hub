@@ -121,12 +121,18 @@ describe("listing.ts", () => {
       }
     });
 
-    it("first --apply creates logo and market; second run skips", async () => {
+    it("reuses an existing currency to create its missing Alpha market; second run skips", async () => {
       const cwd = process.cwd();
       process.chdir(outRoot);
       try {
+        const currencyCount = mock.ncCurrencies.length;
+        assert.ok(mock.ncCurrencies.some(row => row.symbol === "DemoCoin" && row.currencyId === 500));
+        assert.equal(mock.markets.filter(row => row.base_currency === 500).length, 0);
         const first = await run([dir, "--apply"], env());
         assert.equal(first.code, 0, first.stderr + first.stdout);
+        assert.match(first.stdout, /DemoCoin\s+currency\s+skipped\s+exists:/);
+        assert.equal(mock.ncCurrencies.length, currencyCount, "reuse the currency instead of creating another one");
+        assert.equal(mock.posts().filter(row => row.path.startsWith("/network-currency/")).length, 0);
         assert.ok(existsSync(path.join(outRoot, "out", "crypto", "democoin.png")));
         // Probe actual directory-entry spelling: existsSync resolves aliases on
         // case-insensitive filesystems such as the usual macOS APFS configuration.

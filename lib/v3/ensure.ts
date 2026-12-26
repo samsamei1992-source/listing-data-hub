@@ -50,6 +50,7 @@ CREATE TABLE IF NOT EXISTS v3.rango_token (
 );
 
 ALTER TABLE v3.asset ADD COLUMN IF NOT EXISTS ucid integer CHECK (ucid IS NULL OR (ucid > 0 AND ucid <= 2147483647));
+ALTER TABLE v3.dex_check ADD COLUMN IF NOT EXISTS quote_details jsonb;
 `;
 
 /** Create schema v3 when it is missing, seed reference rows, and add tables introduced after the first load. */
@@ -60,10 +61,41 @@ export async function ensureV3(): Promise<void> {
   try {
     await client.query(ADDITIVE_SQL);
     await client.query("ALTER TYPE v3.logo_status ADD VALUE IF NOT EXISTS 'skipped'");
-    await seedReference(client);
+    await client.query("BEGIN");
+    try {
+      // Serialize reference creation across requests so a new code is allocated once.
+      await client.query("SELECT pg_advisory_xact_lock(hashtext('listing-desk:v3:reference'))");
+      await repairReferenceSequences(client);
+      await seedReference(client);
+      await client.query("COMMIT");
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    }
     await adoptPublicCatalogs(client);
   } finally {
     client.release();
+  }
+}
+
+/** Recover counters consumed by historical INSERT ... ON CONFLICT calls, preserving every row/ID. */
+export async function repairReferenceSequences(client: PoolClient): Promise<void> {
+  const exhausted = await client.query<{ table_name: string; sequence_name: string; max_value: string }>(`
+    SELECT ref.table_name, pg_get_serial_sequence('v3.' || ref.table_name, 'id') AS sequence_name,
+           seq.seqmax::text AS max_value
+    FROM (VALUES ('exchange'), ('market'), ('data_source')) AS ref(table_name)
+    JOIN pg_sequence seq ON seq.seqrelid = pg_get_serial_sequence('v3.' || ref.table_name, 'id')::regclass
+    WHERE pg_sequence_last_value(seq.seqrelid) >= seq.seqmax
+  `);
+  for (const row of exhausted.rows) {
+    if (!["exchange", "market", "data_source"].includes(row.table_name)) throw new Error("Unexpected reference table");
+    // The table lock also excludes inserts from callers outside ensureV3.
+    await client.query(`LOCK TABLE v3.${row.table_name} IN SHARE ROW EXCLUSIVE MODE`);
+    await client.query(
+      `SELECT setval($1::regclass, GREATEST(COALESCE(MAX(id), 0), 1), COUNT(*) > 0)
+       FROM v3.${row.table_name} HAVING COALESCE(MAX(id), 0) < $2::bigint`,
+      [row.sequence_name, row.max_value],
+    );
   }
 }
 
@@ -73,6 +105,7 @@ async function seedReference(client: PoolClient): Promise<void> {
     `INSERT INTO v3.exchange (code, name, tier)
      SELECT code, name, tier::v3.exchange_tier
      FROM unnest($1::text[], $2::text[], $3::text[]) AS row(code, name, tier)
+     WHERE NOT EXISTS (SELECT 1 FROM v3.exchange existing WHERE existing.code = row.code)
      ON CONFLICT (code) DO NOTHING`,
     [exchanges.map((row) => row.code), exchanges.map((row) => row.name), exchanges.map((row) => row.tier)],
   );
@@ -82,6 +115,7 @@ async function seedReference(client: PoolClient): Promise<void> {
      SELECT e.id, row.type::v3.market_type, NULLIF(row.local_name, ''), NULLIF(row.url_pattern, '')
      FROM unnest($1::text[], $2::text[], $3::text[], $4::text[]) AS row(exchange, type, local_name, url_pattern)
      JOIN v3.exchange e ON e.name = row.exchange
+     WHERE NOT EXISTS (SELECT 1 FROM v3.market existing WHERE existing.exchange_id = e.id AND existing.type = row.type::v3.market_type)
      ON CONFLICT (exchange_id, type) DO NOTHING`,
     [
       markets.map((row) => row.exchange),
@@ -108,6 +142,7 @@ async function seedReference(client: PoolClient): Promise<void> {
     { code: "kyberswap", kind: "dex_data", exchange: null },
     { code: "rango", kind: "dex_data", exchange: null },
     { code: "dexscreener", kind: "dex_data", exchange: null },
+    { code: "geckoterminal", kind: "dex_data", exchange: null },
     { code: "trustwallet", kind: "logo", exchange: null },
     { code: "network-job", kind: "reference", exchange: null },
   ];
@@ -116,6 +151,7 @@ async function seedReference(client: PoolClient): Promise<void> {
      SELECT row.code, row.kind::v3.source_kind, e.id
      FROM unnest($1::text[], $2::text[], $3::text[]) AS row(code, kind, exchange)
      LEFT JOIN v3.exchange e ON e.code = NULLIF(row.exchange, '')
+     WHERE NOT EXISTS (SELECT 1 FROM v3.data_source existing WHERE existing.code = row.code)
      ON CONFLICT (code) DO NOTHING`,
     [sourceRows.map((row) => row.code), sourceRows.map((row) => row.kind), sourceRows.map((row) => row.exchange ?? "")],
   );

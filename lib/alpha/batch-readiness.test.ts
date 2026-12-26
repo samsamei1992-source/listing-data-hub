@@ -4,6 +4,7 @@ import { describe, it } from "node:test";
 import { makePng } from "../../listing-cli/scripts/pnggen";
 import { assessBatchReadiness, inputsForExport, REASON } from "./batch-readiness";
 import { buildBatchFolder, type BundleTokenInput } from "./bundle";
+import { quotedMarket } from "./test-helpers";
 
 function token(overrides: Partial<BundleTokenInput> & Pick<BundleTokenInput, "canonical">): BundleTokenInput {
   return {
@@ -30,6 +31,7 @@ function row(
     contractAddress: address,
     ambiguous: opts?.ambiguous ?? false,
     rangoRoute: opts?.rangoRoute ?? "yes",
+    rangoQuote: quotedMarket(chainId, address),
     decimals: opts?.decimals ?? 18,
     liquidityUsd: opts && "liquidityUsd" in opts ? opts.liquidityUsd ?? null : 1000,
   };
@@ -127,7 +129,7 @@ describe("best network batch readiness", () => {
     assert.equal(readiness.tokens[0]?.picked?.chainId, "bsc");
   });
 
-  it("reports a liquidity tie", () => {
+  it("uses a deterministic network when impact and liquidity tie", () => {
     const input = token({
       canonical: "TIE",
       contracts: [
@@ -136,7 +138,30 @@ describe("best network batch readiness", () => {
       ],
     });
     const readiness = assessBatchReadiness([input]);
-    assert.equal(readiness.readyCount, 0);
-    assert.ok(readiness.notReady[0]?.rows.some((r) => r.reasons.includes(REASON.liquidityTie)));
+    assert.equal(readiness.readyCount, 1);
+    assert.equal(readiness.tokens[0]?.picked?.chainId, "bsc");
+  });
+
+  it("chooses lower worst-direction impact before pool liquidity and explains the alternatives", () => {
+    const eth = { ...row("ethereum", "0x1", { liquidityUsd: 1000000 }), rangoQuote: quotedMarket("ethereum", "0x1", 1, 2.9) };
+    const base = { ...row("base", "0x2", { liquidityUsd: 10000 }), rangoQuote: quotedMarket("base", "0x2", 1.5, 1.4) };
+    const unsupported = row("solana", "Mint", { liquidityUsd: 10000000 });
+    const input = token({ canonical: "COMPARE", contracts: [unsupported, eth, base] });
+    const readiness = assessBatchReadiness([input]);
+    assert.equal(readiness.tokens[0]?.picked?.chainId, "base");
+    assert.equal(readiness.tokens[0]?.alternatives.length, 3);
+    assert.ok(readiness.tokens[0]?.alternatives.find(r => r.chainId === "solana")?.reasons.includes(REASON.unsupportedAlphaNetwork));
+    assert.equal(inputsForExport([input], readiness)[0]?.contracts[0]?.rangoQuote, base.rangoQuote);
+  });
+
+  it("blocks unsupported chains and a sell-side impact failure in both readiness and direct ZIP construction", () => {
+    for (const chain of ["solana", "avalanche", "arbitrum"]) {
+      const input = token({ canonical: "UNSUPPORTED", contracts: [row(chain, "0x1")] });
+      assert.equal(assessBatchReadiness([input]).readyCount, 0);
+      assert.ok(buildBatchFolder({ tokens: [input] }).reasons.some(r => r.includes("not supported by Nobitex Alpha")));
+    }
+    const input = token({ canonical: "SELL", contracts: [{ ...row("bsc", "0x1"), rangoQuote: quotedMarket("bsc", "0x1", 1, 3.001) }] });
+    assert.equal(assessBatchReadiness([input]).readyCount, 0);
+    assert.ok(buildBatchFolder({ tokens: [input] }).reasons.some(r => r.includes("sell price impact exceeds 3%")));
   });
 });

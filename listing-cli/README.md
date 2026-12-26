@@ -2,6 +2,8 @@
 
 Validate a desk batch, create missing draft currencies, launch drafts, stage logos, and create alpha markets. Default mode is a read-only preview. `--apply` performs a full preflight first, then rechecks and applies changes sequentially.
 
+A currency that already exists with the same symbol and UCID is reused. Its missing Alpha market is still created using the existing currency ID; an existing matching market is skipped. A currency's presence alone does not exclude it from the batch.
+
 ## Install and check
 
 Requires Node **20.19.0 or later**. Keep the lockfile and use:

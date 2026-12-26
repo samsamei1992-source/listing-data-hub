@@ -7,8 +7,9 @@ import { useEffect, useState } from "react";
 import { SiteNav } from "@/components/site-nav";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import type { BatchReadiness } from "@/lib/alpha/batch-readiness";
+import type { BatchReadiness, TokenReadiness } from "@/lib/alpha/batch-readiness";
 import type { Checklist, ChecklistRow, Tri } from "@/lib/alpha/types";
+import { alphaNetworkSupported, rangoAssessmentReasons, type RangoTradeQuote } from "@/lib/alpha/policy";
 
 async function downloadBatchFolder(selectionId: string): Promise<{ ok: boolean; error?: string }> {
   const response = await fetch(`/api/alpha/batch?sel=${encodeURIComponent(selectionId)}`);
@@ -97,16 +98,18 @@ export function AlphaChecklist() {
   }, [selectionId]);
 
   async function run(reset: boolean) {
+    const cycleStartedAt = Date.now();
     if (!selectionId) return;
     setBusy(reset ? "reset" : "run");
     setError(null);
     try {
       let first = true;
+      let cooldowns = 0;
       for (let guard = 0; guard < 2000; guard += 1) {
         const response = await fetch("/api/alpha/check", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ selectionId, reset: first && reset }),
+          body: JSON.stringify({ selectionId, reset: first && reset, cycleStartedAt }),
         });
         const body = (await response.json()) as Checklist & { error?: string; checkedNow?: number };
         if (!response.ok) throw new Error(body.error || "Could not run the checklist");
@@ -115,6 +118,13 @@ export function AlphaChecklist() {
         const done = body.total - body.pending;
         setProgress(`${done.toLocaleString("en-US")} of ${body.total.toLocaleString("en-US")} checked`);
         if (body.pending === 0) break;
+        if (body.retryAfterMs && body.retryAfterMs > 0) {
+          if (++cooldowns > 3) throw new Error("Rango is still busy. Checks are saved; run checks again later to resume.");
+          setProgress(`${body.retryReason || "Waiting for Rango"}. Retrying in ${Math.ceil(body.retryAfterMs / 1000)} seconds…`);
+          await new Promise(resolve => setTimeout(resolve, body.retryAfterMs));
+          continue;
+        }
+        cooldowns = 0;
         if (!body.checkedNow) throw new Error("This batch did not finish a row. Run checks again.");
       }
     } catch (reason: unknown) {
@@ -131,8 +141,8 @@ export function AlphaChecklist() {
           <SiteNav />
           <h1 className="mt-3 font-heading text-3xl font-medium">Alpha checklist</h1>
           <p className="mt-1 max-w-2xl text-sm text-muted-foreground">
-            One row per network for the desk selection. Persian names come from Nobitex, Wallex, Bitpin, or Tabdeal when they list the ticker, and are generated in that same style otherwise.
-            DEX and DexScreener are read for that contract, and a blank cell means that source did not answer.
+            Check listing readiness and compare networks. Alpha supports Ethereum, BSC, and Base.
+            Each market needs Rango buy and sell quotes for $1,000 with no more than 3% price impact.
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -149,7 +159,7 @@ export function AlphaChecklist() {
             type="button"
             variant="outline"
             data-testid="batch-folder-download"
-            disabled={!selectionId}
+            disabled={!selectionId || loading || busy !== null || !data?.batchReadiness?.readyCount}
             onClick={() => {
               if (!selectionId) return;
               void downloadBatchFolder(selectionId).then((result) => {
@@ -202,7 +212,8 @@ export function AlphaChecklist() {
                     <th className="px-3 py-2 font-medium">Logo</th>
                     <th className="px-3 py-2 font-medium">Info</th>
                     <th className="px-3 py-2 font-medium">DEX</th>
-                    <th className="px-3 py-2 font-medium">Screener</th>
+                    <th className="px-3 py-2 font-medium">Price impact · $1,000</th>
+                    <th className="px-3 py-2 font-medium">Liquidity</th>
                     <th className="px-3 py-2 font-medium">Checked</th>
                   </tr>
                 </thead>
@@ -222,6 +233,7 @@ export function AlphaChecklist() {
 
 function BatchReadinessPanel({ readiness }: { readiness: BatchReadiness | null }) {
   if (!readiness) return null;
+  const tokensBySymbol = new Map(readiness.tokens.map(token => [token.canonical, token]));
   return (
     <section className="grid gap-3 rounded-xl border bg-card p-4" data-testid="batch-readiness">
       <h2 className="font-heading text-xl font-medium">Listing batch</h2>
@@ -230,7 +242,8 @@ function BatchReadinessPanel({ readiness }: { readiness: BatchReadiness | null }
         <span className="text-muted-foreground">, {readiness.notReadyCount.toLocaleString("en-US")} not ready</span>
       </p>
       <p className="text-sm text-muted-foreground">
-        Export requires a confirmed Rango route on the selected network. Each token uses its most liquid eligible network. Identity and artwork are verified for the exact contract; quote is the native coin per chain.
+        Recommended networks have the lowest higher-of-buy/sell price impact. Liquidity, known fees, and volume resolve ties.
+        Quotes must be less than 15 minutes old when exported; the quote currency matches the Alpha market.
       </p>
       {readiness.tokens.some((token) => token.ready && token.picked) ? (
         <ul className="grid gap-2 text-sm" data-testid="batch-ready">
@@ -242,7 +255,9 @@ function BatchReadinessPanel({ readiness }: { readiness: BatchReadiness | null }
                 <span className="text-muted-foreground">
                   {" "}
                   — {token.picked!.chainId}, ${token.picked!.liquidityUsd.toLocaleString("en-US")} liquidity
+                  {" · "}{impactLabel(token.picked!.worstImpactPct)} worst price impact
                 </span>
+                <NetworkComparison token={token} />
               </li>
             ))}
         </ul>
@@ -262,6 +277,7 @@ function BatchReadinessPanel({ readiness }: { readiness: BatchReadiness | null }
                   )),
                 )}
               </ul>
+              <NetworkComparison token={tokensBySymbol.get(token.canonical)!} />
             </li>
           ))}
         </ul>
@@ -272,8 +288,55 @@ function BatchReadinessPanel({ readiness }: { readiness: BatchReadiness | null }
   );
 }
 
+function impactLabel(value: string | null | undefined): string {
+  return value != null && value !== "" && Number.isFinite(Number(value)) ? `${Number(value).toFixed(2)}%` : "—";
+}
+
+function moneyLabel(value: number | null | undefined): string {
+  return value != null && Number.isFinite(value)
+    ? new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 2 }).format(value) : "—";
+}
+
+function NetworkComparison({ token }: { token: TokenReadiness }) {
+  if (!token.alternatives?.length) return null;
+  return (
+    <details className="mt-2">
+      <summary className="cursor-pointer text-sm">Compare {token.alternatives.length} network options</summary>
+      <div className="mt-2 overflow-auto">
+        <table className="w-full min-w-[850px] text-left text-xs">
+          <caption className="sr-only">Network options for {token.canonical}</caption>
+          <thead><tr className="border-b">
+            {["Network / contract", "Buy impact", "Sell impact", "Pool liquidity", "24h volume", "Buy + sell fees", "Result"].map(label => <th key={label} className="p-2 font-medium">{label}</th>)}
+          </tr></thead>
+          <tbody>{token.alternatives.map(option => (
+            <tr key={`${option.chainId}-${option.contractAddress}`} className="border-b align-top">
+              <td className="p-2">{option.chainName}<div className="font-mono">{shortAddress(option.contractAddress)}</div></td>
+              <td className="p-2">{impactLabel(option.rangoQuote?.buy?.impactPct)}</td>
+              <td className="p-2">{impactLabel(option.rangoQuote?.sell?.impactPct)}</td>
+              <td className="p-2">{moneyLabel(option.liquidityUsd)}</td>
+              <td className="p-2">{moneyLabel(option.volume24hUsd)}</td>
+              <td className="p-2">{option.rangoQuote?.buy?.feeUsd != null && option.rangoQuote.sell?.feeUsd != null
+                ? moneyLabel(Number(option.rangoQuote.buy.feeUsd) + Number(option.rangoQuote.sell.feeUsd)) : "—"}</td>
+              <td className="max-w-80 p-2">{option.eligible
+                ? token.picked?.chainId === option.chainId && token.picked.contractAddress === option.contractAddress ? "Recommended" : "Eligible alternative"
+                : option.reasons.join("; ")}</td>
+            </tr>
+          ))}</tbody>
+        </table>
+      </div>
+    </details>
+  );
+}
+
+function TradeImpact({ side, trade }: { side: string; trade: RangoTradeQuote | null | undefined }) {
+  return <div>{side}: {impactLabel(trade?.impactPct)}{trade ? <span className="text-muted-foreground"> · {moneyLabel(Number(trade.inputUsd))}</span> : null}</div>;
+}
+
 function ChecklistLine({ row }: { row: ChecklistRow }) {
   const testId = `alpha-row-${row.canonical}-${row.network || "none"}-${row.contractAddress || "native"}`;
+  const supported = alphaNetworkSupported(row.network);
+  const impactReasons = rangoAssessmentReasons(row.network, row.contractAddress, row.rangoQuote);
+  const impactStatus: Tri = !supported || impactReasons.some(reason => reason.includes("exceeds 3%")) ? "fail" : impactReasons.length ? "warn" : "pass";
   return (
     <tr className="border-b align-top last:border-0" data-testid={testId}>
       <td className="px-3 py-2 font-medium">
@@ -282,7 +345,7 @@ function ChecklistLine({ row }: { row: ChecklistRow }) {
         </Link>
         {row.ambiguous ? <div className="text-xs text-muted-foreground">Ambiguous contract</div> : null}
       </td>
-      <td className="px-3 py-2">{row.network || "—"}</td>
+      <td className="px-3 py-2">{row.network || "—"}<div className="mt-1"><Badge variant={supported ? "secondary" : "outline"}>{supported ? "Alpha supported" : "Alpha unsupported"}</Badge></div></td>
       <td className="px-3 py-2 font-mono text-xs">
         {row.explorerUrl ? (
           <a href={row.explorerUrl} className="hover:underline" target="_blank" rel="noreferrer">
@@ -334,9 +397,16 @@ function ChecklistLine({ row }: { row: ChecklistRow }) {
           )}
         </div>
       </td>
+      <td className="px-3 py-2 text-xs">
+        <TriBadge value={impactStatus} />
+        <div className="mt-1"><TradeImpact side="Buy" trade={row.rangoQuote?.buy} /><TradeImpact side="Sell" trade={row.rangoQuote?.sell} /></div>
+        {row.rangoQuote ? <div className="mt-1 text-muted-foreground">Quote: {row.rangoQuote.quoteSymbol}{" · "}{checkedLabel(row.rangoQuote.buy?.checkedAt ?? row.rangoQuote.sell?.checkedAt ?? "")}</div> : null}
+        <div className="mt-1 max-w-64 text-muted-foreground">{supported ? impactReasons.join("; ") : "This network cannot be exported to Alpha"}</div>
+      </td>
       <td className="px-3 py-2">
         <TriBadge value={row.screen} />
         <div className="mt-1 text-xs">
+          {row.liquiditySource === "geckoterminal" ? <div className="text-muted-foreground">GeckoTerminal</div> : null}
           {row.dexscreenerTopPairUrl ? (
             <a href={row.dexscreenerTopPairUrl} className="hover:underline" target="_blank" rel="noreferrer">
               {row.dexscreenerPairs || "0"} pairs

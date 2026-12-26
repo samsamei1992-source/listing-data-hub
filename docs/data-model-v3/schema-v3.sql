@@ -264,7 +264,8 @@ CREATE TABLE dex_check (                                               -- append
   pair_created_at    timestamptz,
   results_capped     boolean NOT NULL DEFAULT false,
   error              text,
-  run_id             bigint                                             -- the check run that produced it (FK below)
+  run_id             bigint,                                            -- the check run that produced it (FK below)
+  quote_details      jsonb                                              -- contract/market-scoped Rango $1k buy/sell evidence
 );
 CREATE INDEX dex_check_latest_idx ON dex_check (asset_contract_id, data_source_id, checked_at DESC);
 

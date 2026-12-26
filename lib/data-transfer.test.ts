@@ -7,9 +7,72 @@ import { boardNetworksSql } from "./board-networks";
 import { loadBoardSeries, weeklyMomentum, MAX_SERIES_TOKENS } from "./board-series";
 import { momentumRatio } from "./listing-score";
 import { loadBatchContext } from "./alpha/listing-store";
-import { loadChecklist, loadRangoForContracts } from "./alpha/store";
+import { loadChecklist, loadRangoForContracts, saveDexscreenerReading, saveRangoReading } from "./alpha/store";
+import { loadSideFromV3 } from "./alpha/v3-read";
+import { quotedMarket } from "./alpha/test-helpers";
+import { ALPHA_QUOTE_MAX_AGE_MS, rangoAssessmentReasons } from "./alpha/policy";
 
 type Query = (sql: string, params?: unknown[]) => Promise<{ rows: unknown[] }>;
+
+test("Rango quote evidence survives persistence with its provider timestamps; a newer pool read cannot freshen it", async () => {
+  const at = new Date(), old = new Date(at.getTime() - ALPHA_QUOTE_MAX_AGE_MS - 1000);
+  const quote = quotedMarket("ethereum", "0xabc", 1, 1, old.toISOString());
+  let saved: unknown;
+  await withDatabase(async (sql, params) => {
+    if (sql.includes("INSERT INTO v3.run")) return { rows: [{ id: "1" }] };
+    if (sql.includes("INSERT INTO v3.dex_check")) saved = JSON.parse(String(params?.[15]));
+    if (sql.includes("FROM v3.dex_check_latest")) return { rows: [
+      { canonical: "TEST", chain: "Ethereum", address: "0xabc", source: "rango", checked_at: old,
+        has_market: true, route_found: true, quote_details: saved, error: null },
+      { canonical: "TEST", chain: "Ethereum", address: "0xabc", source: "dexscreener", checked_at: at, liquidity_usd: "10000", error: null },
+    ] };
+    return { rows: [] };
+  }, async () => {
+    await saveRangoReading("42", { supported: "yes", route: "yes", error: "", quote });
+    assert.deepEqual(saved, quote);
+    const result = await loadSideFromV3([{ canonical: "TEST", chain: "Ethereum", contractAddress: "0xabc", ambiguous: false }]);
+    const row = result.checks.rows[0]!;
+    assert.deepEqual(row.rango_quote, quote);
+    assert.match(rangoAssessmentReasons("ethereum", "0xabc", row.rango_quote).join(";"), /expired/);
+  });
+});
+
+test("saving fallback liquidity records both provider attempts, including missing results", async () => {
+  const writes: Array<{ source: unknown; liquidity: unknown }> = [];
+  await withDatabase(async (sql, params) => {
+    if (sql.includes("INSERT INTO v3.run")) return { rows: [{ id: "1" }] };
+    if (sql.includes("INSERT INTO v3.dex_check")) writes.push({ source: params?.[14], liquidity: params?.[6] });
+    return { rows: [] };
+  }, async () => {
+    const primary = { pairs: "0", topUrl: "", topDex: "", liquidity: "", volume: "", created: "", capped: false, error: "", pageUrl: "" };
+    await saveDexscreenerReading("42", { ...primary, source: "geckoterminal", primary, liquidity: "123" });
+    await saveDexscreenerReading("42", { ...primary, source: "geckoterminal", primary, error: "No verified pools" });
+    assert.deepEqual(writes, [
+      { source: "dexscreener", liquidity: null }, { source: "geckoterminal", liquidity: 123 },
+      { source: "dexscreener", liquidity: null }, { source: "geckoterminal", liquidity: null },
+    ]);
+  });
+});
+
+test("checklist keeps fallback attribution and gives valid primary liquidity priority", async () => {
+  const at = new Date();
+  const base = { canonical: "TEST", chain: "Ethereum", address: "0xabc", checked_at: at, error: null };
+  let primaryLiquidity: string | null = null;
+  await withDatabase(async sql => ({ rows: sql.includes("FROM v3.dex_check_latest") ? [
+    { ...base, source: "geckoterminal", liquidity_usd: "100", pair_count: 2, top_pair_url: "https://www.geckoterminal.com/eth/pools/example" },
+    { ...base, source: "dexscreener", liquidity_usd: primaryLiquidity, pair_count: 0, top_pair_url: null },
+  ] : [] }), async () => {
+    const contracts = [{ canonical: "TEST", chain: "Ethereum", contractAddress: "0xabc", ambiguous: false }];
+    const fallback = (await loadSideFromV3(contracts)).checks.rows[0]!;
+    assert.equal(fallback.dex_source, "geckoterminal");
+    assert.equal(fallback.dex_liquidity, "100");
+    assert.match(fallback.dex_top_url, /geckoterminal/);
+    primaryLiquidity = "0";
+    const primary = (await loadSideFromV3(contracts)).checks.rows[0]!;
+    assert.equal(primary.dex_source, "dexscreener");
+    assert.equal(primary.dex_liquidity, "0", "a reported zero is distinct from missing liquidity");
+  });
+});
 
 async function withDatabase(query: Query, run: () => Promise<void>) {
   const state = globalThis as unknown as { pool?: unknown };
@@ -198,5 +261,27 @@ test("checklist setting maps contain only the current selection's keys", async (
       ["alpha_recheck_after", ["TEST"]],
       ["alpha_orphan_check", ["TEST|Ethereum|0xabc"]],
     ]);
+  });
+});
+
+test("Recheck invalidates earlier Rango evidence even when a later liquidity reading exists", async () => {
+  const floor = new Date(), old = new Date(floor.getTime() - 1000), newer = new Date(floor.getTime() + 1000);
+  const quote = quotedMarket("ethereum", "0xabc", 1, 1, old.toISOString());
+  await withDatabase(async (sql, params) => {
+    if (sql.includes("SELECT id, name FROM v3.alpha_batch")) return { rows: [{ id: "batch", name: "Test" }] };
+    if (sql.includes("FROM v3.alpha_batch_item")) return { rows: [{ canonical: "TEST" }] };
+    if (sql.includes("bool_or(ac.status = 'ambiguous')")) return { rows: [{ canonical: "TEST", chain: "Ethereum", contract_address: "0xabc", ambiguous: false }] };
+    if (sql.includes("FROM v3.dex_check_latest")) return { rows: [
+      { canonical: "TEST", chain: "Ethereum", address: "0xabc", source: "rango", checked_at: old,
+        has_market: true, route_found: true, quote_details: quote, error: null },
+      { canonical: "TEST", chain: "Ethereum", address: "0xabc", source: "dexscreener", checked_at: newer, liquidity_usd: "10000", error: null },
+    ] };
+    if (sql.includes("jsonb_object_agg")) return { rows: [{ value: params?.[0] === "alpha_recheck_after" ? { TEST: floor.toISOString() } : {} }] };
+    return { rows: [] };
+  }, async () => {
+    const checklist = await loadChecklist("batch");
+    assert.equal(checklist?.pending, 1);
+    assert.equal(checklist?.rows[0]?.rangoQuote, null);
+    assert.equal(checklist?.rows[0]?.checkedAt, "");
   });
 });
