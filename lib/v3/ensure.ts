@@ -143,6 +143,7 @@ async function seedReference(client: PoolClient): Promise<void> {
     { code: "rango", kind: "dex_data", exchange: null },
     { code: "dexscreener", kind: "dex_data", exchange: null },
     { code: "geckoterminal", kind: "dex_data", exchange: null },
+    { code: "honeypot", kind: "dex_data", exchange: null },
     { code: "trustwallet", kind: "logo", exchange: null },
     { code: "network-job", kind: "reference", exchange: null },
   ];

@@ -2,13 +2,14 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { needsChecklistCheck, rangoCooldownMs, retryableRangoError } from "./check-retry";
 import type { ChecklistRow } from "./types";
-import { quotedMarket } from "./test-helpers";
+import { quotedMarket, zeroTax } from "./test-helpers";
 import { ALPHA_QUOTE_MAX_AGE_MS } from "./policy";
 
 const now = Date.parse("2026-11-16T03:00:00Z");
 const row = (flags: string, route = "") => ({ network: "Ethereum", contractAddress: "0xabc",
   checkedAt: new Date(now - 1000).toISOString(), rangoRoute: route, flags,
-  rangoQuote: quotedMarket("ethereum", "0xabc", 1, 1, new Date(now - 1000).toISOString()) }) as ChecklistRow;
+  rangoQuote: quotedMarket("ethereum", "0xabc", 1, 1, new Date(now - 1000).toISOString()),
+  taxCheck: zeroTax("ethereum", "0xabc", new Date(now - 1000).toISOString()) }) as ChecklistRow;
 
 test("fresh rate-limited and interrupted checks stay pending, definitive outcomes complete", () => {
   assert.equal(needsChecklistCheck(row("rango:Error: HTTP 429 from Rango"), now), true);
@@ -27,6 +28,7 @@ test("old one-token checks upgrade, partial quotes resume, and newer DEX checks 
   const old = quotedMarket("ethereum", "0xabc", 1, 1, new Date(now - ALPHA_QUOTE_MAX_AGE_MS - 1).toISOString());
   assert.equal(needsChecklistCheck({ ...row("", "yes"), rangoQuote: old }, now), true);
   assert.equal(needsChecklistCheck({ ...row(""), network: "Solana", checkedAt: "" }, now), false);
+  assert.equal(needsChecklistCheck({ ...row("", "yes"), taxCheck: null }, now), true);
 });
 
 test("large selections finish one pass even when earlier quotes expire, without relaxing export freshness", () => {
@@ -36,6 +38,7 @@ test("large selections finish one pass even when earlier quotes expire, without 
   assert.equal(needsChecklistCheck(checked, now, started), false, "already checked during this pass");
   assert.equal(needsChecklistCheck(checked, now, now - 1000), true, "a new pass refreshes expired quotes");
   assert.equal(needsChecklistCheck({ ...checked, flags: "rango:skipped rango quote to stay inside the batch" }, now, started), true);
+  assert.equal(needsChecklistCheck({ ...checked, taxCheck: null }, now, started), true, "missing tax still upgrades during the pass");
 });
 
 test("cooldowns honor provider headers, back off, and exclude policy refusals", () => {

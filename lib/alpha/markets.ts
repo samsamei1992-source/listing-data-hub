@@ -389,6 +389,7 @@ export async function readDexscreener(chain: string, address: string): Promise<D
     const pairs = payload as DexPair[];
     const picked = pickDexPairs(pairs, profile.dex, address);
     return {
+      source: "dexscreener",
       pairs: String(picked.count),
       topUrl: picked.topUrl,
       topDex: picked.topDex,

@@ -9,7 +9,7 @@ import { momentumRatio } from "./listing-score";
 import { loadBatchContext } from "./alpha/listing-store";
 import { loadChecklist, loadRangoForContracts, saveDexscreenerReading, saveRangoReading } from "./alpha/store";
 import { loadSideFromV3 } from "./alpha/v3-read";
-import { quotedMarket } from "./alpha/test-helpers";
+import { quotedMarket, zeroTax } from "./alpha/test-helpers";
 import { ALPHA_QUOTE_MAX_AGE_MS, rangoAssessmentReasons } from "./alpha/policy";
 
 type Query = (sql: string, params?: unknown[]) => Promise<{ rows: unknown[] }>;
@@ -51,6 +51,20 @@ test("saving fallback liquidity records both provider attempts, including missin
       { source: "dexscreener", liquidity: null }, { source: "geckoterminal", liquidity: 123 },
       { source: "dexscreener", liquidity: null }, { source: "geckoterminal", liquidity: null },
     ]);
+  });
+});
+
+test("trade tax evidence survives persistence on the honeypot check row", async () => {
+  const tax = zeroTax("ethereum", "0xabc");
+  await withDatabase(async sql => ({ rows: sql.includes("FROM v3.dex_check_latest") ? [
+    { canonical: "TEST", chain: "Ethereum", address: "0xabc", source: "honeypot", checked_at: new Date(),
+      quote_details: tax, error: null },
+    { canonical: "TEST", chain: "Ethereum", address: "0xabc", source: "dexscreener", checked_at: new Date(),
+      liquidity_usd: "10000", pair_count: 2, error: null },
+  ] : [] }), async () => {
+    const row = (await loadSideFromV3([{ canonical: "TEST", chain: "Ethereum", contractAddress: "0xabc", ambiguous: false }])).checks.rows[0]!;
+    assert.deepEqual(row.tax_check, tax);
+    assert.equal(row.dex_source, "dexscreener");
   });
 });
 

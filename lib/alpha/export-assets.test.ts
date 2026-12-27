@@ -4,15 +4,15 @@ import sharp from "sharp";
 import { exportLogoOptions, prepareExportAssets } from "./export-assets";
 import { buildBatchFolder, type BundleTokenInput } from "./bundle";
 import { REVIEWED_ASSETS } from "./reviewed-assets";
-import { quotedMarket } from "./test-helpers";
+import { quotedMarket, zeroTax } from "./test-helpers";
 
 function bill(png: Buffer): BundleTokenInput {
   const identity = REVIEWED_ASSETS.find(row => row.symbol === "BILL")!;
   return { canonical: identity.symbol, ucid: identity.ucid, exchangeName: identity.name,
     faName: identity.faName, faSymbol: identity.faSymbol, png, svg: null,
     contracts: [{ chainId: identity.chain, chainName: "BSC", kind: "token", contractAddress: identity.address,
-      decimals: 18, ambiguous: false, rangoRoute: "yes", liquidityUsd: 1000,
-      rangoQuote: quotedMarket(identity.chain, identity.address) }] };
+      decimals: 18, ambiguous: false, rangoRoute: "yes", liquidityUsd: 1000, liquiditySource: "dexscreener",
+      rangoQuote: quotedMarket(identity.chain, identity.address), taxCheck: zeroTax(identity.chain, identity.address) }] };
 }
 
 test("BILL rotation is scoped to the reviewed contract, network and UCID", () => {

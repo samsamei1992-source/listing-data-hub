@@ -32,6 +32,7 @@ import { reviewedAsset } from "./reviewed-assets";
 import { needsChecklistCheck, retryableRangoError } from "./check-retry";
 import { acquireRangoLease, releaseRangoLease } from "./rango-retry";
 import { alphaNetworkSupported, readRangoAssessment, type RangoAssessment } from "./policy";
+import { checkTradeTax, readTaxAssessment, type TaxAssessment } from "./trade-tax";
 
 const CHAIN_ORDER = [
   "Ethereum",
@@ -80,6 +81,7 @@ type SavedCheck = {
   dexCreated: string;
   dexError: string;
   dexCapped: boolean;
+  taxCheck?: TaxAssessment | null;
   checkedAt: string;
 };
 
@@ -151,6 +153,7 @@ type StoredCheck = {
   dex_created: string;
   dex_error: string;
   dex_capped: boolean;
+  tax_check: TaxAssessment | null;
   checked_at: Date | null;
 };
 
@@ -179,6 +182,7 @@ function orphanToCheck(row: ContractRow, saved: SavedCheck): StoredCheck {
     dex_created: saved.dexCreated,
     dex_error: saved.dexError,
     dex_capped: saved.dexCapped,
+    tax_check: saved.taxCheck ?? null,
     checked_at: new Date(saved.checkedAt),
   };
 }
@@ -259,6 +263,7 @@ function assemble(
       kyberError: saved?.kyber_error ?? "",
       dexError: saved?.dex_error ?? "",
       dexCapped: saved?.dex_capped ?? false,
+      taxError: saved?.tax_check?.error ?? "",
     });
     const base: ChecklistRow = {
       canonical: row.canonical,
@@ -283,6 +288,7 @@ function assemble(
       kyberDexes: saved?.kyber_dexes ?? "",
       dexscreenerPairs: saved?.dex_pairs ?? "",
       liquiditySource: saved?.dex_source ?? "dexscreener",
+      taxCheck: saved?.tax_check ?? null,
       dexscreenerTopPairUrl: saved?.dex_top_url ?? "",
       dexscreenerLiquidityUsd: saved?.dex_liquidity ?? "",
       dexscreenerVolume24hUsd: saved?.dex_volume ?? "",
@@ -410,6 +416,7 @@ function asSavedCheck(value: unknown): SavedCheck | null {
     dexCreated: row.dexCreated ?? "",
     dexError: row.dexError ?? "",
     dexCapped: row.dexCapped === true,
+    taxCheck: readTaxAssessment(row.taxCheck),
     checkedAt: row.checkedAt,
   };
 }
@@ -644,7 +651,7 @@ async function insertDex(
     createdAt: Date | null;
     capped: boolean;
     error: string | null;
-    quoteDetails?: RangoAssessment | null;
+    quoteDetails?: RangoAssessment | TaxAssessment | null;
   },
 ): Promise<void> {
   await client.query(
@@ -799,6 +806,10 @@ async function saveCheck(row: ContractRow, saved: SavedCheck): Promise<void> {
       capped: saved.dexCapped,
       error: saved.dexError || null,
     });
+    if (saved.taxCheck) {
+      await insertDex(client, contractId, runId, "honeypot", { ...EMPTY_READING,
+        error: saved.taxCheck.error || null, quoteDetails: saved.taxCheck });
+    }
     await client.query(
       `UPDATE v3.asset_contract
        SET onchain_name = COALESCE(NULLIF($2::text, ''), onchain_name),
@@ -904,7 +915,11 @@ export async function runChecklistBatch(selectionId: string, reset: boolean, cyc
         } else rangoError = "skipped rango quote to stay inside the batch";
       }
       if (retryableRangoError(rangoError)) retryError = rangoError;
-      const kyber = await quoteKyber(row.chain, row.contractAddress, decimal.rows[0]?.decimals ?? null, deadline);
+      const previous = byKey.get(pairKey(row.canonical, row.chain, row.contractAddress));
+      const [kyber, taxCheck] = await Promise.all([
+        quoteKyber(row.chain, row.contractAddress, decimal.rows[0]?.decimals ?? null, deadline),
+        checkTradeTax(row.chain, row.contractAddress, previous?.taxCheck, deadline),
+      ]);
       let screen = dex.get(pairKey(row.canonical, row.chain, row.contractAddress));
       if (rangoRoute === "yes" && !screen?.liquidity && Date.now() < deadline - 8000) {
         screen = await readLiquidity(row.chain, row.contractAddress, screen);
@@ -932,6 +947,7 @@ export async function runChecklistBatch(selectionId: string, reset: boolean, cyc
         dexCreated: screen?.created ?? "",
         dexError: screen?.error ?? "",
         dexCapped: screen?.capped ?? false,
+        taxCheck,
         checkedAt: new Date().toISOString(),
       });
       checkedNow += 1;

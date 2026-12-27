@@ -6,6 +6,7 @@ import { readPng } from "../../listing-cli/png";
 import { checkSvg } from "../../listing-cli/svg";
 import { nativeQuoteForChain } from "./native-quote";
 import { alphaNetworkSupported, rangoAssessmentReasons, type RangoAssessment } from "./policy";
+import { taxAssessmentReasons } from "./trade-tax";
 
 const PNG_SIZE = 256;
 const PNG_MAX_BYTES = 150 * 1024;
@@ -20,7 +21,10 @@ export type BundleContract = {
   decimals: number | null;
   /** Latest dexscreener liquidity_usd when known (batch readiness only). */
   liquidityUsd?: number | null;
+  /** Provider that supplied the stored pool reading. Alpha readiness requires DexScreener. */
+  liquiditySource?: string;
   volume24hUsd?: number | null;
+  taxCheck?: import("./trade-tax").TaxAssessment | null;
   /** Confirmed Rango route for this exact contract/network. Empty or absent is unknown. */
   rangoRoute?: string;
   rangoError?: string;
@@ -139,6 +143,9 @@ export function buildBatchFolder(source: BundleSource): { reasons: string[] } | 
       const eligibility = [
         ...(!alphaNetworkSupported(network) ? ["network is not supported by Nobitex Alpha"] : []),
         ...rangoAssessmentReasons(network, row.contractAddress, row.rangoQuote),
+        ...(row.liquiditySource !== "dexscreener" || row.liquidityUsd == null || !Number.isFinite(row.liquidityUsd) || row.liquidityUsd <= 0
+          ? ["no DexScreener liquidity pool data"] : []),
+        ...taxAssessmentReasons(network, row.contractAddress, row.taxCheck),
       ];
       if (eligibility.length) {
         reasons.push(...eligibility.map(reason => `${where} on ${network}: ${reason}`));
