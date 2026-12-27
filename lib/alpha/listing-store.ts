@@ -69,9 +69,8 @@ export async function loadBatchRecords(canonicals: string[]): Promise<ContractSq
        LEFT JOIN LATERAL (
          SELECT d.liquidity_usd
          FROM v3.dex_check_latest d
-         JOIN v3.data_source ds ON ds.id = d.data_source_id AND ds.code IN ('dexscreener', 'geckoterminal')
+         JOIN v3.data_source ds ON ds.id = d.data_source_id AND ds.code = 'dexscreener'
          WHERE d.asset_contract_id = ac.id
-         ORDER BY (d.liquidity_usd IS NOT NULL) DESC, (ds.code = 'dexscreener') DESC
          LIMIT 1
        ) dex ON TRUE
        WHERE a.symbol = ANY($1::text[])`,
@@ -171,8 +170,10 @@ export async function buildBatchContext(
         ? false : Boolean(row.ambiguous) || Boolean(check?.ambiguous),
       decimals: row.decimals === null || row.decimals === undefined ? null : Number(row.decimals),
       liquidityUsd: Number.isFinite(liquidityParsed) ? liquidityParsed : null,
+      liquiditySource: check?.liquiditySource || (Number.isFinite(liquidityParsed) ? "dexscreener" : ""),
       volume24hUsd: check?.dexscreenerVolume24hUsd?.trim() && Number.isFinite(Number(check.dexscreenerVolume24hUsd))
         ? Number(check.dexscreenerVolume24hUsd) : null,
+      taxCheck: check?.taxCheck ?? null,
       rangoRoute: check?.checkedAt ? check.rangoRoute : "",
       rangoQuote: check?.rangoQuote ?? null,
       rangoError: check?.flags.split(";").find(flag => flag.startsWith("rango:"))?.slice(6),

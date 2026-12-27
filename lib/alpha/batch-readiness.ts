@@ -2,6 +2,7 @@ import { nativeQuoteForChain } from "./native-quote";
 import type { BundleContract, BundleTokenInput } from "./bundle";
 import { alphaNetworkSupported, rangoAssessmentReasons, worstImpact, totalQuoteFees, type RangoAssessment } from "./policy";
 import { compare, decimalText } from "./quote-math";
+import { taxAssessmentReasons } from "./trade-tax";
 
 export const REASON = {
   missingContract: "missing contract address",
@@ -16,9 +17,12 @@ export const REASON = {
   missingContracts: "no contract rows",
   badLogoPng: "logo PNG invalid or wrong size",
   noLiquidityData: "no liquidity data, run checks",
+  noDexscreenerLiquidity: "no DexScreener liquidity pool data",
   liquidityTie: "liquidity tie",
   rangoRouteRequired: "Rango route not confirmed on this network",
   unsupportedAlphaNetwork: "network is not supported by Nobitex Alpha",
+  taxCheckRequired: "trade tax check required",
+  honeypot: "honeypot detected",
 } as const;
 
 export type RowReason = { chainId: string; network: string; contractAddress?: string; reasons: string[] };
@@ -106,7 +110,10 @@ function chainRowReasons(tokenReasons: string[], row: BundleContract, chainAmbig
   if (!nativeQuoteForChain(row.chainId)) placeReasons.push(REASON.noNativeQuote);
   if (row.rangoRoute !== "yes") placeReasons.push(row.rangoError ? `${REASON.rangoRouteRequired}: ${row.rangoError}` : REASON.rangoRouteRequired);
   placeReasons.push(...rangoAssessmentReasons(row.chainId, row.contractAddress, row.rangoQuote));
-  if (row.liquidityUsd == null || !Number.isFinite(row.liquidityUsd) || row.liquidityUsd <= 0) placeReasons.push(REASON.noLiquidityData);
+  if (row.liquiditySource !== "dexscreener" || row.liquidityUsd == null || !Number.isFinite(row.liquidityUsd) || row.liquidityUsd <= 0) {
+    placeReasons.push(REASON.noDexscreenerLiquidity);
+  }
+  placeReasons.push(...taxAssessmentReasons(row.chainId, row.contractAddress, row.taxCheck));
   return placeReasons;
 }
 

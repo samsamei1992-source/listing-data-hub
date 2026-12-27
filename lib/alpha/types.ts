@@ -23,6 +23,7 @@ export type ChecklistRow = {
   kyberDexes: string;
   dexscreenerPairs: string;
   liquiditySource?: string;
+  taxCheck?: import("./trade-tax").TaxAssessment | null;
   dexscreenerTopPairUrl: string;
   dexscreenerLiquidityUsd: string;
   dexscreenerVolume24hUsd: string;

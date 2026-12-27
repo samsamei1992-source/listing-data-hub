@@ -298,6 +298,7 @@ export type FlagInput = {
   kyberError: string;
   dexError: string;
   dexCapped: boolean;
+  taxError?: string;
 };
 
 export function buildFlags(input: FlagInput): string {
@@ -318,6 +319,7 @@ export function buildFlags(input: FlagInput): string {
   if (input.kyberError) flags.push(`kyber:${clip(input.kyberError, 120)}`);
   if (input.dexError) flags.push(`dexscreener:${clip(input.dexError, 120)}`);
   if (input.dexCapped) flags.push("dexscreener_capped");
+  if (input.taxError) flags.push(`tax:${clip(input.taxError, 120)}`);
   return flags.join(";");
 }
 
@@ -332,7 +334,7 @@ export function verdicts(row: Pick<
   | "rangoRoute"
   | "kyberRoute"
   | "dexscreenerPairs"
-> & Partial<Pick<ChecklistRow, "network" | "contractAddress" | "rangoQuote">>): { info: Tri; dex: Tri; screen: Tri } {
+> & Partial<Pick<ChecklistRow, "network" | "contractAddress" | "rangoQuote" | "liquiditySource" | "taxCheck">>): { info: Tri; dex: Tri; screen: Tri } {
   if (!row.checkedAt) return { info: "unchecked", dex: "unchecked", screen: "unchecked" };
   let info: Tri = "pass";
   if (flagHas(row.flags, "symbol_mismatch") || flagHas(row.flags, "logo_missing")) info = "fail";
@@ -356,7 +358,8 @@ export function verdicts(row: Pick<
   }
   else if (row.rangoRoute === "no") dex = "fail";
   let screen: Tri = "warn";
-  if (row.dexscreenerPairs === "") screen = "warn";
+  if (row.liquiditySource === "geckoterminal") screen = "fail";
+  else if (row.dexscreenerPairs === "") screen = "warn";
   else if (Number(row.dexscreenerPairs) > 0) screen = "pass";
   else if (row.dexscreenerPairs === "0") screen = "fail";
   return { info, dex, screen };

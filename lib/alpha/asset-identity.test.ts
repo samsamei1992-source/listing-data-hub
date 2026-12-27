@@ -7,13 +7,15 @@ import { inputsForExport } from "./batch-readiness";
 import { buildBatchFolder } from "./bundle";
 import type { Checklist, ChecklistRow } from "./types";
 import { makePng } from "../../listing-cli/scripts/pnggen";
-import { quotedMarket } from "./test-helpers";
+import { quotedMarket, zeroTax } from "./test-helpers";
 
 function checklist(rows: ContractSql[]): Checklist {
   return { selectionId: "test", name: "Test", pending: 0, total: rows.length, catalogLoaded: true, catalogError: "",
     rows: rows.map(r => ({ canonical: r.canonical, network: r.chain_name, contractAddress: r.contract_address,
       checkedAt: new Date().toISOString(), rangoRoute: "yes", exchangeName: r.canonical,
       rangoQuote: quotedMarket(r.chain_id, r.contract_address),
+      liquiditySource: "dexscreener",
+      taxCheck: zeroTax(r.chain_id, r.contract_address),
       faName: "برچسب اشتباه", faSymbol: "نماد اشتباه", ambiguous: false,
       flags: "logo_missing;logo_unchecked;fa_missing",
     } as ChecklistRow)),

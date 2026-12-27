@@ -6,7 +6,7 @@ import { parse as parseYaml } from "yaml";
 import { makePng } from "../../listing-cli/scripts/pnggen";
 import { assessBatchReadiness, inputsForExport, REASON, readyTokens } from "./batch-readiness";
 import { buildBatchFolder, type BundleTokenInput } from "./bundle";
-import { quotedMarket } from "./test-helpers";
+import { quotedMarket, zeroTax } from "./test-helpers";
 
 const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256"><circle cx="128" cy="128" r="40"/></svg>`;
 
@@ -30,6 +30,8 @@ function trump(ucid = 35336): BundleTokenInput {
         decimals: 18,
         rangoRoute: "yes",
         liquidityUsd: 1000,
+        liquiditySource: "dexscreener",
+        taxCheck: zeroTax("ethereum", "0x0000000000000000000000000000000000000001"),
       },
       {
         chainId: "solana",
@@ -40,6 +42,8 @@ function trump(ucid = 35336): BundleTokenInput {
         decimals: 6,
         rangoRoute: "yes",
         liquidityUsd: 9000,
+        liquiditySource: "dexscreener",
+        taxCheck: zeroTax("solana", "6p6xgHyF7AeE6TZkSmFsko444wqoP15icUSqi2jfGiPN"),
       },
     ],
   };
@@ -65,6 +69,8 @@ function pepe(ucid = 24478): BundleTokenInput {
         decimals: 18,
         rangoRoute: "yes",
         liquidityUsd: 8000,
+        liquiditySource: "dexscreener",
+        taxCheck: zeroTax("ethereum", "0x6982508145454Ce325dDbE47a25d4ec3d2311933"),
       },
     ],
   };

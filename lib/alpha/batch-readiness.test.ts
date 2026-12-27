@@ -4,7 +4,7 @@ import { describe, it } from "node:test";
 import { makePng } from "../../listing-cli/scripts/pnggen";
 import { assessBatchReadiness, inputsForExport, REASON } from "./batch-readiness";
 import { buildBatchFolder, type BundleTokenInput } from "./bundle";
-import { quotedMarket } from "./test-helpers";
+import { quotedMarket, zeroTax } from "./test-helpers";
 
 function token(overrides: Partial<BundleTokenInput> & Pick<BundleTokenInput, "canonical">): BundleTokenInput {
   return {
@@ -22,7 +22,7 @@ function token(overrides: Partial<BundleTokenInput> & Pick<BundleTokenInput, "ca
 function row(
   chainId: string,
   address: string,
-  opts?: { decimals?: number | null; liquidityUsd?: number | null; ambiguous?: boolean; rangoRoute?: string },
+  opts?: { decimals?: number | null; liquidityUsd?: number | null; liquiditySource?: string; ambiguous?: boolean; rangoRoute?: string },
 ) {
   return {
     chainId,
@@ -34,6 +34,8 @@ function row(
     rangoQuote: quotedMarket(chainId, address),
     decimals: opts?.decimals ?? 18,
     liquidityUsd: opts && "liquidityUsd" in opts ? opts.liquidityUsd ?? null : 1000,
+    liquiditySource: opts?.liquiditySource ?? "dexscreener",
+    taxCheck: zeroTax(chainId, address),
   };
 }
 
@@ -105,7 +107,17 @@ describe("best network batch readiness", () => {
     });
     const readiness = assessBatchReadiness([input]);
     assert.equal(readiness.readyCount, 0);
-    assert.ok(readiness.notReady[0]?.rows.some((r) => r.reasons.includes(REASON.noLiquidityData)));
+    assert.ok(readiness.notReady[0]?.rows.some((r) => r.reasons.includes(REASON.noDexscreenerLiquidity)));
+  });
+
+  it("blocks GeckoTerminal-only liquidity even when the fallback reports a positive pool", () => {
+    const input = token({
+      canonical: "GECKO",
+      contracts: [row("ethereum", "0x1", { liquidityUsd: 5000, liquiditySource: "geckoterminal" })],
+    });
+    const readiness = assessBatchReadiness([input]);
+    assert.equal(readiness.readyCount, 0);
+    assert.ok(readiness.notReady[0]?.rows.some((r) => r.reasons.includes(REASON.noDexscreenerLiquidity)));
   });
 
   it("ignores native rows", () => {

@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import type { BatchReadiness, TokenReadiness } from "@/lib/alpha/batch-readiness";
 import type { Checklist, ChecklistRow, Tri } from "@/lib/alpha/types";
 import { alphaNetworkSupported, rangoAssessmentReasons, type RangoTradeQuote } from "@/lib/alpha/policy";
+import { taxAssessmentReasons } from "@/lib/alpha/trade-tax";
 
 async function downloadBatchFolder(selectionId: string): Promise<{ ok: boolean; error?: string }> {
   const response = await fetch(`/api/alpha/batch?sel=${encodeURIComponent(selectionId)}`);
@@ -142,7 +143,8 @@ export function AlphaChecklist() {
           <h1 className="mt-3 font-heading text-3xl font-medium">Alpha checklist</h1>
           <p className="mt-1 max-w-2xl text-sm text-muted-foreground">
             Check listing readiness and compare networks. Alpha supports Ethereum, BSC, and Base.
-            Each market needs Rango buy and sell quotes for $1,000 with no more than 3% price impact.
+            Each market needs Rango buy and sell quotes for $1,000 with no more than 3% price impact,
+            verified DexScreener pool liquidity, and 0% buy and sell tax.
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -200,7 +202,7 @@ export function AlphaChecklist() {
             <div className="rounded-xl border bg-card px-4 py-8 text-sm text-muted-foreground">This selection has no tokens.</div>
           ) : (
             <div className="overflow-auto rounded-xl border bg-card" data-testid="alpha-table">
-              <table className="w-full min-w-[1100px] border-collapse text-left text-sm">
+              <table className="w-full min-w-[1240px] border-collapse text-left text-sm">
                 <thead>
                   <tr className="border-b text-[11px] tracking-wide text-muted-foreground uppercase">
                     <th className="px-3 py-2 font-medium">Token</th>
@@ -214,6 +216,7 @@ export function AlphaChecklist() {
                     <th className="px-3 py-2 font-medium">DEX</th>
                     <th className="px-3 py-2 font-medium">Price impact · $1,000</th>
                     <th className="px-3 py-2 font-medium">Liquidity</th>
+                    <th className="px-3 py-2 font-medium">Tax</th>
                     <th className="px-3 py-2 font-medium">Checked</th>
                   </tr>
                 </thead>
@@ -242,8 +245,8 @@ function BatchReadinessPanel({ readiness }: { readiness: BatchReadiness | null }
         <span className="text-muted-foreground">, {readiness.notReadyCount.toLocaleString("en-US")} not ready</span>
       </p>
       <p className="text-sm text-muted-foreground">
-        Recommended networks have the lowest higher-of-buy/sell price impact. Liquidity, known fees, and volume resolve ties.
-        Quotes must be less than 3 days old when exported; the quote currency matches the Alpha market.
+        Recommended networks have the lowest higher-of-buy/sell price impact. DexScreener liquidity, known fees, and volume resolve ties.
+        Quotes and tax checks must be less than 3 days old when exported; the quote currency matches the Alpha market.
       </p>
       {readiness.tokens.some((token) => token.ready && token.picked) ? (
         <ul className="grid gap-2 text-sm" data-testid="batch-ready">
@@ -332,6 +335,23 @@ function TradeImpact({ side, trade }: { side: string; trade: RangoTradeQuote | n
   return <div>{side}: {impactLabel(trade?.impactPct)}{trade ? <span className="text-muted-foreground"> · {moneyLabel(Number(trade.inputUsd))}</span> : null}</div>;
 }
 
+function TaxStatus({ row }: { row: ChecklistRow }) {
+  if (!row.checkedAt) return <TriBadge value="unchecked" />;
+  const reasons = taxAssessmentReasons(row.network, row.contractAddress, row.taxCheck);
+  const status: Tri = reasons.some(reason => reason === "honeypot detected" || reason.startsWith("token has trade tax")) ? "fail"
+    : reasons.length ? "warn" : "pass";
+  const tax = row.taxCheck;
+  return (
+    <>
+      <TriBadge value={status} />
+      <div className="mt-1 text-muted-foreground">
+        {tax?.verified ? `buy ${tax.buyTax ?? "—"}% · sell ${tax.sellTax ?? "—"}%` : tax?.error || "Tax check required"}
+        {tax?.source ? ` · ${tax.source === "goplus" ? "GoPlus" : "Honeypot.is"}` : ""}
+      </div>
+    </>
+  );
+}
+
 function ChecklistLine({ row }: { row: ChecklistRow }) {
   const testId = `alpha-row-${row.canonical}-${row.network || "none"}-${row.contractAddress || "native"}`;
   const supported = alphaNetworkSupported(row.network);
@@ -406,7 +426,7 @@ function ChecklistLine({ row }: { row: ChecklistRow }) {
       <td className="px-3 py-2">
         <TriBadge value={row.screen} />
         <div className="mt-1 text-xs">
-          {row.liquiditySource === "geckoterminal" ? <div className="text-muted-foreground">GeckoTerminal</div> : null}
+          {row.liquiditySource === "geckoterminal" ? <div className="text-muted-foreground">GeckoTerminal fallback</div> : row.liquiditySource === "dexscreener" ? <div className="text-muted-foreground">DexScreener</div> : null}
           {row.dexscreenerTopPairUrl ? (
             <a href={row.dexscreenerTopPairUrl} className="hover:underline" target="_blank" rel="noreferrer">
               {row.dexscreenerPairs || "0"} pairs
@@ -420,6 +440,9 @@ function ChecklistLine({ row }: { row: ChecklistRow }) {
             <span>{row.dexscreenerPairs || "—"}</span>
           )}
         </div>
+      </td>
+      <td className="px-3 py-2 text-xs">
+        <TaxStatus row={row} />
       </td>
       <td className="px-3 py-2 text-xs text-muted-foreground">
         {checkedLabel(row.checkedAt)}

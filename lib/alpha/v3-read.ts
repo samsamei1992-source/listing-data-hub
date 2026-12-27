@@ -1,6 +1,7 @@
 import { getPool } from "../db";
 import { primeNobitexLexicon } from "../collector/nobitex-content";
 import { readRangoAssessment, type RangoAssessment } from "./policy";
+import { readTaxAssessment, type TaxAssessment } from "./trade-tax";
 
 export type V3ContractRow = {
   canonical: string;
@@ -33,6 +34,7 @@ type CheckShape = {
   dex_created: string;
   dex_error: string;
   dex_capped: boolean;
+  tax_check: TaxAssessment | null;
   checked_at: Date | null;
 };
 
@@ -114,6 +116,7 @@ function blankCheck(canonical: string, chain: string, address: string): Fold {
     dex_created: "",
     dex_error: "",
     dex_capped: false,
+    tax_check: null,
     checked_at: null,
   };
 }
@@ -241,6 +244,8 @@ export async function loadSideFromV3(rows: V3ContractRow[]) {
       hit.rango_route = yesNo(row.route_found);
       hit.rango_error = row.error ?? "";
       hit.rango_quote = readRangoAssessment(row.quote_details);
+    } else if (row.source === "honeypot") {
+      hit.tax_check = readTaxAssessment(row.quote_details);
     } else if (row.source === "kyberswap") {
       hit.kyber_route = yesNo(row.route_found);
       hit.kyber_impact = text(row.price_impact_1k_pct);
