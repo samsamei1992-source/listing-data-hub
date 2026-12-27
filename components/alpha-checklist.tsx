@@ -243,7 +243,7 @@ function BatchReadinessPanel({ readiness }: { readiness: BatchReadiness | null }
       </p>
       <p className="text-sm text-muted-foreground">
         Recommended networks have the lowest higher-of-buy/sell price impact. Liquidity, known fees, and volume resolve ties.
-        Quotes must be less than 15 minutes old when exported; the quote currency matches the Alpha market.
+        Quotes must be less than 3 days old when exported; the quote currency matches the Alpha market.
       </p>
       {readiness.tokens.some((token) => token.ready && token.picked) ? (
         <ul className="grid gap-2 text-sm" data-testid="batch-ready">
