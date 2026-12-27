@@ -16,7 +16,7 @@ export const PENALTY = {
 } as const;
 
 const TIER_WEIGHT = { tier1: 3, tier2: 2, iranian: 1 } as const;
-const COVERAGE_MAX = 3 * TIER_WEIGHT.tier1 + 4 * TIER_WEIGHT.tier2 + 4 * TIER_WEIGHT.iranian;
+const COVERAGE_MAX = 4 * TIER_WEIGHT.tier1 + 4 * TIER_WEIGHT.tier2 + 4 * TIER_WEIGHT.iranian;
 
 export type ScorePart = {
   key: string;

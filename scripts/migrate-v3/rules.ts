@@ -213,6 +213,8 @@ const LABEL_SOURCE: Record<string, string> = {
   "Bybit spot": "bybit",
   "Bybit futures": "bybit",
   "Bybit alpha": "bybit",
+  "Coinbase spot": "coinbase",
+  "Coinbase futures": "coinbase",
   CoinEx: "coinex",
   LBank: "lbank",
   Ourbit: "ourbit",

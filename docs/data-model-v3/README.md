@@ -42,7 +42,7 @@ A ticker that is renamed, a 1000x perp that should fold onto the spot coin, or t
 
 The same listing is stored three times. `instruments` is one row per exchange pair `(exchange, market, symbol)`. `presence` collapses that to one row per `(exchange, market, base)` and overwrites `canonical` with whatever the latest collect wrote. `snapshots` copies the pair again, once per `last_seen` day, and takes its display date from presence (`COALESCE(presence.exchange_listing_date, presence.first_seen)` in `lib/collector/store.ts`). Volume on `instruments` is the latest value, not a history.
 
-`exchange` and `market` are free text. The closed list (11 exchanges, markets `spot` / `futures` / `margin` / `alpha` / `convert`, tiers 1 / 2 / 3) lives in `lib/columns.ts`. Bybit linear perpetuals are stored as the text `futures`. A typo would not fail a constraint.
+`exchange` and `market` are free text. The closed list (12 exchanges, markets `spot` / `futures` / `margin` / `alpha` / `convert`, tiers 1 / 2 / 3) lives in `lib/columns.ts`. Bybit linear perpetuals are stored as the text `futures`. A typo would not fail a constraint.
 
 Contracts are duplicated once per source. `token_contracts` is keyed by `(canonical, chain, contract_address, source)`, so Binance Alpha, Gate, Bitget, and CoinGecko each keep their own copy, including their own `decimals` and `decimals_note`. `contract_decimals` stores the same decimals again, keyed only by `(chain, contract_address)`, plus `origin`, `checked_at`, and `tried_at`.
 
@@ -112,7 +112,7 @@ Lookup tables: `exchange`, `market`, `chain`, `data_source`. `chain_source_ref` 
 | `source_results` | `status` | `run_source.status` | Each label: `ok` → `ok`, `fail` → `failed` (`lib/collector/types.ts` writes `fail`; the enum value is `failed`). Any other text is an exception and that label is not folded. The row is `failed` when any folded label is `failed`, and `ok` when every folded label is `ok`. |
 | `source_results` | `row_count` | `run_source.row_count` | Sum of the folded labels when every one of them has a non-null `row_count`. If any is null, the column is null. Each label's own count stays in `detail`. |
 | `source_results` | `detail` | `run_source.detail` | Lists every folded label with its status, its row count, and its old `detail` text. A single-label source uses the same shape. |
-| `instruments` | `exchange` | `listing.exchange_id` | Lowercase code: `Binance` → `binance`, and the same for OKX, Bybit, CoinEx, LBank, Ourbit, Bitunix, Tabdeal, Bitpin, Wallex, Nobitex. Any other text is an exception and the pair is skipped. |
+| `instruments` | `exchange` | `listing.exchange_id` | Lowercase code: `Binance` → `binance`, and the same for OKX, Bybit, Coinbase, CoinEx, LBank, Ourbit, Bitunix, Tabdeal, Bitpin, Wallex, Nobitex. Any other text is an exception and the pair is skipped. |
 | `instruments` | `market` | `listing.market_id` | Must be `spot`, `futures`, `margin`, `alpha`, or `convert`, matching `lib/columns.ts`. Any other text is an exception and the pair is skipped. |
 | `instruments` | `symbol` | `listing.symbol` | The exchange pair id (`PEPEUSDT`). Unique with `market_id`. |
 | `instruments` | `base` | `exchange_ticker.ticker`, then `listing.exchange_ticker_id` | The exchange spelling, including `1000PEPE`. |
@@ -439,6 +439,7 @@ After the catalog rows, each asset that already had a contract or a listing, has
 | `Binance spot`, `Binance futures`, `Binance alpha` | `binance` |
 | `OKX spot`, `OKX futures` | `okx` |
 | `Bybit spot`, `Bybit futures`, `Bybit alpha` | `bybit` |
+| `Coinbase spot`, `Coinbase futures` | `coinbase` |
 | `CoinEx` | `coinex` |
 | `LBank` | `lbank` |
 | `Ourbit` | `ourbit` |

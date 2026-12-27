@@ -8,6 +8,8 @@ export const LISTING_SOURCE: Record<string, string> = {
   "Bybit|spot": "Bybit spot",
   "Bybit|futures": "Bybit futures",
   "Bybit|alpha": "Bybit alpha",
+  "Coinbase|spot": "Coinbase spot",
+  "Coinbase|futures": "Coinbase futures",
   "CoinEx|spot": "CoinEx",
   "CoinEx|futures": "CoinEx",
   "LBank|spot": "LBank",

@@ -157,7 +157,7 @@ export const FILTER_PRESETS: Array<{ id: string; name: string; description: stri
   {
     id: "tier1-not-nobitex",
     name: "Tier-1 listed, not on Nobitex",
-    description: "On Binance, OKX, or Bybit, with no Nobitex spot, margin, or convert listing.",
+    description: "On Binance, OKX, Bybit, or Coinbase, with no Nobitex spot, margin, or convert listing.",
     filter: { ...EMPTY_DESK_FILTER, tiers: [1], nobitex: "not-listed" },
   },
   {

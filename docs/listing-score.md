@@ -10,7 +10,7 @@ Weights live in `lib/listing-score.ts`.
 
 ## Venue coverage (35)
 
-Each exchange with any active market counts once. Tier 1 (Binance, OKX, Bybit) weighs 3, tier 2 (CoinEx, LBank, Ourbit, Bitunix) weighs 2, Iranian (Nobitex, Wallex, Tabdeal, Bitpin) weighs 1. The maximum is 3×3 + 4×2 + 4×1 = 21. Points are `weighted / 21 × 35`. An exchange outside those eleven does not add coverage.
+Each exchange with any active market counts once. Tier 1 (Binance, OKX, Bybit, Coinbase) weighs 3, tier 2 (CoinEx, LBank, Ourbit, Bitunix) weighs 2, Iranian (Nobitex, Wallex, Tabdeal, Bitpin) weighs 1. The maximum is 4×3 + 4×2 + 4×1 = 24. Points are `weighted / 24 × 35`. An exchange outside those twelve does not add coverage.
 
 ## Momentum (25)
 
@@ -27,7 +27,7 @@ Applied only when the flag is true. A missing check is not a penalty.
 | Flag | Points | Source |
 | --- | --- | --- |
 | Delisting announced | −15 | Active `listing.delist_announcement_id`, or an `announcement` with category `delisting` linked to the asset |
-| Single venue | −10 | Exactly one of the eleven exchanges has an active market |
+| Single venue | −10 | Exactly one of the twelve exchanges has an active market |
 | Thin DEX | −10 | The best latest `dex_check.liquidity_usd` for the asset is under $50,000. No liquidity reading means no penalty |
 | Open review | −5 | An open `review_item` whose payload `canonical` or `symbol` is this ticker |
 
