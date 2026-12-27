@@ -6,7 +6,7 @@ import { add, compare, decimal, decimalText, subtract, type Fraction } from "./q
 export const ALPHA_NETWORKS = ["ethereum", "bsc", "base"] as const;
 export const ALPHA_NOTIONAL_USD = 1000;
 export const ALPHA_MAX_IMPACT_PCT = 3;
-export const ALPHA_QUOTE_MAX_AGE_MS = 15 * 60 * 1000;
+export const ALPHA_QUOTE_MAX_AGE_MS = 3 * 24 * 60 * 60 * 1000;
 export const ALPHA_NOTIONAL_TOLERANCE_USD = 1;
 
 export function alphaNetworkSupported(chain: string): boolean {

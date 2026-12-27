@@ -15,7 +15,7 @@ The selection is the one the desk already stores (`sel=<id>`). This feature does
 - Every row has a Persian name and a Persian symbol. A real catalog value wins, and `fa_source` is `nobitex`, `wallex`, `bitpin`, or `tabdeal`. When no catalog lists that ticker, the name is generated in the same style and `fa_source` is `generated`. `fa_symbol` is the Persian reading of the Latin ticker, with `fa_symbol_source=generated`, unless a catalog actually publishes a Persian ticker (none does today). The table badges the source of each.
 - DEX checks Rango and KyberSwap for that contract. DexScreener is filtered to that chain. A source that does not answer stays blank and the reason is stored. Nothing is filled in from another chain or from a guess.
 - Download batch folder is the only download. It is the folder `listing-cli` reads with `--batch`: `tokens.csv`, `settings.yaml`, and `logos/`. Anything that would make the CLI refuse the folder is refused on the desk first, with one reason per row.
-- The desk runs the checks in batches that finish inside 60 seconds. Results are cached with `checked_at`. A row older than 12 hours is checked again. There is no new cron.
+- The desk runs the checks in batches that finish inside 60 seconds. Results are cached with `checked_at`. A row older than 3 days is checked again. There is no new cron.
 
 ## Design
 
@@ -84,13 +84,13 @@ The logo is the canonical’s logo, repeated on every network row. `on_cdn` uses
 
 The checklist uses the website's Main API at `https://api-edge.rango.exchange`: `GET /meta/compact` and `POST /routing/bests`. The website's public client key is the default in `lib/alpha/chains.ts`. `RANGO_API_KEY` and `RANGO_API_BASE` override it when provider access requires a private key or another compatible Main API host. The documented public test key does not work on the website host. Access-denied responses never grant eligibility.
 
-Compact token metadata (`b` blockchain, `s` symbol, `a` address) is normalized and cached in `v3.rango_token` for 12 hours. Native addresses are stored as an empty string. Contract matching is case-insensitive only for EVM addresses; tokens are never matched across chains. Recheck forces a metadata refresh and bypasses the recent error backoff.
+Compact token metadata (`b` blockchain, `s` symbol, `a` address) is normalized and cached in `v3.rango_token` for 3 days. Native addresses are stored as an empty string. Contract matching is case-insensitive only for EVM addresses; tokens are never matched across chains. Recheck forces a metadata refresh and bypasses the recent error backoff.
 
 The Main API receives JSON asset objects and human-readable token amounts. A one-token discovery quote obtains contract-scoped USD prices; it cannot establish Alpha eligibility. Separate buy and sell requests are sized to $1,000 against the exported market's native quote (ETH on Ethereum/Base; BNB on BSC). Input amounts are floored to token precision, and each response must prove a notional between $999 and $1,001. Request amount, swap amounts, assets, and every intermediate chain must match. Only same-chain DEX/aggregator steps qualify; centralized and bridge routes are excluded. The best confirmed output is used when multiple routes answer.
 
 Price impact is `(input USD - output USD) / input USD * 100`, matching the sign-reversed loss shown by Rango's [`getUsdInputFrom`, `getUsdOutputFrom`, and `getPercentageChange`](https://github.com/rango-exchange/rango-client/blob/next/widget/embedded/src/utils/swap.ts). Output-deducted fees are already included in the output; fee totals are shown separately. Both directions must be at most 3%, compared with exact decimal arithmetic before display rounding. A `HIGH_IMPACT` result blocks eligibility even when a route exists. The `slippage: 1.0` routing tolerance and exported market's `default_slippage_pct: 2.5` remain independent settings.
 
-Versioned buy/sell evidence, actual notionals, USD values, fees, and individual provider timestamps are stored in `v3.dex_check.quote_details`. The additive migration runs through `ensureSchema`. Old one-token results require new checks. A newer DexScreener result cannot refresh Rango quote timestamps. Quotes expire after 15 minutes; both the shared readiness gate and direct ZIP construction reject missing, malformed, mismatched, expired, or high-impact evidence. Partial successful directions survive a timeout/rate limit and resume rather than restarting. Kyber stays supplemental and cannot substitute for Rango.
+Versioned buy/sell evidence, actual notionals, USD values, fees, and individual provider timestamps are stored in `v3.dex_check.quote_details`. The additive migration runs through `ensureSchema`. Old one-token results require new checks. A newer DexScreener result cannot refresh Rango quote timestamps. Quotes expire after 3 days; both the shared readiness gate and direct ZIP construction reject missing, malformed, mismatched, expired, or high-impact evidence. Partial successful directions survive a timeout/rate limit and resume rather than restarting. Kyber stays supplemental and cannot substitute for Rango.
 
 ### Alpha networks and recommendation
 
@@ -124,7 +124,7 @@ Unchecked until `checked_at` is set.
 
 ### Cache and the 60 second limit
 
-`v3.dex_check` stores append-only provider readings per contract. `POST /api/alpha/check` handles up to 4 supported rows within a 30-second checking budget, leaving time for readiness assembly within the 60-second route limit. The page loops until `pending` is zero. `reset: true` records a recheck floor for the selection. Quote evidence has its own 15-minute freshness window; ordinary metadata and definitive source results retain their longer caches.
+`v3.dex_check` stores append-only provider readings per contract. `POST /api/alpha/check` handles up to 4 supported rows within a 30-second checking budget, leaving time for readiness assembly within the 60-second route limit. The page loops until `pending` is zero. `reset: true` records a recheck floor for the selection. Quote evidence stays fresh for 3 days, matching the check-row cache. Ordinary catalog metadata keeps its 24-hour cache.
 
 The browser sends one `cycleStartedAt` across its batches. Completed rows are not requeued within that pass merely because a large selection takes longer than the quote window. Temporary failures still resume; expired quotes still block export, and a new pass refreshes them.
 

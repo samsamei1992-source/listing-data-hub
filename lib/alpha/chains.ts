@@ -137,5 +137,5 @@ export const RANGO_API_BASE = process.env.RANGO_API_BASE || "https://api-edge.ra
 export const CHECK_BATCH = 4;
 // Leave time for readiness assembly within the route's 60-second limit.
 export const CHECK_BUDGET_MS = 30_000;
-export const STALE_MS = 12 * 60 * 60 * 1000;
+export const STALE_MS = 3 * 24 * 60 * 60 * 1000;
 export const CATALOG_MS = 24 * 60 * 60 * 1000;
