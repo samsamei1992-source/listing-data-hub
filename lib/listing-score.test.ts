@@ -30,7 +30,7 @@ test("the score is a capped estimate and a missing input adds nothing", () => {
 
   const full = listingScore({
     volumeUsd: 1_000_000_000,
-    venues: { tier1: 3, tier2: 4, iranian: 4 },
+    venues: { tier1: 4, tier2: 4, iranian: 4 },
     momentum: 1,
     delisting: false,
     singleVenue: false,

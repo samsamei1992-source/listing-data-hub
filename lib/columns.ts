@@ -14,6 +14,8 @@ export const COLUMNS: Column[] = [
   { exchange: "Bybit", market: "spot", tier: 1 },
   { exchange: "Bybit", market: "futures", tier: 1 },
   { exchange: "Bybit", market: "alpha", tier: 1 },
+  { exchange: "Coinbase", market: "spot", tier: 1 },
+  { exchange: "Coinbase", market: "futures", tier: 1 },
   { exchange: "CoinEx", market: "spot", tier: 2 },
   { exchange: "CoinEx", market: "futures", tier: 2 },
   { exchange: "LBank", market: "spot", tier: 2 },

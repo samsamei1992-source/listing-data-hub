@@ -13,6 +13,7 @@ Markets covered: spot, USDT-margined futures (Bybit linear is stored as `futures
 | 1 | Binance | spot, futures, alpha |
 | 1 | OKX | spot, futures |
 | 1 | Bybit | spot, futures (linear), alpha |
+| 1 | Coinbase | spot, futures |
 | 2 | CoinEx, LBank, Ourbit, Bitunix | spot, futures |
 | Local | Tabdeal | spot, futures (اهرم حرفه‌ای), alpha (Tdex), margin (اهرم کلاسیک), convert (خرید آسان) |
 | Local | Bitpin | spot, margin (تعهدی), convert |
@@ -22,6 +23,8 @@ Markets covered: spot, USDT-margined futures (Bybit linear is stored as `futures
 Binance is never read from `api.binance.com`. That host returns 451 from US regions, which is where Vercel functions run by default. Spot uses `data-api.binance.vision`. Futures try the vision host, then `www.binance.com/fapi`. Alpha comes from the public Binance token list (`listingTime`, `volume24h`).
 
 Bybit spot and linear use `v5/market/instruments-info` (`launchTime`) plus tickers (`turnover24h`) on `api.bybit.com`, then `api.bytick.com`. Bybit Alpha's documented list is signed: set `BYBIT_API_KEY` and `BYBIT_API_SECRET` and the collector calls `POST /v5/alpha/trade/biz-token-list` and the price list for `vol24h`. Public Alpha URLs are tried first.
+
+Coinbase spot and futures use the public Advanced Trade catalog `GET https://api.coinbase.com/api/v3/brokerage/market/products` with `limit=1000` and no API key. Spot keeps `status=online` pairs that are not disabled. Futures keep non-disabled crypto contracts and skip `CDE*` equity, metal, index, and energy roots such as `CDEAAPL`. The futures base comes from `future_product_details.contract_root_unit`, then `base_currency_id`.
 
 The deployment is pinned to Frankfurt (`fra1`) in `vercel.json` so Bybit's edge does not reject the caller. Bybit returns 403 from the default US region. A Vercel plan that can deploy functions outside the US is required for that pin to take effect; if the project stays in the US, Bybit spot and linear fail and every other source still saves. The Binance mirror hosts stay in place in either region, because `api.binance.com` is blocked in the US.
 
@@ -75,7 +78,7 @@ curl -H "Authorization: Bearer $CRON_SECRET" http://127.0.0.1:43123/api/cron
 Tests:
 
 ```bash
-npx tsx --test lib/collector/normalize.test.ts lib/collector/networks.test.ts lib/collector/decimals.test.ts lib/collector/local-markets.test.ts lib/filter.test.ts lib/links.test.ts lib/db.test.ts lib/announcements/classify.test.ts lib/logos/logos.test.ts lib/alpha/text.test.ts lib/alpha/bundle.test.ts lib/v3/cmc-ucid.test.ts lib/data-transfer.test.ts
+npx tsx --test lib/collector/normalize.test.ts lib/collector/networks.test.ts lib/collector/decimals.test.ts lib/collector/local-markets.test.ts lib/collector/coinbase.test.ts lib/filter.test.ts lib/links.test.ts lib/db.test.ts lib/announcements/classify.test.ts lib/logos/logos.test.ts lib/alpha/text.test.ts lib/alpha/bundle.test.ts lib/v3/cmc-ucid.test.ts lib/data-transfer.test.ts
 ```
 
 ## Vercel

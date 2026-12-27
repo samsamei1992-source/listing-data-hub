@@ -1,5 +1,7 @@
 import { createHmac } from "node:crypto";
 
+import { fetchBinanceAlphaCatalog } from "./binance-alpha";
+import { coinbaseFutures, coinbaseSpot } from "./coinbase";
 import { CollectError, Unavailable, arr, getJson, listing, messageOf, msDate, num, obj, postJson, splitSuffix, text } from "./http";
 import {
   bitpinConvertRows,
@@ -800,6 +802,8 @@ export const SOURCES: { name: string; run: SourceFn }[] = [
   { name: "Bybit spot", run: (when) => bybitMarket("spot", "spot", when) },
   { name: "Bybit futures", run: (when) => bybitMarket("linear", "futures", when) },
   { name: "Bybit alpha", run: bybitAlpha },
+  { name: "Coinbase spot", run: coinbaseSpot },
+  { name: "Coinbase futures", run: coinbaseFutures },
   { name: "CoinEx", run: coinex },
   { name: "LBank", run: lbank },
   { name: "Ourbit", run: ourbit },
@@ -859,4 +863,3 @@ export async function buildPriceBook(): Promise<PriceBook> {
   }
   return book;
 }
-import { fetchBinanceAlphaCatalog } from "./binance-alpha";

@@ -21,7 +21,7 @@ export const JUNK_KINDS = ["odd", "fiat", "stock", "leveraged"] as const;
 export type JunkKind = (typeof JUNK_KINDS)[number];
 
 export const COVERAGE_GROUPS: { id: "1" | "2" | "3"; label: string; exchanges: string[] }[] = [
-  { id: "1", label: "Tier 1", exchanges: ["Binance", "OKX", "Bybit"] },
+  { id: "1", label: "Tier 1", exchanges: ["Binance", "OKX", "Bybit", "Coinbase"] },
   { id: "2", label: "Tier 2", exchanges: ["CoinEx", "LBank", "Ourbit", "Bitunix"] },
   { id: "3", label: "Iranian", exchanges: ["Nobitex", "Wallex", "Tabdeal", "Bitpin"] },
 ];
@@ -30,6 +30,7 @@ const ABBREV: Record<string, string> = {
   Binance: "BN",
   OKX: "OKX",
   Bybit: "BY",
+  Coinbase: "CB",
   CoinEx: "CX",
   LBank: "LB",
   Ourbit: "OB",
